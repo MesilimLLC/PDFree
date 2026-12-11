@@ -1,5 +1,5 @@
 # Release: tag `vX.Y.Z` publishes a GitHub Release. Manual runs without a
-# release_tag upload only the portable zip as a build artifact for inspection.
+# release_tag upload the portable zip and installer without publishing.
 name: Release
 
 on:
@@ -102,14 +102,19 @@ jobs:
       - name: Install Inno Setup
         shell: pwsh
         run: |
-          $iscc = @(
+          $candidates = @(
             "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
             "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
             "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          )
+          $iscc = $candidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
           if (!$iscc) {
-            winget install --id JRSoftware.InnoSetup --exact --silent --accept-package-agreements --accept-source-agreements
+            winget install --id JRSoftware.InnoSetup --exact --source winget --silent --accept-package-agreements --accept-source-agreements
+            if ($LASTEXITCODE -ne 0) { throw "Inno Setup installation failed with exit code $LASTEXITCODE." }
+            $iscc = $candidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
           }
+          if (!$iscc) { throw 'ISCC.exe was not found in any expected installation directory.' }
+          "PDFREE_ISCC=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Smoke-test the packaged executable
         shell: pwsh
@@ -122,7 +127,7 @@ jobs:
         shell: pwsh
         run: |
           $installer = "dist/PDFree-$env:VERSION-windows-x64-setup.exe"
-          ./scripts/build-installer.ps1 -Output $installer
+          ./scripts/build-installer.ps1 -Output $installer -Iscc $env:PDFREE_ISCC
           ./scripts/inspect-installer.ps1 -Installer $installer
 
       - name: Zip the package and record its checksum
@@ -135,15 +140,19 @@ jobs:
           "$hash  $name.zip" | Set-Content -LiteralPath "artifacts/$name.zip.sha256" -Encoding ascii
           Get-FileHash -LiteralPath "artifacts/$name.zip" -Algorithm SHA256 | Format-List
 
-      - name: Record the installer checksum
+      - name: Stage the installer and verify release assets
         shell: pwsh
         run: |
-          $name = "PDFree-$env:VERSION-windows-x64-setup"
-          $hash = (Get-FileHash -LiteralPath "dist/$name.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  $name.exe" | Set-Content -LiteralPath "artifacts/$name.exe.sha256" -Encoding ascii
-          Get-FileHash -LiteralPath "dist/$name.exe" | Format-List
+          $name = "PDFree-$env:VERSION-windows-x64"
+          $installer = "$name-setup.exe"
+          Copy-Item -LiteralPath "dist/$installer" -Destination "artifacts/$installer"
+          $hash = (Get-FileHash -LiteralPath "artifacts/$installer" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $installer" | Set-Content -LiteralPath "artifacts/$installer.sha256" -Encoding ascii
+          foreach ($asset in @("$name.zip", "$name.zip.sha256", $installer, "$installer.sha256")) {
+            if (!(Test-Path -LiteralPath "artifacts/$asset" -PathType Leaf)) { throw "Missing release asset: $asset" }
+          }
 
-      - name: Upload the portable zip as a build artifact
+      - name: Upload the zip, installer, and checksums
         uses: actions/upload-artifact@v4
         with:
           name: PDFree-${{ env.VERSION }}-windows-x64

@@ -9,3 +9,5 @@
 __pycache__/
 *.pdf
 /.commandcode/taste
+/.gemini/settings.json
+/.github/hooks/impeccable.json
