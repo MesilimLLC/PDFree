@@ -20,16 +20,14 @@ The first build downloads public Rust dependencies. The application itself has n
 
 ## Open PDFs with PDFree
 
-Extract the portable ZIP to a folder you plan to keep. Open PowerShell in that folder and run `./register-pdfree.ps1`. This registers PDFree for your Windows account without admin rights or changing your current default.
+Run `PDFree-<version>-windows-x64-setup.exe`. It installs PDFree for your Windows account without admin rights and automatically registers PDFree as a candidate for `.pdf` files without changing your current default.
 
-- To open a PDF once: right-click it, choose **Open with**, and select **PDFree**.
-- To make it the default: open **Settings → Apps → Default apps**, search for `.pdf`, and select **PDFree**.
+- To open a PDF once: right-click it, choose **Open with → Choose another app** if needed, select **PDFree**, then choose **Just once**.
+- To make it the default: open **Settings → Apps → Default apps**, search for the `.pdf` file type, click the current handler, then select **PDFree**.
 
-If PowerShell blocks the downloaded script and you trust the release, run `Unblock-File -LiteralPath ./register-pdfree.ps1` and retry.
+Before uninstalling PDFree, choose another PDF default if needed; uninstalling removes PDFree from the choosers and Open with list. If you move the installed folder, run PDFree's uninstaller and reinstall from the new location.
 
-If you move the folder, run the script again from its new location. Before removing PDFree, choose another PDF default if needed, then run `./register-pdfree.ps1 -Unregister`.
-
-From a source checkout, use `./scripts/register-pdfree.ps1 -Executable ./target/release/pdfree.exe` instead.
+The portable ZIP remains available. If you use it instead, extract it to a folder you plan to keep and run its bundled `./register-pdfree.ps1`; if Windows blocks that downloaded script, run `Unblock-File -LiteralPath ./register-pdfree.ps1` first. From a source checkout, use `./scripts/register-pdfree.ps1 -Executable ./target/release/pdfree.exe` instead.
 
 ## Releasing
 

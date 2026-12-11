@@ -1,7 +1,7 @@
 [CmdletBinding(DefaultParameterSetName = 'Register')]
 param(
     [Parameter(ParameterSetName = 'Register')]
-    [string]$Executable = (Join-Path $PSScriptRoot 'pdfree.exe'),
+    [string]$Executable = $(if ($PSScriptRoot) { Join-Path $PSScriptRoot 'pdfree.exe' }),
     [Parameter(Mandatory, ParameterSetName = 'Unregister')]
     [switch]$Unregister
 )
@@ -42,13 +42,18 @@ if ($Unregister) {
         throw 'Choose an existing pdfree.exe in the folder where you plan to keep PDFree.'
     }
 
+    # Both chooser routes must launch the same portable exe and pass one PDF path.
     $command = '"{0}" "%1"' -f $exe.FullName
+    $icon = '"{0}",0' -f $exe.FullName
     Set-RegistrationValue "$appKey\shell\open\command" '' $command
     Set-RegistrationValue $appKey 'FriendlyAppName' $appName
     Set-RegistrationValue "$appKey\SupportedTypes" '.pdf' ''
     Set-RegistrationValue $progIdKey '' 'PDF document'
+    Set-RegistrationValue $progIdKey 'FriendlyAppName' $appName
+    Set-RegistrationValue "$progIdKey\DefaultIcon" '' $icon
     Set-RegistrationValue "$progIdKey\shell\open\command" '' $command
     Set-RegistrationValue $capabilities 'ApplicationName' $appName
+    Set-RegistrationValue $capabilities 'ApplicationIcon' $icon
     Set-RegistrationValue $capabilities 'ApplicationDescription' 'Open and edit PDF documents with PDFree.'
     Set-RegistrationValue "$capabilities\FileAssociations" '.pdf' $progId
     Set-RegistrationValue $openWith $progId ''
