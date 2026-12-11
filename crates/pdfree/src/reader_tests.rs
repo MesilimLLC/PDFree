@@ -76,8 +76,8 @@ fn forms_drawing_filling_and_type_conversion_use_native_history() {
     });
     let p = state.borrow().viewport.layout.pages[0];
     let scale = state.borrow().viewport.zoom * 96. / 72.;
-    let offset_x = 1180. - ui.get_view_width();
-    let offset_y = 850. - ui.get_view_height() - 32.;
+    let offset_x = ui.get_view_x();
+    let offset_y = ui.get_view_y();
     let point = |x: f32, y: f32| {
         slint::LogicalPosition::new(
             offset_x + p.x + x * scale + ui.get_scroll_x(),
@@ -359,7 +359,7 @@ fn invalid_form_drafts_do_not_resume_failed_close_or_open_requests() {
     state.form_select(&ui, 0);
     let document = state.document.document;
     ui.set_form_value("invalid date".into());
-    assert!(state.form_before_close(&ui));
+    assert!(state.form_before_close_kind(&ui, false));
     assert!(state.form_before_open(&ui, &fixture("office.pdf")));
     assert!(!ui.get_file_busy());
     ui.set_form_value("2030-01-01".into());
@@ -472,8 +472,8 @@ fn detect_fields_on_flat_printed_form_are_shown_and_fillable() {
         });
         let surface = ui.get_form_surfaces().row_data(index).unwrap();
         let position = slint::LogicalPosition::new(
-            1180. - ui.get_view_width() + surface.x + surface.w / 2. + ui.get_scroll_x(),
-            850. - ui.get_view_height() - 32. + surface.y + surface.h / 2. + ui.get_scroll_y(),
+            ui.get_view_x() + surface.x + surface.w / 2. + ui.get_scroll_x(),
+            ui.get_view_y() + surface.y + surface.h / 2. + ui.get_scroll_y(),
         );
         ui.window().dispatch_event(WindowEvent::PointerPressed {
             position,
@@ -557,8 +557,8 @@ fn detect_fields_on_flat_printed_form_are_shown_and_fillable() {
         });
         let surface = ui.get_form_surfaces().row_data(other_index).unwrap();
         let position = slint::LogicalPosition::new(
-            1180. - ui.get_view_width() + surface.x + surface.w / 2. + ui.get_scroll_x(),
-            850. - ui.get_view_height() - 32. + surface.y + surface.h / 2. + ui.get_scroll_y(),
+            ui.get_view_x() + surface.x + surface.w / 2. + ui.get_scroll_x(),
+            ui.get_view_y() + surface.y + surface.h / 2. + ui.get_scroll_y(),
         );
         ui.window().dispatch_event(WindowEvent::PointerPressed {
             position,
@@ -860,7 +860,7 @@ fn reader_flows_use_real_native_text_pointer_events_and_a_mock_clipboard() {
     let scale = state.borrow().viewport.zoom * 96.0 / 72.0;
     let glyph0 = text.glyphs[0].bounds;
     let glyph5 = text.glyphs[5].bounds;
-    let offset_y = 850.0 - ui.get_view_height() - 32.0;
+    let offset_y = ui.get_view_y();
     let position = |rect: viewer_core::TextRect| {
         slint::LogicalPosition::new(
             page.x + (rect.left + rect.right) / 2.0 * scale + ui.get_scroll_x(),
@@ -1529,4 +1529,88 @@ fn editing_flows(state: &Rc<RefCell<State>>, ui: &AppWindow, window: &Rc<Minimal
         .open(ui, split_directory.join("pages-part-2.pdf"));
     wait(&mut state.borrow_mut(), ui, |_, ui| ui.get_ready());
     assert_eq!(ui.get_page_count(), 19);
+}
+
+#[test]
+fn workbench_routes_large_document_navigation_guarded_close_and_local_recents() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window,
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180., 850.));
+    ui.show().unwrap();
+    let mut state = State::new(Trace::new(Instant::now(), None).unwrap(), false);
+    assert!(!ui.get_recents_enabled());
+    state.request_drop(&ui, fixture("manifest.json"));
+    assert!(!ui.get_loading());
+    state.request_drop(&ui, fixture("thousand.pdf"));
+    wait(&mut state, &ui, |_, u| u.get_page_count() == 1000);
+    assert_eq!(ui.get_recent_paths().row_count(), 0);
+    ui.invoke_show_page_picker();
+    assert!(ui.get_page_menu_visible());
+    press_key(&ui, Key::Escape.into());
+    assert!(!ui.get_page_menu_visible());
+    // Reopening with Space exercises Escape restoring focus to the trigger.
+    press_key(&ui, " ".into());
+    assert!(ui.get_page_menu_visible());
+    press_key(&ui, Key::Escape.into());
+    assert!(!state.go_to_page(&ui, "1001"));
+    assert!(ui.get_page_error().contains("1000"));
+    assert_eq!(ui.get_current_page_number(), 1);
+    state.action(&ui, "command-deck");
+    ui.set_deck_query("743".into());
+    state.update_deck(&ui, "743");
+    assert_eq!(
+        ui.get_deck_rows().row_data(0).unwrap().label,
+        "Go to page 743"
+    );
+    crate::capture::snapshot(&ui, "workbench-command-deck").unwrap();
+    assert!(state.accept_deck(&ui, 0).is_none());
+    wait(&mut state, &ui, |_, u| u.get_current_page_number() == 743);
+    assert!(!ui.get_deck_visible());
+
+    state.action(&ui, "toggle-recents");
+    state.request_drop(&ui, fixture("office.pdf"));
+    wait(&mut state, &ui, |_, u| u.get_page_count() == 20);
+    assert_eq!(ui.get_recent_paths().row_count(), 1);
+    assert_eq!(crate::settings::snapshot(&ui).recent_paths.len(), 1);
+    ui.set_search_query("PDFREE FIXTURE".into());
+    state.search(&ui, "PDFREE FIXTURE".into());
+    wait(&mut state, &ui, |_, u| {
+        u.get_map_ticks().iter().any(|tick| tick.search)
+    });
+    state.action(&ui, "command-deck");
+    state.update_deck(&ui, "find");
+    assert!(
+        ui.get_deck_rows()
+            .iter()
+            .any(|row| row.label.starts_with("Find match"))
+    );
+    ui.invoke_dismiss_deck();
+    state.action(&ui, "toggle-recents");
+    assert!(crate::settings::snapshot(&ui).recent_paths.is_empty());
+    state.action(&ui, "blank-page");
+    wait(&mut state, &ui, |_, u| {
+        u.get_dirty_document() && !u.get_file_busy()
+    });
+    state.action(&ui, "close-document");
+    assert!(ui.get_pending_open() && ui.get_pending_unload());
+    state.action(&ui, "pending-cancel");
+    assert!(ui.get_ready() && ui.get_dirty_document() && !ui.get_pending_unload());
+    state.request_drop(&ui, fixture("thousand.pdf"));
+    assert!(ui.get_pending_open() && !ui.get_pending_unload());
+    state.action(&ui, "pending-cancel");
+    state.action(&ui, "close-document");
+    state.action(&ui, "pending-discard");
+    assert!(state.document.path.is_none());
+    for _ in 0..16 {
+        state.tick(&ui);
+    }
+    assert!(!ui.get_ready() && !ui.get_loading() && !ui.get_dirty_document());
+    assert_eq!(ui.get_map_ticks().row_count(), 0);
+    assert_eq!(ui.get_pages().row_count(), 0);
+    assert!(!state.take_close_request());
 }

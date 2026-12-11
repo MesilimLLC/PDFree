@@ -14,6 +14,9 @@ pub struct ViewportManager {
     pub previous_view: Option<[f32; 6]>,
     pub generation: u64,
     pub dirty: bool,
+    pub auto_fit: bool,
+    pub fit_width: bool,
+    pub last_view_width: f32,
 }
 
 impl ViewportManager {
@@ -29,6 +32,9 @@ impl ViewportManager {
             previous_view: None,
             generation: 0,
             dirty: true,
+            auto_fit: false,
+            fit_width: false,
+            last_view_width: 0.0,
         }
     }
 
@@ -42,6 +48,9 @@ impl ViewportManager {
         self.current_page = usize::MAX;
         self.layout = Layout::new(&[], 1.0, 1.0);
         self.dirty = true;
+        self.auto_fit = true;
+        self.fit_width = false;
+        self.last_view_width = 0.0;
     }
 
     pub fn reader_position(&self, x: f32, y: f32, nearest: bool) -> Option<(usize, f32, f32)> {
@@ -143,14 +152,9 @@ impl ViewportManager {
     }
 
     /// Apply a new zoom value, rebuilding layout and adjusting scroll.
-    pub fn apply_zoom(
-        &mut self,
-        ui: &AppWindow,
-        current: usize,
-        old_zoom: f32,
-        new_zoom: f32,
-        offset: f32,
-    ) {
+    pub fn apply_zoom(&mut self, ui: &AppWindow, new_zoom: f32, x: f32, y: f32) {
+        let old_zoom = self.zoom;
+        let anchor = self.reader_position(x - ui.get_scroll_x(), y - ui.get_scroll_y(), true);
         self.zoom = clamp_zoom(new_zoom);
         if self.zoom == old_zoom {
             return;
@@ -164,10 +168,18 @@ impl ViewportManager {
         );
         ui.set_document_height(self.layout.height);
         ui.set_document_width(self.layout.width);
-        ui.set_scroll_y(
-            -(self.layout.pages[current].y + offset * self.zoom / old_zoom)
-                .clamp(0.0, (self.layout.height - ui.get_view_height()).max(0.0)),
-        );
+        if let Some((page, px, py)) = anchor {
+            let target = self.layout.pages[page];
+            let ratio = self.zoom / old_zoom;
+            ui.set_scroll_x(
+                -(target.x + px * ratio - x)
+                    .clamp(0., (self.layout.width - ui.get_view_width()).max(0.)),
+            );
+            ui.set_scroll_y(
+                -(target.y + py * ratio - y)
+                    .clamp(0., (self.layout.height - ui.get_view_height()).max(0.)),
+            );
+        }
         self.dirty = true;
     }
 

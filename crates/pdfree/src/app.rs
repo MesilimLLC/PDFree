@@ -1,4 +1,6 @@
 use crate::{AppWindow, trace::Trace};
+#[path = "workbench.rs"]
+mod workbench;
 use benchmark::{BenchmarkAction, BenchmarkManager};
 use document_manager::DocumentManager;
 use pdf_engine::{Engine, EngineError, Event};
@@ -41,6 +43,8 @@ pub struct State {
     pub(crate) editor: editing::Editor,
     pub(crate) forms: forms::Forms,
     pub(crate) dialog_open: bool,
+    deck: Vec<workbench::Command>,
+    map_stamp: Option<(i32, i32)>,
 }
 
 impl State {
@@ -62,6 +66,8 @@ impl State {
             editor: Default::default(),
             forms: Default::default(),
             dialog_open: false,
+            deck: Vec::new(),
+            map_stamp: None,
         }
     }
 
@@ -69,31 +75,63 @@ impl State {
         self.open_password(ui, path, None);
     }
 
+    pub fn open_started_at(&self) -> std::time::Instant {
+        self.document.open_started
+    }
+
     fn open_password(&mut self, ui: &AppWindow, path: PathBuf, password: Option<String>) {
-        self.reset_forms(ui);
-        self.reset_editor(ui);
-        self.tools.reset(ui);
-        self.navigation.reset(ui);
-        self.viewport.reset_for_open();
+        self.reset_document_ui(ui);
         let doc = self
             .document
             .open_password(ui, &self.engine, path, password);
-        self.viewport.generation += 1;
-        self.render.reset_for_open();
-        ui.set_tiles(ModelRc::default());
-        ui.set_previews(ModelRc::default());
-        ui.set_pages(ModelRc::default());
-        ui.set_page_numbers(ModelRc::default());
-        ui.set_ready(false);
         ui.set_loading(true);
-        ui.set_page_count(0);
-        ui.set_scroll_x(0.0);
-        ui.set_scroll_y(0.0);
         self.benchmark.reset_zoom_timer();
         self.trace.event(
             "document_open_started",
             serde_json::json!({"document": doc}),
         );
+    }
+
+    fn reset_document_ui(&mut self, ui: &AppWindow) {
+        self.reset_forms(ui);
+        self.reset_editor(ui);
+        self.tools.reset(ui);
+        self.navigation.reset(ui);
+        self.viewport.reset_for_open();
+        self.viewport.generation += 1;
+        self.engine.cancel_detection();
+        self.render.reset_for_open();
+        self.map_stamp = None;
+        ui.set_tiles(ModelRc::default());
+        ui.set_previews(ModelRc::default());
+        ui.set_pages(ModelRc::default());
+        ui.set_page_numbers(ModelRc::default());
+        ui.set_map_ticks(ModelRc::default());
+        ui.set_render_message("".into());
+        ui.set_page_error("".into());
+        ui.set_deck_visible(false);
+        ui.set_first_image(false);
+        ui.set_ready(false);
+        ui.set_loading(false);
+        ui.set_document_signed(false);
+        ui.set_search_visible(false);
+        ui.set_page_menu_visible(false);
+        ui.set_context_visible(false);
+        ui.set_page_count(0);
+        ui.set_current_page_number(1);
+        ui.set_zoom_percent(100);
+        ui.set_scroll_x(0.0);
+        ui.set_scroll_y(0.0);
+    }
+
+    pub(super) fn unload(&mut self, ui: &AppWindow) {
+        self.document.invalidate();
+        self.engine.unload(self.document.document);
+        self.reset_document_ui(ui);
+        ui.set_document_name("Your documents. Your desktop.".into());
+        ui.set_status("Open a PDF to get started".into());
+        ui.set_detail("An offline PDF viewer and editor for Windows".into());
+        ui.invoke_focus_document();
     }
 
     pub fn password(&mut self, ui: &AppWindow, password: String) {
@@ -106,6 +144,7 @@ impl State {
     }
 
     pub fn search(&mut self, ui: &AppWindow, query: String) {
+        self.map_stamp = None;
         self.tools
             .query(ui, &self.engine, self.document.document, query);
         self.tools
@@ -207,6 +246,9 @@ impl State {
         if ui.get_pending_open() && !action.starts_with("pending-") {
             return;
         }
+        if self.workbench_action(ui, action) {
+            return;
+        }
         if self.form_action(ui, action) {
             return;
         }
@@ -215,12 +257,7 @@ impl State {
         }
         match action {
             "password-cancel" => {
-                self.document.invalidate();
-                self.viewport.generation += 1;
-                self.tools.reset(ui);
-                ui.set_loading(false);
-                ui.set_status("Open a PDF to get started".into());
-                ui.set_detail("Password entry cancelled.".into());
+                self.unload(ui);
                 return;
             }
             "view-continuous" | "view-single" | "view-facing" => {
@@ -265,18 +302,7 @@ impl State {
             }
             "search-next" | "search-previous" => {
                 if let Some((page, top)) = self.tools.next_hit(action == "search-previous") {
-                    self.navigate(ui, page);
-                    ui.set_scroll_y(
-                        -(self.viewport.layout.pages[page].y
-                            + top * self.viewport.zoom * 96.0 / 72.0
-                            - 60.0)
-                            .clamp(
-                                0.0,
-                                (self.viewport.layout.height - ui.get_view_height()).max(0.0),
-                            ),
-                    );
-                    self.tools
-                        .overlays(ui, &self.viewport.layout, self.viewport.zoom);
+                    self.go_to_hit(ui, page, top);
                 }
                 return;
             }
@@ -289,17 +315,44 @@ impl State {
         if let Some(new_zoom) = self.viewport.compute_zoom(ui, action) {
             if action == "fit-page" || action == "fit-width" {
                 ui.set_fit_page(action == "fit-page");
+                self.viewport.fit_width = action == "fit-width";
             }
-            let old_zoom = self.viewport.zoom;
-            let page_y = self.viewport.layout.pages[current].y;
-            let offset = (-ui.get_scroll_y() - page_y).max(0.0);
-            self.viewport
-                .apply_zoom(ui, current, old_zoom, new_zoom, offset);
+            self.prepare_zoom(new_zoom);
+            self.viewport.apply_zoom(
+                ui,
+                new_zoom,
+                ui.get_view_width() / 2.,
+                ui.get_view_height() / 2.,
+            );
             self.trace
                 .event("zoom_input", serde_json::json!({"zoom":self.viewport.zoom}));
         } else {
             self.viewport.handle_navigation_action(ui, action, current);
         }
+    }
+
+    fn prepare_zoom(&mut self, next_zoom: f32) {
+        self.viewport.auto_fit = false;
+        self.viewport.fit_width = false;
+        if viewer_core::clamp_zoom(next_zoom) != self.viewport.zoom {
+            if self.render.previews.is_empty() {
+                self.render.previews.clone_from(&self.render.images);
+            }
+            self.benchmark.reset_zoom_timer();
+        }
+    }
+
+    fn go_to_hit(&mut self, ui: &AppWindow, page: usize, top: f32) {
+        self.navigate(ui, page);
+        ui.set_scroll_y(
+            -(self.viewport.layout.pages[page].y + top * self.viewport.zoom * 96.0 / 72.0 - 60.0)
+                .clamp(
+                    0.0,
+                    (self.viewport.layout.height - ui.get_view_height()).max(0.0),
+                ),
+        );
+        self.tools
+            .overlays(ui, &self.viewport.layout, self.viewport.zoom);
     }
 
     pub fn tick(&mut self, ui: &AppWindow) {
@@ -309,10 +362,18 @@ impl State {
             let Ok(event) = self.engine.events.try_recv() else {
                 break;
             };
-            changed |= self.tools.event(ui, self.document.document, &event);
+            let reader_changed = self.tools.event(ui, self.document.document, &event);
+            if reader_changed && matches!(&event, Event::SearchPage { .. }) {
+                self.map_stamp = None;
+            }
+            changed |= reader_changed;
             self.navigation
                 .event(ui, self.document.document, self.editor.revision, &event);
-            changed |= self.edit_event(ui, &event);
+            let edit_changed = self.edit_event(ui, &event);
+            if edit_changed && matches!(&event, Event::Annotations { .. } | Event::Changed { .. }) {
+                self.map_stamp = None;
+            }
+            changed |= edit_changed;
             changed |= self.form_event(ui, &event);
             if matches!(&event, Event::Changed { document, .. } if *document == self.document.document)
             {
@@ -341,6 +402,9 @@ impl State {
                     )));
                     ui.set_loading(false);
                     ui.set_ready(true);
+                    if let Some(path) = &self.document.path {
+                        crate::settings::remember(ui, path);
+                    }
                     ui.set_can_copy(info.can_copy);
                     ui.set_can_form(info.can_form);
                     ui.set_document_signed(info.signed);
@@ -426,6 +490,7 @@ impl State {
                 _ => {}
             }
         }
+        self.update_map(ui);
         if self.viewport.sizes.is_empty() {
             if let Some(event_data) = self.benchmark.benchmark_empty_window(
                 self.document.document,
@@ -469,6 +534,37 @@ impl State {
                 if next != old {
                     self.select_text(ui, page, x, y + next - old, 1);
                 }
+            }
+        }
+        let view_width = ui.get_view_width();
+        if self.viewport.auto_fit
+            && !self.viewport.sizes.is_empty()
+            && ui.get_ready()
+            && view_width > 100.0
+        {
+            self.viewport.auto_fit = false;
+            self.viewport.fit_width = true;
+            self.viewport.last_view_width = view_width;
+            if let Some(zoom) = self.viewport.compute_zoom(ui, "fit-width")
+                && zoom < self.viewport.zoom
+            {
+                self.viewport
+                    .apply_zoom(ui, zoom, view_width / 2.0, ui.get_view_height() / 2.0);
+                ui.set_fit_page(false);
+            }
+        } else if self.viewport.fit_width
+            && !self.viewport.sizes.is_empty()
+            && ui.get_ready()
+            && view_width > 100.0
+            && (view_width - self.viewport.last_view_width).abs() > 0.5
+        {
+            self.viewport.last_view_width = view_width;
+            if let Some(zoom) = self.viewport.compute_zoom(ui, "fit-width")
+                && (zoom - self.viewport.zoom).abs() > 0.001
+            {
+                self.viewport
+                    .apply_zoom(ui, zoom, view_width / 2.0, ui.get_view_height() / 2.0);
+                ui.set_fit_page(false);
             }
         }
         let view = Viewport {
@@ -516,6 +612,15 @@ impl State {
         let visible = self.viewport.layout.visible_pages(view);
         let first = *visible.start();
         let last = *visible.end();
+        let page_count = self.viewport.sizes.len() as f32;
+        let position = |index: usize, y: f32| {
+            let page = self.viewport.layout.pages[index];
+            (index as f32 + ((y - page.y) / page.height.max(1.)).clamp(0., 1.)) / page_count
+        };
+        let start = position(first, view.scroll_y);
+        let end = position(last, view.scroll_y + view.height);
+        ui.set_map_start(start);
+        ui.set_map_span((end - start).clamp(0., 1.));
         let resident: Vec<usize> =
             (first.saturating_sub(2)..=(last + 2).min(self.viewport.sizes.len() - 1)).collect();
         let active: Vec<_> = resident
@@ -541,6 +646,7 @@ impl State {
         );
 
         // Delegate tile/image/preview rendering to RenderManager
+        let had_pixels = self.render.first_tile;
         let (missing, _) = self.render.refresh_ui(
             ui,
             &self.engine,
@@ -549,12 +655,19 @@ impl State {
             &self.viewport.layout,
             self.viewport.zoom,
         );
+        if !had_pixels && self.render.first_tile {
+            self.trace.event("first_page_pixels_published", serde_json::json!({
+                "open_to_pixels_ms": self.document.open_started.elapsed().as_secs_f64() * 1000.0,
+                "page": first + 1
+            }));
+        }
         // `missing` is already consumed by render.refresh_ui's engine.view call
         let _ = missing;
 
         if self.viewport.current_page != first {
             ui.set_page_entry((first + 1).to_string().into());
             self.viewport.current_page = first;
+            ui.set_current_page_number((first + 1) as i32);
         }
         if let Some(error) = &self.render.render_error {
             ui.set_status(error.as_str().into());

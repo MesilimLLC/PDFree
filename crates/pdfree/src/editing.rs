@@ -18,10 +18,12 @@ pub(crate) struct Editor {
     pub(super) operation: u64,
     wanted: Vec<usize>,
     pub(super) notes: BTreeMap<usize, Vec<NativeAnnotation>>,
+    pub(super) annotation_pages: std::collections::BTreeSet<usize>,
     note_target: Option<(usize, f32, f32, Option<usize>)>,
     selected: Option<(usize, usize)>,
     pending_open: Option<PathBuf>,
     pending_close: bool,
+    pending_unload: bool,
     continue_after_save: bool,
     save_dialog: bool,
     tool_dialog: Option<ToolDialog>,
@@ -46,6 +48,7 @@ impl State {
         ui.set_note_placement(false);
         ui.set_pending_open(false);
         ui.set_pending_close(false);
+        ui.set_pending_unload(false);
         ui.set_page_tools_visible(false);
         ui.set_annotation_list_visible(false);
         ui.set_highlight_visible(false);
@@ -81,20 +84,31 @@ impl State {
         }
     }
     pub fn request_close(&mut self, ui: &AppWindow) -> bool {
-        if self.form_before_close(ui) {
+        self.request_close_kind(ui, false)
+    }
+    pub(super) fn request_close_kind(&mut self, ui: &AppWindow, unload: bool) -> bool {
+        if ui.get_pending_open() || ui.get_signature_visible() || ui.get_digital_visible() {
+            return false;
+        }
+        if self.form_before_close_kind(ui, unload) {
             return false;
         }
         if self.edit_blocked(ui) {
             return false;
         }
         if !self.editor.dirty {
-            return true;
+            if unload {
+                self.unload(ui);
+            }
+            return !unload;
         }
         self.editor.pending_open = None;
-        self.editor.pending_close = true;
+        self.editor.pending_close = !unload;
+        self.editor.pending_unload = unload;
         self.prepare_pending(ui);
         ui.set_pending_open(true);
-        ui.set_pending_close(true);
+        ui.set_pending_close(!unload);
+        ui.set_pending_unload(unload);
         false
     }
     fn prepare_pending(&self, ui: &AppWindow) {
@@ -105,6 +119,9 @@ impl State {
         ui.set_note_placement(false);
         ui.set_rename_active(false);
         ui.invoke_focus_modal();
+    }
+    pub(super) fn resume_window_close(&mut self) {
+        self.editor.close = true;
     }
     pub fn take_close_request(&mut self) -> bool {
         std::mem::take(&mut self.editor.close)
@@ -305,7 +322,10 @@ impl State {
     fn finish_pending(&mut self, ui: &AppWindow) {
         ui.set_pending_open(false);
         ui.set_pending_close(false);
-        if self.editor.pending_close {
+        ui.set_pending_unload(false);
+        if std::mem::take(&mut self.editor.pending_unload) {
+            self.unload(ui);
+        } else if std::mem::take(&mut self.editor.pending_close) {
             self.editor.close = true;
         } else if let Some(path) = self.editor.pending_open.take() {
             self.open(ui, path);
@@ -383,6 +403,8 @@ impl State {
             "pending-cancel" => {
                 self.editor.pending_open = None;
                 self.editor.pending_close = false;
+                self.editor.pending_unload = false;
+                ui.set_pending_unload(false);
                 self.editor.continue_after_save = false;
                 ui.set_pending_open(false);
                 ui.set_pending_close(false);
@@ -623,6 +645,11 @@ impl State {
                 && *revision == self.editor.revision
                 && self.editor.wanted.contains(page) =>
             {
+                if annotations.is_empty() {
+                    self.editor.annotation_pages.remove(page);
+                } else {
+                    self.editor.annotation_pages.insert(*page);
+                }
                 self.editor.notes.insert(*page, annotations.clone());
                 if *truncated {
                     ui.set_file_message("Some annotations exceed the page preview limit.".into());
@@ -643,6 +670,7 @@ impl State {
                 self.editor.revision = *revision;
                 self.editor.dirty = *dirty;
                 self.editor.notes.clear();
+                self.editor.annotation_pages.clear();
                 self.editor.wanted.clear();
                 self.editor.note_target = None;
                 self.editor.selected = None;

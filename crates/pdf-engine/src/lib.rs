@@ -302,7 +302,7 @@ pub enum Event {
 struct Open {
     document: u64,
     generation: u64,
-    path: PathBuf,
+    path: Option<PathBuf>,
     password: Option<String>,
 }
 struct View {
@@ -398,6 +398,21 @@ impl Engine {
         document: u64,
         generation: u64,
         path: PathBuf,
+        password: Option<String>,
+    ) {
+        self.replace_document(document, generation, Some(path), password);
+    }
+
+    /// Drop the coordinator's native document and invalidate in-flight work.
+    pub fn unload(&self, document: u64) {
+        self.replace_document(document, 0, None, None);
+    }
+
+    fn replace_document(
+        &self,
+        document: u64,
+        generation: u64,
+        path: Option<PathBuf>,
         password: Option<String>,
     ) {
         self.shared.document.store(document, Ordering::Release);

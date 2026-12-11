@@ -80,6 +80,16 @@ impl ReaderTools {
         }
     }
 
+    pub fn hits(&self) -> &[SearchHit] {
+        &self.hits
+    }
+
+    pub fn select_hit(&mut self, index: usize) -> Option<(usize, f32)> {
+        let hit = self.hits.get(index)?;
+        self.active_hit = Some(index);
+        Some((hit.page, hit.rects.first().map_or(0., |r| r.top)))
+    }
+
     pub fn next_hit(&mut self, previous: bool) -> Option<(usize, f32)> {
         if self.hits.is_empty() {
             return None;
