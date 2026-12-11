@@ -118,6 +118,7 @@ component ToolButton inherits Rectangle {
     changed show-hint => { root.hover-hint(root.show-hint ? (root.hint != "" ? root.hint : root.accessible-label) : ""); }
     callback clicked();
     public function focus-button() { fs.focus(); }
+    out property <bool> has-focus: fs.has-focus;
     property <color> fg: !root.enabled ? Theme.text-secondary.with-alpha(0.55) : root.tone == 3 ? Theme.page : root.checked ? Theme.accent : Theme.text-primary;
     min-height: 26px;
     min-width: root.compact ? 30px : 0px;
@@ -385,6 +386,16 @@ export component AppWindow inherits Window {
     in-out property <int> form-focus: 0;
     in-out property <int> form-blur: 0;
     in-out property <bool> page-tools-visible: false;
+    in-out property <string> delete-pages-preview;
+    in-out property <int> delete-pages-count;
+    in-out property <bool> page-text-visible;
+    in-out property <int> page-text-number;
+    in-out property <string> page-text-body;
+    in-out property <string> page-text-status;
+    out property <bool> focused-page-text: page-text-editor.has-focus;
+    public function focus_delete_cancel() { delete-preview-keys.focus(); }
+    public function focus_delete_trigger() { delete-trigger.focus-button(); }
+    public function focus_page_text() { page-text-editor.focus(); }
     in-out property <string> page-range;
     in-out property <string> move-to;
     in-out property <bool> annotation-list-visible: false;
@@ -426,7 +437,7 @@ export component AppWindow inherits Window {
     property <bool> toolbar-wide: true;
     property <bool> toolbar-labeled: true;
     property <bool> map-wide: true;
-    property <bool> compact-layout: false;
+    out property <bool> compact-layout: false;
     changed width => {
         root.toolbar-wide = root.width >= 1140px;
         root.toolbar-labeled = root.width >= 1280px;
@@ -446,6 +457,18 @@ export component AppWindow inherits Window {
     property <string> view-mode-label: root.reading-mode == 1 ? "Single page" : root.reading-mode == 2 ? "Facing pages" : "Continuous";
     in-out property <string> bookmark-status;
     in property <[BookmarkItem]> bookmarks;
+    property <int> bookmark-cursor: 0;
+    property <int> thumbnail-cursor: 0;
+    function list_target(key: string, cursor: int, count: int) -> int {
+        if key == Key.Home { return 0; }
+        if key == Key.End { return max(0, count - 1); }
+        return clamp(cursor + (key == Key.UpArrow ? -1 : 1), 0, max(0, count - 1));
+    }
+    function reveal_row(offset: length, height: length, top: length, stride: length) -> length {
+        if top < -offset { return -top; }
+        if top + stride > -offset + height { return min(0px, height - top - stride); }
+        return offset;
+    }
     in-out property <length> thumbnail-scroll: 0px;
     out property <float> thumbnail-height: thumbnail-panel.height / 1px;
     in-out property <string> page-entry;
@@ -477,6 +500,40 @@ export component AppWindow inherits Window {
     callback go-to-page(string) -> bool;
     callback deck-update(string);
     callback deck-accept(int);
+    callback deck-step(int);
+    property <int> more-index;
+    function focus_more(index: int) {
+        if index < 0 || index > 10 { return; }
+        root.more-index = index;
+        if index == 0 { more-print.focus-item(); }
+        else if index == 1 { more-read.focus-item(); }
+        else if index == 2 { more-theme.focus-item(); }
+        else if index == 3 { more-deck.focus-item(); }
+        else if index == 4 { more-close.focus-item(); }
+        else if index == 5 { more-help.focus-item(); }
+        else if index == 6 { more-about.focus-item(); }
+        else if index == 7 { more-recents.focus-item(); }
+        else if index == 8 { more-clear.focus-item(); }
+        else if index == 9 { more-pages.focus-item(); }
+        else { more-annotations.focus-item(); }
+    }
+    function move_more(index: int, direction: int) {
+        if direction > 0 {
+            let print = index == 0 && !more-print.enabled ? 1 : index;
+            let read = print == 1 && !more-read.enabled ? 2 : print;
+            let close = read == 4 && !more-close.enabled ? 5 : read;
+            let recents = close == 8 && !more-clear.enabled ? 9 : close;
+            let next = recents == 9 && !more-pages.enabled ? 10 : recents;
+            if next != 10 || more-annotations.enabled { root.focus_more(next); }
+        } else {
+            let annotations = index == 10 && !more-annotations.enabled ? 9 : index;
+            let pages = annotations == 9 && !more-pages.enabled ? 8 : annotations;
+            let recents = pages == 8 && !more-clear.enabled ? 7 : pages;
+            let close = recents == 4 && !more-close.enabled ? 3 : recents;
+            let next = close == 1 && !more-read.enabled ? 0 : close;
+            if next != 0 || more-print.enabled { root.focus_more(next); }
+        }
+    }
     callback recent-accept(int);
     callback zoom-at(bool, float, float);
     public function focus-page-trigger() { page-trigger.focus-button(); }
@@ -622,7 +679,7 @@ export component AppWindow inherits Window {
                     ToolButton { text: "Open"; icon: Icons.open; accessible-label: "Open PDF"; enabled: !root.file-busy && !root.rename-active; clicked => { root.action("open"); } }
                     ToolButton { text: root.file-busy ? "Saving…" : "Save"; icon: Icons.save; accessible-label: "Save"; enabled: root.ready && !root.file-busy && !root.rename-active; clicked => { root.action("save"); } }
                     ToolButton { text: "Save as…"; icon: Icons.save-as; accessible-label: "Save as"; enabled: root.ready && !root.file-busy && !root.rename-active; clicked => { root.action("save-as"); } }
-                    more-btn := ToolButton { hint: "More actions"; hover-hint(value) => { root.tool-hint = value; } icon: Icons.more; compact: true; checkable: true; checked: root.more-menu-visible; accessible-label: "More actions"; clicked => { root.more-menu-visible = !root.more-menu-visible; if root.more-menu-visible { more-deck.focus-item(); } } }
+                    more-btn := ToolButton { hint: "More actions"; hover-hint(value) => { root.tool-hint = value; } icon: Icons.more; compact: true; checkable: true; checked: root.more-menu-visible; accessible-label: "More actions"; clicked => { root.more-menu-visible = !root.more-menu-visible; if root.more-menu-visible { root.move_more(0, 1); } } }
 
 
                 }
@@ -671,12 +728,36 @@ export component AppWindow inherits Window {
                             ToolButton { icon: Icons.close; compact: true; accessible-label: "Close bookmarks"; clicked => { root.action("bookmarks"); } }
                         }
                         Text { text: root.bookmark-status; color: Theme.text-secondary; wrap: word-wrap; }
-                        ScrollView {
-                            VerticalLayout {
-                                for bookmark in root.bookmarks: Rectangle {
-                                    height: 36px; background: Theme.surface;
-                                    Text { text: bookmark.title; width: 100%; height: 100%; overflow: elide; vertical-alignment: center; color: Theme.text-primary; }
-                                    TouchArea { mouse-cursor: pointer; clicked => {root.bookmark-click(bookmark.index);root.focus-document();} }
+                        bookmark-keys := FocusScope {
+                            vertical-stretch: 1;
+                            enabled: root.bookmarks.length > 0;
+                            accessible-role: list;
+                            accessible-label: root.bookmarks.length == 0 ? "Bookmarks" : "Bookmarks: " + root.bookmarks[min(root.bookmark-cursor, root.bookmarks.length - 1)].title;
+                            key-pressed(event) => {
+                                if root.bookmarks.length == 0 { return reject; }
+                                if event.text == Key.Return || event.text == " " {
+                                    root.bookmark-click(root.bookmarks[min(root.bookmark-cursor, root.bookmarks.length - 1)].index);
+                                    return accept;
+                                }
+                                if event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.Home || event.text == Key.End {
+                                    root.bookmark-cursor = root.list_target(event.text, root.bookmark-cursor, root.bookmarks.length);
+                                    bookmark-scroll.content-y = root.reveal_row(bookmark-scroll.content-y, bookmark-scroll.height, root.bookmark-cursor * 36px, 36px);
+                                    return accept;
+                                }
+                                return reject;
+                            }
+                            bookmark-scroll := ScrollView {
+                                width: 100%; height: 100%;
+                                VerticalLayout {
+                                    for bookmark[i] in root.bookmarks: Rectangle {
+                                        property <bool> focused-row: bookmark-keys.has-focus && i == min(root.bookmark-cursor, root.bookmarks.length - 1);
+                                        height: 36px; background: self.focused-row ? Theme.accent-soft : Theme.surface;
+                                        border-width: self.focused-row ? 2px : 0px; border-color: Theme.accent;
+                                        accessible-role: button; accessible-label: bookmark.title;
+                                        accessible-action-default => { root.bookmark-click(bookmark.index); }
+                                        Text { x: 8px; text: bookmark.title; width: parent.width - 16px; height: 100%; overflow: elide; vertical-alignment: center; color: Theme.text-primary; }
+                                        TouchArea { mouse-cursor: pointer; clicked => { root.bookmark-cursor = i; bookmark-keys.focus(); root.bookmark-click(bookmark.index); } }
+                                    }
                                 }
                             }
                         }
@@ -695,23 +776,52 @@ export component AppWindow inherits Window {
                             Text { text: "Pages"; font-size: Theme.font-l; font-weight: 700; color: Theme.text-primary; vertical-alignment: center; horizontal-stretch: 1; }
                             ToolButton { icon: Icons.close; compact: true; accessible-label: "Close page thumbnails"; clicked => { root.action("thumbnails"); } }
                         }
-                    ScrollView {
+                    thumbnail-keys := FocusScope {
                         vertical-stretch: 1;
+                        enabled: root.page-count > 0;
+                        accessible-role: list;
+                        accessible-label: "Page thumbnails: page " + (root.thumbnail-cursor + 1) + " of " + root.page-count;
+                        changed has-focus => {
+                            if self.has-focus {
+                                root.thumbnail-cursor = clamp(root.current-page-number - 1, 0, max(0, root.page-count - 1));
+                                root.thumbnail-scroll = root.reveal_row(root.thumbnail-scroll, thumbnail-list.height, root.thumbnail-cursor * 196px, 196px);
+                            }
+                        }
+                        key-pressed(event) => {
+                            if root.page-count == 0 { return reject; }
+                            if event.text == Key.Return || event.text == " " {
+                                root.thumbnail-click(root.thumbnail-cursor);
+                                return accept;
+                            }
+                            if event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.Home || event.text == Key.End {
+                                root.thumbnail-cursor = root.list_target(event.text, root.thumbnail-cursor, root.page-count);
+                                root.thumbnail-scroll = root.reveal_row(root.thumbnail-scroll, thumbnail-list.height, root.thumbnail-cursor * 196px, 196px);
+                                return accept;
+                            }
+                            return reject;
+                        }
+                    thumbnail-list := ScrollView {
                         width: parent.width;
+                        height: parent.height;
                         content-width: root.sidebar-width - 16px;
                         content-height: root.page-count * 196px;
                         content-y <=> root.thumbnail-scroll;
                         for thumbnail in root.thumbnails: Rectangle {
                             property <bool> current: thumbnail.number == root.current-page-number;
+                            property <bool> focused-row: thumbnail-keys.has-focus && thumbnail.number == root.thumbnail-cursor + 1;
                             x: 8px; y: (thumbnail.number - 1) * 196px + 6px;
                             width: 148px; height: 188px;
-                            border-width: self.current ? 2px : 1px; border-color: self.current ? Theme.accent : Theme.border;
-                            background: self.current ? Theme.accent-soft : Theme.surface;
+                            border-width: self.focused-row ? 3px : self.current ? 2px : 1px; border-color: self.current || self.focused-row ? Theme.accent : Theme.border;
+                            background: self.current || self.focused-row ? Theme.accent-soft : Theme.surface;
+                            accessible-role: button;
+                            accessible-label: "Page " + thumbnail.number + (self.current ? ", current page" : "");
+                            accessible-action-default => { root.thumbnail-click(thumbnail.number - 1); }
                             Rectangle { x: 0; y: 0; width: 3px; height: 100%; background: Theme.accent; visible: thumbnail.number == root.current-page-number; }
                             Image { x: 4px; y: 4px; width: 140px; height: 160px; source: thumbnail.pixels; image-fit: contain; }
                             Text { y: 166px; width: 100%; height: 18px; text: "Page " + thumbnail.number; horizontal-alignment: center; vertical-alignment: center; color: thumbnail.number == root.current-page-number ? Theme.text-primary : Theme.text-secondary; font-size: 12px; font-weight: thumbnail.number == root.current-page-number ? 600 : 400; }
                             TouchArea { clicked => { root.thumbnail-click(thumbnail.number - 1); root.focus-document(); } }
                         }
+                    }
                     }
                     }
                     ResizeHandle { x: parent.width - 4px; height: 100%; target <=> root.sidebar-width; min-width-value: 140px; max-width-value: 360px; }
@@ -1264,8 +1374,10 @@ export component AppWindow inherits Window {
                         edited => { root.deck-update(self.text); }
                         accepted => { root.deck-accept(root.deck-index); }
                         key-pressed(event) => {
-                            if event.text == Key.UpArrow { root.deck-index = max(0, root.deck-index - 1); return accept; }
-                            if event.text == Key.DownArrow { root.deck-index = max(0, min(root.deck-rows.length - 1, root.deck-index + 1)); return accept; }
+                            if event.text == Key.UpArrow || event.text == Key.DownArrow {
+                                root.deck-step(event.text == Key.UpArrow ? -1 : 1);
+                                return accept;
+                            }
                             return reject;
                         }
                     }
@@ -1323,13 +1435,21 @@ export component AppWindow inherits Window {
         Rectangle {
             x: parent.width - self.width - 8px; y: root.more-menu-visible ? 46px : 38px;
             animate y { duration: root.reduced-motion ? 0ms : 150ms; easing: ease-out; }
-            width: 250px; height: (root.toolbar-wide ? 264px : 337px) + (root.recents-enabled ? 36px : 0px);
+            width: 250px; height: (root.toolbar-wide ? 300px : 377px) + (root.recents-enabled ? 36px : 0px);
             background: Theme.surface; border-width: 1px; border-color: Theme.border; border-radius: Theme.radius;
             // Encloses the items so an Escape pressed on a focused item bubbles here and closes the menu.
             more-keys := FocusScope {
                 width: parent.width; height: parent.height;
                 key-pressed(event) => {
                     if event.text == Key.Escape { root.more-menu-visible = false; more-btn.focus-button(); return accept; }
+                    if event.text == Key.Home { root.move_more(0, 1); return accept; }
+                    if event.text == Key.End { root.move_more(10, -1); return accept; }
+                    if event.text == Key.Tab { root.more-menu-visible = false; more-btn.focus-button(); return reject; }
+                    if event.text == Key.UpArrow || event.text == Key.DownArrow {
+                        let direction = event.text == Key.UpArrow ? -1 : 1;
+                        root.move_more(root.more-index + direction, direction);
+                        return accept;
+                    }
                     if event.modifiers.control && (event.text == "k" || event.text == "K") { root.deck-from-more = true; root.more-menu-visible = false; root.action("command-deck"); return accept; }
                     // The Print shortcut shown in this menu: rejected keys only bubble to ancestors,
                     // so the sibling `keys` scope would never see it while a menu item has focus.
@@ -1342,30 +1462,65 @@ export component AppWindow inherits Window {
                 VerticalLayout {
                     width: parent.width; height: parent.height;
                     padding: Theme.space-s; spacing: Theme.space-xs;
-                    MenuItem { text: "Print"; icon: Icons.print; hint: "Ctrl+P"; enabled: root.ready && !root.file-busy && !root.rename-active; clicked => { root.more-menu-visible = false; root.action("print"); root.focus-document(); } }
-                    MenuItem { text: root.dark-mode ? "Light mode" : "Dark mode"; icon: root.dark-mode ? Icons.sun : Icons.moon; clicked => { root.more-menu-visible = false; root.dark-mode = !root.dark-mode; root.focus-document(); } }
+                    more-print := MenuItem { text: "Print"; icon: Icons.print; hint: "Ctrl+P"; enabled: root.ready && !root.file-busy && !root.rename-active; clicked => { root.more-menu-visible = false; root.action("print"); root.focus-document(); } }
+                    more-read := MenuItem { text: "Read page text"; enabled: root.ready && !root.file-busy && !root.rename-active; clicked => { root.more-menu-visible = false; root.action("read-page-text"); } }
+                    more-theme := MenuItem { text: root.dark-mode ? "Light mode" : "Dark mode"; icon: root.dark-mode ? Icons.sun : Icons.moon; clicked => { root.more-menu-visible = false; root.dark-mode = !root.dark-mode; root.focus-document(); } }
                     more-deck := MenuItem { text: "Command Deck"; hint: "Ctrl+K"; clicked => { root.deck-from-more = true; root.more-menu-visible = false; root.action("command-deck"); } }
-                    MenuItem { text: "Close document"; hint: "Ctrl+W"; enabled: root.ready || root.loading || root.password-required; clicked => { root.more-menu-visible = false; root.action("close-document"); } }
-                    MenuItem { text: "Keyboard shortcuts"; clicked => { root.more-menu-visible = false; root.action("keyboard-help"); } }
-                    MenuItem { text: "About PDFree"; clicked => { root.more-menu-visible = false; root.action("about"); } }
-                    MenuItem { text: root.recents-enabled ? "Turn off recent files" : "Remember recent files"; clicked => { root.action("toggle-recents"); } }
-                    if root.recents-enabled: MenuItem { text: "Clear recent files"; clicked => { root.action("clear-recents"); } }
+                    more-close := MenuItem { text: "Close document"; hint: "Ctrl+W"; enabled: root.ready || root.loading || root.password-required; clicked => { root.more-menu-visible = false; root.action("close-document"); } }
+                    more-help := MenuItem { text: "Keyboard shortcuts"; clicked => { root.more-menu-visible = false; root.action("keyboard-help"); } }
+                    more-about := MenuItem { text: "About PDFree"; clicked => { root.more-menu-visible = false; root.action("about"); } }
+                    more-recents := MenuItem { text: root.recents-enabled ? "Turn off recent files" : "Remember recent files"; clicked => { root.action("toggle-recents"); } }
+                    more-clear := MenuItem { visible: root.recents-enabled; height: self.visible ? 32px : 0px; text: "Clear recent files"; enabled: root.recents-enabled; clicked => { root.action("clear-recents"); } }
                     if !root.toolbar-wide: Rectangle { height: 1px; background: Theme.border; }
-                    if !root.toolbar-wide: MenuItem { text: "Manage pages"; icon: Icons.manage-pages; enabled: root.ready && !root.file-busy && !root.rename-active; clicked => { root.more-menu-visible = false; root.action("page-tools"); } }
-                    if !root.toolbar-wide: MenuItem { text: "Annotations"; icon: Icons.annotations; enabled: root.ready && !root.file-busy; clicked => { root.more-menu-visible = false; root.action("annotation-list"); } }
+                    more-pages := MenuItem { visible: !root.toolbar-wide; height: self.visible ? 32px : 0px; text: "Manage pages"; icon: Icons.manage-pages; enabled: self.visible && root.ready && !root.file-busy && !root.rename-active; clicked => { root.more-menu-visible = false; root.action("page-tools"); } }
+                    more-annotations := MenuItem { visible: !root.toolbar-wide; height: self.visible ? 32px : 0px; text: "Annotations"; icon: Icons.annotations; enabled: self.visible && root.ready && !root.file-busy; clicked => { root.more-menu-visible = false; root.action("annotation-list"); } }
                 }
             }
         }
     }
     Rectangle {
-        visible: root.note-visible || root.pending-open || root.page-tools-visible || root.highlight-visible || root.annotation-list-visible;
+        visible: root.note-visible || root.pending-open || root.page-tools-visible || root.highlight-visible || root.annotation-list-visible || root.page-text-visible;
         width: 100%; height: 100%; background: #172b4d70;
         modal-keys := FocusScope {
         width: 100%; height: 100%;
         key-pressed(event) => {
+            if event.text == Key.Tab && root.delete-pages-preview != "" {
+                if delete-cancel.has-focus {
+                    if event.modifiers.shift { delete-range.focus(); } else { delete-confirm.focus-button(); }
+                } else if delete-confirm.has-focus {
+                    if event.modifiers.shift { delete-cancel.focus-button(); } else { delete-range.focus(); }
+                } else {
+                    if event.modifiers.shift { delete-confirm.focus-button(); } else { delete-cancel.focus-button(); }
+                }
+                return accept;
+            }
+            if event.text == Key.Tab && root.page-text-visible {
+                if page-text-editor.has-focus {
+                    if event.modifiers.shift { page-text-close.focus-button(); }
+                    else if page-text-previous.enabled { page-text-previous.focus-button(); }
+                    else if page-text-next.enabled { page-text-next.focus-button(); }
+                    else { page-text-close.focus-button(); }
+                } else if page-text-previous.has-focus {
+                    if event.modifiers.shift { page-text-editor.focus(); }
+                    else if page-text-next.enabled { page-text-next.focus-button(); }
+                    else { page-text-close.focus-button(); }
+                } else if page-text-next.has-focus {
+                    if !event.modifiers.shift { page-text-close.focus-button(); }
+                    else if page-text-previous.enabled { page-text-previous.focus-button(); }
+                    else { page-text-editor.focus(); }
+                } else {
+                    if !event.modifiers.shift { page-text-editor.focus(); }
+                    else if page-text-next.enabled { page-text-next.focus-button(); }
+                    else if page-text-previous.enabled { page-text-previous.focus-button(); }
+                    else { page-text-editor.focus(); }
+                }
+                return accept;
+            }
             if event.text == Key.Escape {
                 if root.pending-open { root.action("pending-cancel"); }
                 else if root.note-visible { root.action("cancel-note"); }
+                else if root.page-text-visible { root.action("close-page-text"); }
+                else if root.delete-pages-preview != "" { root.action("cancel-delete-pages"); }
                 else if root.page-tools-visible { root.action("close-page-tools"); }
                 else if root.annotation-list-visible { root.action("close-annotations"); }
                 else { root.action("cancel-highlight"); }
@@ -1376,6 +1531,68 @@ export component AppWindow inherits Window {
             return reject;
         }
         TouchArea { }
+        Rectangle {
+            visible: root.page-text-visible;
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            width: min(680px, parent.width - 40px); height: min(560px, parent.height - 40px);
+            background: Theme.surface; border-radius: Theme.radius;
+            VerticalLayout {
+                visible: root.page-text-visible;
+                padding: 20px; spacing: 10px;
+                Text { text: "Page " + root.page-text-number + " of " + root.page-count + " — text"; color: Theme.text-primary; font-size: 21px; font-weight: 600; }
+                if root.page-text-body != "" && root.page-text-status != "": Text {
+                    text: root.page-text-status; color: Theme.text-secondary; wrap: word-wrap;
+                }
+                page-text-editor := WorkbenchText {
+                    input-label: "Page " + root.page-text-number + " of " + root.page-count + ". " +
+                        (root.page-text-body == "" ? root.page-text-status : "Read-only text. " + root.page-text-status);
+                    text: root.page-text-body == "" ? root.page-text-status : root.page-text-body;
+                    read-only: true; wrap: word-wrap; vertical-stretch: 1;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    page-text-previous := ToolButton { text: "Previous page"; enabled: root.page-text-number > 1; clicked => { root.action("page-text-previous"); } }
+                    page-text-next := ToolButton { text: "Next page"; enabled: root.page-text-number < root.page-count; clicked => { root.action("page-text-next"); } }
+                    Rectangle { horizontal-stretch: 1; }
+                    page-text-close := ToolButton { text: "Close"; clicked => { root.action("close-page-text"); } }
+                }
+            }
+        }
+        Rectangle {
+            visible: root.page-tools-visible && root.delete-pages-preview != "";
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            width: min(520px, parent.width - 40px); height: 285px;
+            background: Theme.surface; border-radius: Theme.radius;
+            delete-preview-keys := FocusScope {
+                width: parent.width; height: parent.height;
+                visible: root.delete-pages-preview != "";
+                public function focus-cancel() { delete-cancel.focus-button(); }
+                key-pressed(event) => {
+                    if event.text == Key.Escape { root.action("cancel-delete-pages"); return accept; }
+                    if event.text == Key.Return || event.text == " " { root.action("confirm-delete-pages"); return accept; }
+                    if event.text == Key.Tab {
+                        if delete-cancel.has-focus { delete-confirm.focus-button(); }
+                        else if delete-confirm.has-focus { delete-range.focus(); }
+                        else { self.focus-cancel(); }
+                        return accept;
+                    }
+                    return reject;
+                }
+            VerticalLayout {
+                visible: root.delete-pages-preview != "";
+                padding: 20px; spacing: 10px;
+                Text { text: "Delete " + root.delete-pages-count + (root.delete-pages-count == 1 ? " page?" : " pages?"); color: Theme.text-primary; font-size: 21px; font-weight: 600; }
+                Text { text: "Selected pages"; color: Theme.text-secondary; }
+                delete-range := WorkbenchText { input-label: "Pages to delete"; read-only: true; wrap: word-wrap; text: root.delete-pages-preview; vertical-stretch: 1; }
+                Text { text: "You can undo this edit. The file on disk won’t change until you save."; color: Theme.text-secondary; wrap: word-wrap; }
+                HorizontalLayout {
+                    alignment: end; spacing: 8px;
+                    delete-cancel := ToolButton { text: "Cancel"; accessible-label: "Cancel deletion of " + root.delete-pages-count + (root.delete-pages-count == 1 ? " page" : " pages"); clicked => { root.action("cancel-delete-pages"); } }
+                    delete-confirm := ToolButton { text: "Delete"; tone: 2; clicked => { root.action("confirm-delete-pages"); } }
+                }
+            }
+            }
+        }
         Rectangle {
             visible: root.note-visible || root.pending-open;
             x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2 + (self.visible ? 0px : -8px);
@@ -1418,7 +1635,7 @@ export component AppWindow inherits Window {
             }
         }
         Rectangle {
-            visible: root.page-tools-visible;
+            visible: root.page-tools-visible && root.delete-pages-preview == "";
             x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2 + (self.visible ? 0px : -8px);
             animate y { duration: root.reduced-motion ? 0ms : 150ms; easing: ease-out; }
             width: min(600px, parent.width - 40px); height: min(440px, parent.height - 24px);
@@ -1440,7 +1657,7 @@ export component AppWindow inherits Window {
                     spacing: 8px;
                     ToolButton { text: "Rotate left"; enabled: root.can-assemble && !root.file-busy; clicked => { root.action("rotate-left"); } }
                     ToolButton { text: "Rotate right"; enabled: root.can-assemble && !root.file-busy; clicked => { root.action("rotate-right"); } }
-                    ToolButton { tone: 2; text: "Delete pages"; enabled: root.can-assemble && !root.file-busy; clicked => { root.action("delete-pages"); } }
+                    delete-trigger := ToolButton { tone: 2; text: "Delete pages…"; enabled: root.can-assemble && !root.file-busy; clicked => { root.action("delete-pages"); } }
                 }
                 HorizontalLayout {
                     spacing: 8px;

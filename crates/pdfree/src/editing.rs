@@ -1,7 +1,7 @@
 use super::State;
 use crate::{AnnotationItem, AnnotationSurface, AppWindow};
 use pdf_engine::{EditCommand, Event, FileAction, NativeAnnotation};
-use slint::{ModelRc, VecModel};
+use slint::{ComponentHandle, ModelRc, VecModel};
 use std::{collections::BTreeMap, path::PathBuf};
 use viewer_core::{Annotation, Layout, parse_pages, validate_pdf_name};
 #[derive(Clone, Copy)]
@@ -10,6 +10,23 @@ pub enum ToolDialog {
     Merge,
     Extract,
     Split,
+}
+
+fn page_ranges(pages: &[usize]) -> String {
+    let mut out = Vec::new();
+    let mut pages = pages.iter().copied().peekable();
+    while let Some(first) = pages.next() {
+        let mut last = first;
+        while pages.next_if_eq(&(last + 1)).is_some() {
+            last += 1;
+        }
+        out.push(if first == last {
+            (first + 1).to_string()
+        } else {
+            format!("{}–{}", first + 1, last + 1)
+        });
+    }
+    out.join(", ")
 }
 #[derive(Default)]
 pub(crate) struct Editor {
@@ -29,6 +46,7 @@ pub(crate) struct Editor {
     tool_dialog: Option<ToolDialog>,
     dialog_pages: Vec<usize>,
     dialog_page: usize,
+    delete_preview: Option<(u64, u64, Vec<usize>)>,
     close: bool,
     // Print copies actually handed to the OS printer (recorded under tests).
     #[cfg(test)]
@@ -50,6 +68,7 @@ impl State {
         ui.set_pending_close(false);
         ui.set_pending_unload(false);
         ui.set_page_tools_visible(false);
+        ui.set_delete_pages_preview("".into());
         ui.set_annotation_list_visible(false);
         ui.set_highlight_visible(false);
         ui.set_dirty_document(false);
@@ -370,6 +389,8 @@ impl State {
                 | "rotate-right"
                 | "move-page"
                 | "delete-pages"
+                | "confirm-delete-pages"
+                | "cancel-delete-pages"
                 | "insert-pdf"
                 | "merge-pdf"
                 | "blank-page"
@@ -389,8 +410,38 @@ impl State {
                 ui.invoke_focus_document();
             }
             "close-page-tools" => {
+                self.editor.delete_preview = None;
+                ui.set_delete_pages_preview("".into());
                 ui.set_page_tools_visible(false);
                 ui.invoke_focus_document();
+            }
+            "cancel-delete-pages" => {
+                self.editor.delete_preview = None;
+                ui.set_delete_pages_preview("".into());
+                ui.invoke_focus_delete_trigger();
+            }
+            "confirm-delete-pages" => {
+                let preview = self.editor.delete_preview.take();
+                ui.set_delete_pages_preview("".into());
+                if let Some((document, revision, pages)) = preview {
+                    if self.document.document == document
+                        && self.editor.revision == revision
+                        && ui.get_ready()
+                        && ui.get_can_assemble()
+                        && !self.edit_blocked(ui)
+                    {
+                        self.submit_edit(ui, EditCommand::DeletePages { pages });
+                    } else {
+                        ui.set_file_message(
+                            "The document changed. Review the page range again.".into(),
+                        );
+                    }
+                }
+                if ui.get_page_tools_visible() {
+                    ui.invoke_focus_delete_trigger();
+                } else {
+                    ui.invoke_focus_document();
+                }
             }
             "close-annotations" => {
                 ui.set_annotation_list_visible(false);
@@ -496,7 +547,27 @@ impl State {
                             self.editor.tool_dialog = Some(ToolDialog::Extract);
                         }
                         "delete-pages" if ui.get_can_assemble() => {
-                            self.submit_edit(ui, EditCommand::DeletePages { pages })
+                            if pages.len() == self.viewport.sizes.len() {
+                                ui.set_file_message("Keep at least one page in the PDF.".into());
+                            } else {
+                                ui.set_file_message("".into());
+                                ui.set_delete_pages_count(pages.len() as i32);
+                                ui.set_delete_pages_preview(page_ranges(&pages).into());
+                                self.editor.delete_preview =
+                                    Some((self.document.document, self.editor.revision, pages));
+                                ui.set_page_tools_visible(true);
+                                ui.invoke_focus_delete_cancel();
+                                // The range field can reclaim focus while the dialog is relaid out.
+                                let weak = ui.as_weak();
+                                slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+                                    if let Some(ui) = weak.upgrade()
+                                        && !ui.get_delete_pages_preview().is_empty()
+                                        && ui.get_page_tools_visible()
+                                    {
+                                        ui.invoke_focus_delete_cancel();
+                                    }
+                                });
+                            }
                         }
                         "rotate-left" | "rotate-right" if ui.get_can_assemble() => self
                             .submit_edit(

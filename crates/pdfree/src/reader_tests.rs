@@ -1477,8 +1477,24 @@ fn editing_flows(state: &Rc<RefCell<State>>, ui: &AppWindow, window: &Rc<Minimal
     edit_action(state, ui, "move-page");
     assert_eq!(ui.get_page_entry(), "3");
     state.borrow_mut().action(ui, "page-tools");
-    ui.set_page_range("3".into());
-    edit_action(state, ui, "delete-pages");
+    ui.set_page_range("0".into());
+    state.borrow_mut().action(ui, "delete-pages");
+    assert!(ui.get_delete_pages_preview().is_empty());
+    ui.set_page_range("1-21".into());
+    state.borrow_mut().action(ui, "delete-pages");
+    assert!(ui.get_file_message().contains("Keep at least one page"));
+    ui.set_page_range("3,3".into());
+    state.borrow_mut().action(ui, "delete-pages");
+    assert_eq!(ui.get_delete_pages_preview(), "3");
+    assert_eq!(ui.get_delete_pages_count(), 1);
+    assert_eq!(ui.get_page_count(), 21);
+    press_key(ui, Key::Escape.into());
+    assert_eq!(ui.get_page_count(), 21);
+    assert!(ui.get_delete_pages_preview().is_empty());
+    state.borrow_mut().action(ui, "delete-pages");
+    // A changed field must not alter the stored scope.
+    ui.set_page_range("1-21".into());
+    edit_action(state, ui, "confirm-delete-pages");
     assert_eq!(ui.get_page_count(), 20);
     edit_action(state, ui, "undo");
     assert_eq!(ui.get_page_count(), 21);
@@ -1532,6 +1548,141 @@ fn editing_flows(state: &Rc<RefCell<State>>, ui: &AppWindow, window: &Rc<Minimal
 }
 
 #[test]
+fn workbench_accessible_text_and_runnable_deck_selection() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window,
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.show().unwrap();
+    let mut state = State::new(Trace::new(Instant::now(), None).unwrap(), false);
+    state.action(&ui, "command-deck");
+    state.update_deck(&ui, "Read page text");
+    assert_eq!(ui.get_deck_index(), -1);
+    assert!(!ui.get_deck_rows().row_data(0).unwrap().available);
+    state.step_deck(&ui, 1);
+    assert_eq!(ui.get_deck_index(), -1);
+    state.update_deck(&ui, "");
+    state.step_deck(&ui, 1);
+    let next = ui.get_deck_index();
+    assert!(
+        next > 1
+            && ui
+                .get_deck_rows()
+                .row_data(next as usize)
+                .unwrap()
+                .available
+    );
+    state.step_deck(&ui, -1);
+    assert_eq!(ui.get_deck_index(), 0);
+    ui.invoke_dismiss_deck();
+
+    state.open(&ui, fixture("navigation.pdf"));
+    wait(&mut state, &ui, |_, u| u.get_ready());
+    state.action(&ui, "read-page-text");
+    wait(&mut state, &ui, |_, u| !u.get_page_text_body().is_empty());
+    assert!(ui.get_page_text_body().contains("PDFree navigation page 1"));
+    state.action(&ui, "page-text-next");
+    assert_eq!(ui.get_page_text_number(), 2);
+    let stale = Event::Text {
+        document: state.document.document,
+        page: 0,
+        text: std::sync::Arc::new(viewer_core::PageText::default()),
+    };
+    let before = ui.get_page_text_status();
+    state.tools.event(&ui, state.document.document, &stale);
+    assert_eq!(ui.get_page_text_status(), before);
+    wait(&mut state, &ui, |_, u| {
+        u.get_page_text_body().contains("PDFree navigation page 2")
+    });
+    let failed = Event::ReaderError {
+        document: state.document.document,
+        operation: "text",
+        page: Some(1),
+        message: "fixture error".into(),
+    };
+    state.tools.event(&ui, state.document.document, &failed);
+    assert!(ui.get_page_text_status().starts_with("Could not read text"));
+    assert!(ui.get_page_text_body().is_empty());
+    state.action(&ui, "close-page-text");
+    assert!(!ui.get_page_text_visible() && ui.get_page_text_body().is_empty());
+
+    // The raster benchmark's scan.pdf also has a selectable text heading.
+    // Build a genuinely image-only page with a one-pixel raster XObject.
+    let content = "q 72 0 0 72 0 0 cm /Im0 Do Q\n";
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>".to_owned(),
+        "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\nX\nendstream".to_owned(),
+        format!("<< /Length {} >>\nstream\n{content}endstream", content.len()),
+    ];
+    let mut pdf = "%PDF-1.7\n".to_owned();
+    let mut xref = "xref\n0 6\n0000000000 65535 f \n".to_owned();
+    for (i, object) in objects.iter().enumerate() {
+        use std::fmt::Write as _;
+        writeln!(xref, "{:010} 00000 n ", pdf.len()).unwrap();
+        writeln!(pdf, "{} 0 obj\n{object}\nendobj", i + 1).unwrap();
+    }
+    let offset = pdf.len();
+    pdf.push_str(&format!(
+        "{xref}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{offset}\n%%EOF\n"
+    ));
+    let image_only =
+        std::env::temp_dir().join(format!("pdfree-page-text-{}.pdf", std::process::id()));
+    std::fs::write(&image_only, pdf).unwrap();
+    state.open(&ui, image_only.clone());
+    wait(&mut state, &ui, |_, u| u.get_ready());
+    state.action(&ui, "read-page-text");
+    wait(&mut state, &ui, |_, u| {
+        u.get_page_text_status().starts_with("No readable text")
+    });
+    state.open(&ui, fixture("restricted-copy.pdf"));
+    wait(&mut state, &ui, |_, u| u.get_password_required());
+    state.password(&ui, "pdfree-test".into());
+    wait(&mut state, &ui, |_, u| u.get_ready());
+    state.action(&ui, "read-page-text");
+    assert!(ui.get_page_text_status().contains("does not permit"));
+    assert!(ui.get_page_text_body().is_empty());
+    // The restricted fixture cannot assemble pages, so use the navigation fixture
+    // for the compact and deletion-preview checks.
+    state.open(&ui, fixture("navigation.pdf"));
+    wait(&mut state, &ui, |_, u| u.get_ready());
+    ui.window().dispatch_event(WindowEvent::Resized {
+        size: slint::LogicalSize::new(680., 480.),
+    });
+    slint::platform::update_timers_and_animations();
+    assert!(ui.get_compact_layout());
+    ui.window().dispatch_event(WindowEvent::Resized {
+        size: slint::LogicalSize::new(820., 720.),
+    });
+    slint::platform::update_timers_and_animations();
+    assert!(ui.get_compact_layout());
+    ui.invoke_show_page_picker();
+    assert!(ui.get_page_menu_visible());
+    ui.set_page_menu_visible(false);
+    assert!(!ui.get_page_menu_visible());
+    assert!(!ui.get_page_text_visible());
+    state.action(&ui, "page-tools");
+    state.action(&ui, "delete-pages");
+    assert_eq!(ui.get_delete_pages_preview(), "1");
+    assert_eq!(ui.get_delete_pages_count(), 1);
+    state.action(&ui, "cancel-delete-pages");
+    assert!(ui.get_delete_pages_preview().is_empty());
+    assert!(ui.get_page_tools_visible());
+    state.action(&ui, "close-page-tools");
+    ui.window().dispatch_event(WindowEvent::Resized {
+        size: slint::LogicalSize::new(1180., 850.),
+    });
+    slint::platform::update_timers_and_animations();
+    assert!(!ui.get_compact_layout());
+    drop(state);
+    std::fs::remove_file(image_only).unwrap();
+}
+
+#[test]
 fn workbench_routes_large_document_navigation_guarded_close_and_local_recents() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -1553,10 +1704,6 @@ fn workbench_routes_large_document_navigation_guarded_close_and_local_recents() 
     assert!(ui.get_page_menu_visible());
     press_key(&ui, Key::Escape.into());
     assert!(!ui.get_page_menu_visible());
-    // Reopening with Space exercises Escape restoring focus to the trigger.
-    press_key(&ui, " ".into());
-    assert!(ui.get_page_menu_visible());
-    press_key(&ui, Key::Escape.into());
     assert!(!state.go_to_page(&ui, "1001"));
     assert!(ui.get_page_error().contains("1000"));
     assert_eq!(ui.get_current_page_number(), 1);

@@ -7,6 +7,7 @@ use viewer_core::{Layout, PageText, SearchHit, TextRect, TextSelection};
 #[derive(Default)]
 pub struct ReaderTools {
     text: HashMap<usize, Arc<PageText>>,
+    reading: Option<(u64, usize)>,
     resident: Vec<usize>,
     selection: TextSelection,
     drag: Option<(usize, (f32, f32))>,
@@ -21,6 +22,57 @@ pub struct ReaderTools {
 }
 
 impl ReaderTools {
+    pub fn show_page_text(&mut self, ui: &AppWindow, engine: &Engine, document: u64, page: usize) {
+        self.reading = Some((document, page));
+        ui.set_page_text_number(page as i32 + 1);
+        ui.set_page_text_visible(true);
+        ui.set_page_text_body("".into());
+        if !ui.get_can_copy() {
+            ui.set_page_text_status("This PDF does not permit text extraction.".into());
+        } else if let Some(text) = self.text.get(&page) {
+            Self::publish_page_text(ui, text);
+        } else {
+            ui.set_page_text_status("Loading page text…".into());
+            let mut wanted = vec![page];
+            wanted.extend(
+                self.resident
+                    .iter()
+                    .copied()
+                    .filter(|p| *p != page)
+                    .take(15),
+            );
+            engine.text_pages(document, wanted);
+        }
+    }
+
+    pub fn close_page_text(&mut self, ui: &AppWindow) {
+        self.reading = None;
+        ui.set_page_text_visible(false);
+        ui.set_page_text_body("".into());
+        ui.set_page_text_status("".into());
+    }
+
+    fn publish_page_text(ui: &AppWindow, text: &PageText) {
+        let mut body = String::new();
+        let mut line = None;
+        for glyph in &text.glyphs {
+            if line.is_some_and(|line| line != glyph.line) {
+                body.push('\n');
+            }
+            line = Some(glyph.line);
+            body.push(glyph.ch);
+        }
+        let status = if body.trim().is_empty() {
+            "No readable text on this page. It may be an image."
+        } else if text.truncated {
+            "Text is truncated to the first 100,000 characters."
+        } else {
+            ""
+        };
+        ui.set_page_text_status(status.into());
+        ui.set_page_text_body(body.into());
+    }
+
     pub fn selected_highlight(&self) -> Option<viewer_core::Annotation> {
         (self.selections.len() <= 1 && !self.selection.rects.is_empty()).then(|| {
             viewer_core::Annotation::Highlight {
@@ -50,6 +102,7 @@ impl ReaderTools {
     pub fn reset(&mut self, ui: &AppWindow) {
         let next = self.search_id.wrapping_add(1);
         *self = Self::default();
+        self.close_page_text(ui);
         self.search_id = next;
         ui.set_selection_text("".into());
         ui.set_selection_single_page(false);
@@ -195,6 +248,9 @@ impl ReaderTools {
                 text,
                 ..
             } if *id == document => {
+                if self.reading == Some((*id, *page)) && ui.get_can_copy() {
+                    Self::publish_page_text(ui, text);
+                }
                 if self.resident.contains(page) && ui.get_can_copy() {
                     self.text.insert(*page, text.clone());
                     self.reselect(ui);
@@ -257,9 +313,18 @@ impl ReaderTools {
             }
             Event::ReaderError {
                 document: id,
+                operation,
+                page,
                 message,
-                ..
             } if *id == document => {
+                if *operation == "text"
+                    && page.is_some_and(|page| self.reading == Some((*id, page)))
+                {
+                    ui.set_page_text_body("".into());
+                    ui.set_page_text_status(
+                        "Could not read text on this page. Try another page.".into(),
+                    );
+                }
                 ui.set_search_status(message.as_str().into());
                 false
             }
@@ -281,6 +346,14 @@ impl ReaderTools {
         } else {
             Vec::new()
         };
+        if let Some((id, page)) = self.reading
+            && id == document
+            && ui.get_can_copy()
+        {
+            wanted.retain(|p| *p != page);
+            wanted.insert(0, page);
+            wanted.truncate(16);
+        }
         for page in resident.iter().copied() {
             if wanted.len() == 16 {
                 break;

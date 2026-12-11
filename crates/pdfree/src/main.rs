@@ -216,6 +216,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     let w = ui.as_weak();
     let st = state.clone();
+    ui.on_deck_step(move |direction| {
+        if let Some(ui) = w.upgrade() {
+            st.borrow().step_deck(&ui, direction);
+        }
+    });
+    let w = ui.as_weak();
+    let st = state.clone();
     ui.on_deck_accept(move |index| {
         if let Some(ui) = w.upgrade()
             && let Ok(index) = usize::try_from(index)

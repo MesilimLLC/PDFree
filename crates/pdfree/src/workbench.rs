@@ -18,6 +18,7 @@ pub(super) enum Command {
 const ACTIONS: &[(&str, &str, &str)] = &[
     ("Open PDF", "open", "Ctrl+O"),
     ("Go to page", "page-picker", ""),
+    ("Read page text", "read-page-text", ""),
     ("Find in document", "find", "Ctrl+F"),
     ("Save", "save", "Ctrl+S"),
     ("Save as copy", "save-as", "Ctrl+Shift+S"),
@@ -82,6 +83,7 @@ impl State {
             || ui.get_highlight_visible()
             || ui.get_signature_visible()
             || ui.get_digital_visible()
+            || ui.get_page_text_visible()
     }
 
     fn command_reason(&self, ui: &AppWindow, command: &str) -> &'static str {
@@ -116,6 +118,27 @@ impl State {
 
     pub(super) fn workbench_action(&mut self, ui: &AppWindow, action: &str) -> bool {
         match action {
+            "read-page-text" => {
+                if ui.get_ready() && !self.workbench_blocked(ui) {
+                    self.show_page_text(ui, (ui.get_current_page_number() - 1).max(0) as usize);
+                    ui.invoke_focus_page_text();
+                }
+            }
+            "page-text-previous" | "page-text-next" => {
+                if ui.get_page_text_visible() {
+                    let delta = if action == "page-text-next" { 1 } else { -1 };
+                    let page = ui.get_page_text_number() - 1 + delta;
+                    if (0..ui.get_page_count()).contains(&page) {
+                        self.navigate(ui, page as usize);
+                        self.show_page_text(ui, page as usize);
+                        ui.invoke_focus_page_text();
+                    }
+                }
+            }
+            "close-page-text" => {
+                self.tools.close_page_text(ui);
+                ui.invoke_focus_document();
+            }
             "command-deck" => {
                 if !self.workbench_blocked(ui) && ui.get_help_title().is_empty() {
                     ui.invoke_remember_deck_focus();
@@ -325,8 +348,34 @@ impl State {
             .map(|(_, row, command)| (row, command))
             .unzip();
         self.deck = commands;
+        ui.set_deck_index(
+            model
+                .iter()
+                .position(|row| row.available)
+                .map_or(-1, |i| i as i32),
+        );
         ui.set_deck_rows(ModelRc::new(VecModel::from(model)));
-        ui.set_deck_index(0);
+    }
+
+    pub fn step_deck(&self, ui: &AppWindow, direction: i32) {
+        let model = ui.get_deck_rows();
+        let index = ui.get_deck_index();
+        let next = if direction < 0 {
+            (0..index)
+                .rev()
+                .find(|&i| model.row_data(i as usize).is_some_and(|r| r.available))
+        } else {
+            (index + 1..model.row_count() as i32)
+                .find(|&i| model.row_data(i as usize).is_some_and(|r| r.available))
+        };
+        if let Some(next) = next {
+            ui.set_deck_index(next);
+        }
+    }
+
+    fn show_page_text(&mut self, ui: &AppWindow, page: usize) {
+        self.tools
+            .show_page_text(ui, &self.engine, self.document.document, page);
     }
 
     pub fn accept_deck(&mut self, ui: &AppWindow, index: usize) -> Option<&'static str> {
