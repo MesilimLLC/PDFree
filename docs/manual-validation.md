@@ -16,7 +16,19 @@ The following human interaction checks remain **unverified**, and must be comple
 | Rapid switching | Replace an in-flight vector/scan document repeatedly | Engine tested; full picker path pending |
 | Fidelity | Compare independent PDFs with Edge/Sumatra at identical scale | PDF rendering tested; broad visual comparison pending |
 
-The original viewer validation did not modify PDFs. The annotation milestone additionally writes copies and renames files only through explicit user actions. No file associations, telemetry, cloud services, or remote repository were configured.
+The original viewer validation did not modify PDFs. The annotation milestone additionally writes copies and renames files only through explicit user actions. No telemetry, cloud services, or remote repository were configured.
+
+## Windows PDF association (installer)
+
+Use a clean Windows 11 test account with another PDF default. Note the current `.pdf` default and use a disposable PDF whose name contains spaces and non-ASCII characters.
+
+1. Run the release installer without elevation. Confirm the `.pdf` default is unchanged.
+2. In Explorer, right-click the PDF and use **Open with → Choose another app** if needed. Confirm **PDFree** appears without browsing to the executable. Choose **Just once** and verify PDFree opens the exact document without changing the default.
+3. In **Settings → Apps → Default apps**, search for the `.pdf` file type and click its current handler. Confirm **PDFree** is offered. Select it explicitly, then double-click the PDF in Explorer and verify it opens in PDFree.
+4. Upgrade over the existing install with the next-version installer, then reopen the PDF through Open with.
+5. Restore the original PDF default in Settings, then uninstall PDFree. Confirm the original handler still opens the PDF and PDFree is no longer registered in Default apps. Explorer may retain a recently used app in its history.
+
+Automated registry and launch smoke checks do not replace testing the installer wizard, the two Windows chooser surfaces, upgrade, or uninstall. The portable ZIP path still requires the manual registration script.
 
 ## Reader tools milestone
 

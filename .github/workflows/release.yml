@@ -99,12 +99,31 @@ jobs:
         shell: pwsh
         run: ./scripts/package.ps1
 
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          $iscc = @(
+            "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          if (!$iscc) {
+            winget install --id JRSoftware.InnoSetup --exact --silent --accept-package-agreements --accept-source-agreements
+          }
+
       - name: Smoke-test the packaged executable
         shell: pwsh
         run: |
           $executable = (Resolve-Path -LiteralPath './dist/PDFree/pdfree.exe').Path
           $process = Start-Process -FilePath $executable -ArgumentList '--help' -Wait -PassThru -NoNewWindow
           if ($process.ExitCode -ne 0) { throw "Packaged pdfree.exe --help exited with $($process.ExitCode)" }
+
+      - name: Build and inspect the installer
+        shell: pwsh
+        run: |
+          $installer = "dist/PDFree-$env:VERSION-windows-x64-setup.exe"
+          ./scripts/build-installer.ps1 -Output $installer
+          ./scripts/inspect-installer.ps1 -Installer $installer
 
       - name: Zip the package and record its checksum
         shell: pwsh
@@ -116,12 +135,21 @@ jobs:
           "$hash  $name.zip" | Set-Content -LiteralPath "artifacts/$name.zip.sha256" -Encoding ascii
           Get-FileHash -LiteralPath "artifacts/$name.zip" -Algorithm SHA256 | Format-List
 
+      - name: Record the installer checksum
+        shell: pwsh
+        run: |
+          $name = "PDFree-$env:VERSION-windows-x64-setup"
+          $hash = (Get-FileHash -LiteralPath "dist/$name.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $name.exe" | Set-Content -LiteralPath "artifacts/$name.exe.sha256" -Encoding ascii
+          Get-FileHash -LiteralPath "dist/$name.exe" | Format-List
+
       - name: Upload the portable zip as a build artifact
         uses: actions/upload-artifact@v4
         with:
           name: PDFree-${{ env.VERSION }}-windows-x64
           path: |
             artifacts/*.zip
+            artifacts/*.exe
             artifacts/*.sha256
           if-no-files-found: error
           retention-days: 30
@@ -130,7 +158,9 @@ jobs:
         if: (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
         uses: actions/attest-build-provenance@v2
         with:
-          subject-path: artifacts/*.zip
+          subject-path: |
+            artifacts/*.zip
+            artifacts/*.exe
 
       - name: Publish the GitHub Release
         if: (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
@@ -140,7 +170,7 @@ jobs:
         run: |
           $name = "PDFree-$env:VERSION-windows-x64"
           $releaseTag = $env:RELEASE_TAG
-          $assets = @("artifacts/$name.zip", "artifacts/$name.zip.sha256")
+          $assets = @("artifacts/$name.zip", "artifacts/$name.zip.sha256", "artifacts/$name-setup.exe", "artifacts/$name-setup.exe.sha256")
           $existingAssetNames = @(gh release view $releaseTag --json assets --jq '.assets[].name' 2>$null)
           if ($LASTEXITCODE -eq 0) {
             $missingAssets = @($assets | Where-Object { [System.IO.Path]::GetFileName($_) -notin $existingAssetNames })
