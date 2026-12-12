@@ -24,63 +24,63 @@ jobs:
     runs-on: windows-latest
 
     steps:
-    - name: Checkout repository
-      uses: actions/checkout@v5
+      - name: Checkout repository
+        uses: actions/checkout@v5
 
-    - name: Install Rust toolchain
-      uses: dtolnay/rust-toolchain@stable
-      with:
-        toolchain: stable
-        components: rustfmt, clippy
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
 
-    - name: Cache Rust and native build dependencies
-      uses: Swatinem/rust-cache@v2
-      with:
-        cache-directories: .tools
+      - name: Cache Rust and native build dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-directories: .tools
 
-    - name: Set up Python
-      uses: actions/setup-python@v6
-      with:
-        python-version: '3.13'
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
 
-    # Files no `mod` declaration reaches are skipped by fmt/clippy/test below.
-    - name: Check module wiring
-      run: python scripts/check-module-wiring.py
+      # Files no `mod` declaration reaches are skipped by fmt/clippy/test below.
+      - name: Check module wiring
+        run: python scripts/check-module-wiring.py
 
-    - name: Install build dependencies
-      run: |
-        pip install cmake ninja
-        Write-Host "Build dependencies installed"
+      - name: Install build dependencies
+        run: |
+          pip install cmake ninja
+          Write-Host "Build dependencies installed"
 
-    - name: Bootstrap native build prerequisites
-      run: ./scripts/bootstrap.ps1
+      - name: Bootstrap native build prerequisites
+        run: ./scripts/bootstrap.ps1
 
-    - name: Bootstrap offline form OCR resources
-      run: |
-        $sevenZip = 'C:\Program Files\7-Zip'
-        if (!(Test-Path -LiteralPath $sevenZip)) { throw '7-Zip is required to extract the pinned OCR tools.' }
-        $env:PATH = "$sevenZip;$env:PATH"
-        $sevenZip | Out-File -FilePath $env:GITHUB_PATH -Append
-        ./scripts/bootstrap-forms-tools.ps1
+      - name: Bootstrap offline form OCR resources
+        run: |
+          $sevenZip = 'C:\Program Files\7-Zip'
+          if (!(Test-Path -LiteralPath $sevenZip)) { throw '7-Zip is required to extract the pinned OCR tools.' }
+          $env:PATH = "$sevenZip;$env:PATH"
+          $sevenZip | Out-File -FilePath $env:GITHUB_PATH -Append
+          ./scripts/bootstrap-forms-tools.ps1
 
-    - name: Check that libclang exists
-      run: |
-        if (!(Test-Path -LiteralPath "$env:LIBCLANG_PATH\libclang.dll")) {
-          Write-Error "libclang.dll not found at $env:LIBCLANG_PATH. Run scripts/bootstrap.ps1 first or provide it."
-          exit 1
-        }
+      - name: Check that libclang exists
+        run: |
+          if (!(Test-Path -LiteralPath "$env:LIBCLANG_PATH\libclang.dll")) {
+            Write-Error "libclang.dll not found at $env:LIBCLANG_PATH. Run scripts/bootstrap.ps1 first or provide it."
+            exit 1
+          }
 
-    - name: Run cargo fmt check
-      run: |
-        & cargo fmt --all --check
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run cargo fmt check
+        run: |
+          & cargo fmt --all --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-    - name: Run cargo clippy
-      run: |
-        & cargo clippy --workspace --all-targets --locked -- -D warnings
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run cargo clippy
+        run: |
+          & cargo clippy --workspace --all-targets --locked -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-    - name: Run cargo test
-      run: |
-        & cargo test --workspace --locked
-        exit $LASTEXITCODE
+      - name: Run cargo test
+        run: |
+          & cargo test --workspace --locked
+          exit $LASTEXITCODE
