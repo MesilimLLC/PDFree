@@ -28,7 +28,7 @@ mod render_manager;
 mod viewport;
 
 pub use editing::ToolDialog;
-pub use forms::ValuesDialog;
+pub use forms::{FieldMapDialog, ValuesDialog};
 
 pub struct State {
     pub(crate) engine: Engine,
@@ -555,6 +555,7 @@ impl State {
 
         if self.viewport.current_page != first {
             ui.set_page_entry((first + 1).to_string().into());
+            ui.set_current_page_number((first + 1) as i32);
             self.viewport.current_page = first;
         }
         if let Some(error) = &self.render.render_error {

@@ -10,7 +10,7 @@ build = "build.rs"
 viewer-core = { path = "../viewer-core" }
 pdf-engine = { path = "../pdf-engine" }
 slint = { version = "=1.18.1", default-features = false, features = ["std", "backend-winit", "renderer-femtovg", "renderer-software", "compat-1-2"] }
-rfd = { version = "0.17", default-features = false }
+rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 serde_json = "1"
 png = "0.18"
 

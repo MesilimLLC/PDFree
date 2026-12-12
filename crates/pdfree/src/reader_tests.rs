@@ -60,6 +60,7 @@ fn forms_drawing_filling_and_type_conversion_use_native_history() {
     wait(&mut state.borrow_mut(), &ui, |_, u| u.get_ready());
     ui.invoke_action("form-prepare".into());
     state.borrow_mut().tick(&ui);
+    ui.set_form_label("Drawn".into());
     // Draw through the real viewport's pointer callbacks, at 150% device scale.
     ui.window()
         .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.5 });
@@ -102,6 +103,19 @@ fn forms_drawing_filling_and_type_conversion_use_native_history() {
     wait(&mut state.borrow_mut(), &ui, |s, u| {
         !u.get_file_busy() && s.forms.records.values().flatten().count() == 1
     });
+    assert_eq!(
+        state
+            .borrow()
+            .forms
+            .records
+            .values()
+            .flatten()
+            .next()
+            .unwrap()
+            .spec
+            .name,
+        "p1_drawn"
+    );
     assert!(ui.get_dirty_document());
     // A newly drawn field must take the keyboard without another click.
     assert!(ui.get_form_selected());
@@ -192,6 +206,16 @@ fn forms_drawing_filling_and_type_conversion_use_native_history() {
     wait(&mut state.borrow_mut(), &ui, |s, u| {
         !u.get_file_busy() && s.forms.records.values().flatten().count() == 2
     });
+    assert!(
+        state
+            .borrow()
+            .forms
+            .records
+            .values()
+            .flatten()
+            .any(|f| f.spec.name == "p1_drawn_2"),
+        "a duplicate gets a clear unique name"
+    );
     ui.invoke_action("form-fill".into());
     ui.invoke_form_select(0);
     state.borrow_mut().tick(&ui);
@@ -391,6 +415,8 @@ fn invalid_form_drafts_do_not_resume_failed_close_or_open_requests() {
                 group: String::new(),
                 review: false,
                 date_format: "YYYY-MM-DD".into(),
+                number_format: "1,234.56".into(),
+                currency: String::new(),
                 decimals: 2,
             },
         ])),
@@ -443,6 +469,8 @@ fn invalid_form_drafts_do_not_resume_failed_close_or_open_requests() {
                 group: String::new(),
                 review: false,
                 date_format: "YYYY-MM-DD".into(),
+                number_format: "1,234.56".into(),
+                currency: String::new(),
                 decimals: 2,
             },
         ])),
@@ -506,6 +534,8 @@ fn focused_form_field_does_not_pull_the_view_back_after_scrolling() {
                 group: String::new(),
                 review: false,
                 date_format: "YYYY-MM-DD".into(),
+                number_format: "1,234.56".into(),
+                currency: String::new(),
                 decimals: 2,
             },
         ])),
@@ -607,6 +637,8 @@ fn a_selected_field_outside_the_single_page_layout_has_no_editor() {
                 group: String::new(),
                 review: false,
                 date_format: "YYYY-MM-DD".into(),
+                number_format: "1,234.56".into(),
+                currency: String::new(),
                 decimals: 2,
             },
         ])),
@@ -679,6 +711,8 @@ fn switching_text_fields_commits_the_old_draft_to_the_old_field() {
                 group: String::new(),
                 review: false,
                 date_format: "YYYY-MM-DD".into(),
+                number_format: "1,234.56".into(),
+                currency: String::new(),
                 decimals: 2,
             },
             viewer_core::FieldSpec {
@@ -698,6 +732,8 @@ fn switching_text_fields_commits_the_old_draft_to_the_old_field() {
                 group: String::new(),
                 review: false,
                 date_format: "YYYY-MM-DD".into(),
+                number_format: "1,234.56".into(),
+                currency: String::new(),
                 decimals: 2,
             },
         ])),
@@ -1159,6 +1195,141 @@ fn detect_fields_on_operating_agreement_selected_pages_are_shown() {
 }
 
 #[test]
+fn reopening_the_same_file_reuses_detection_cache() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window: window.clone(),
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180., 850.));
+    ui.show().unwrap();
+    let state = Rc::new(RefCell::new(State::new(
+        Trace::new(Instant::now(), None).unwrap(),
+        false,
+    )));
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_action(move |a| {
+        callback
+            .borrow_mut()
+            .action(&weak.upgrade().unwrap(), a.as_str())
+    });
+    let path = fixture("text.pdf");
+    state.borrow_mut().open(&ui, path.clone());
+    wait(&mut state.borrow_mut(), &ui, |_, u| u.get_ready());
+    ui.invoke_action("form-prepare".into());
+    ui.invoke_action("form-detect".into());
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        !u.get_file_busy()
+            && !u.get_form_detecting()
+            && u.get_form_status().starts_with("No new fields found")
+    });
+    assert!(
+        !ui.get_form_status().contains("Reused cached"),
+        "{}: the first run must not use the cache",
+        ui.get_form_status()
+    );
+    state.borrow_mut().open(&ui, path);
+    wait(&mut state.borrow_mut(), &ui, |_, u| u.get_ready());
+    ui.invoke_action("form-prepare".into());
+    ui.invoke_action("form-detect".into());
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        !u.get_file_busy()
+            && !u.get_form_detecting()
+            && u.get_form_status().contains("Reused cached results")
+    });
+    assert!(
+        ui.get_form_status()
+            .contains("no page recognition was needed"),
+        "{}",
+        ui.get_form_status()
+    );
+}
+
+#[test]
+fn multiline_field_has_a_clear_type_and_can_resize() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window: window.clone(),
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180., 850.));
+    ui.show().unwrap();
+    let state = Rc::new(RefCell::new(State::new(
+        Trace::new(Instant::now(), None).unwrap(),
+        false,
+    )));
+    state.borrow_mut().open(&ui, fixture("blank.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |_, u| u.get_ready());
+    state.borrow_mut().action(&ui, "form-prepare");
+    state.borrow_mut().submit_edit(
+        &ui,
+        pdf_engine::EditCommand::Form(viewer_core::FormEdit::Create(vec![
+            viewer_core::FieldSpec {
+                page: 0,
+                name: "notes".into(),
+                label: "Notes".into(),
+                kind: viewer_core::FieldKind::Multiline,
+                rect: viewer_core::TextRect {
+                    left: 40.,
+                    top: 40.,
+                    right: 240.,
+                    bottom: 140.,
+                },
+                required: false,
+                read_only: false,
+                options: vec![],
+                group: String::new(),
+                review: false,
+                date_format: "YYYY-MM-DD".into(),
+                number_format: "1,234.56".into(),
+                currency: String::new(),
+                decimals: 2,
+            },
+        ])),
+    );
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy() && s.forms.records.values().flatten().count() == 1
+    });
+    state.borrow_mut().form_select(&ui, 0);
+    assert_eq!(ui.get_form_kind(), 1);
+    assert_eq!(ui.get_form_value_kind(), 1);
+    let before = state
+        .borrow()
+        .forms
+        .records
+        .values()
+        .flatten()
+        .next()
+        .unwrap()
+        .spec
+        .rect;
+    let p = state.borrow().viewport.layout.pages[0];
+    let scale = state.borrow().viewport.zoom * 96. / 72.;
+    let x = p.x + before.right * scale;
+    let y = p.y + before.bottom * scale;
+    state.borrow_mut().form_drag(&ui, 0, x, y, 0, true);
+    state
+        .borrow_mut()
+        .form_drag(&ui, 0, x + 20., y + 30., 1, true);
+    state
+        .borrow_mut()
+        .form_drag(&ui, 0, x + 20., y + 30., 2, true);
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy()
+            && s.forms.records.values().flatten().next().is_some_and(|f| {
+                f.spec.kind == viewer_core::FieldKind::Multiline
+                    && f.spec.rect.bottom > before.bottom
+            })
+    });
+    assert_eq!(ui.get_form_kind(), 1);
+}
+
+#[test]
 fn undo_and_redo_of_a_form_value_keep_the_scrolled_view() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -1196,6 +1367,8 @@ fn undo_and_redo_of_a_form_value_keep_the_scrolled_view() {
                 group: String::new(),
                 review: false,
                 date_format: "YYYY-MM-DD".into(),
+                number_format: "1,234.56".into(),
+                currency: String::new(),
                 decimals: 2,
             },
         ])),
@@ -2388,6 +2561,8 @@ fn print_waits_for_the_completion_check_and_each_issue_row_jumps_to_its_field() 
                 group: String::new(),
                 review: false,
                 date_format: "YYYY-MM-DD".into(),
+                number_format: "1,234.56".into(),
+                currency: String::new(),
                 decimals: 2,
             },
         ])),
@@ -2508,6 +2683,8 @@ fn save_waits_for_the_completion_check_and_shows_the_count() {
                 group: String::new(),
                 review: false,
                 date_format: "YYYY-MM-DD".into(),
+                number_format: "1,234.56".into(),
+                currency: String::new(),
                 decimals: 2,
             },
         ])),
@@ -2610,6 +2787,8 @@ fn a_running_completion_check_can_be_cancelled_before_its_action() {
                 group: String::new(),
                 review: false,
                 date_format: "YYYY-MM-DD".into(),
+                number_format: "1,234.56".into(),
+                currency: String::new(),
                 decimals: 2,
             },
         ])),
@@ -2736,6 +2915,8 @@ fn saved_sign_form(dir: &std::path::Path, with_witness: bool) -> std::path::Path
         group: String::new(),
         review: false,
         date_format: "YYYY-MM-DD".into(),
+        number_format: "1,234.56".into(),
+        currency: String::new(),
         decimals: 2,
     }];
     if with_witness {
@@ -2756,6 +2937,8 @@ fn saved_sign_form(dir: &std::path::Path, with_witness: bool) -> std::path::Path
             group: String::new(),
             review: false,
             date_format: "YYYY-MM-DD".into(),
+            number_format: "1,234.56".into(),
+            currency: String::new(),
             decimals: 2,
         });
     }
@@ -3011,6 +3194,188 @@ fn sign_gate_holds_for_other_fields_and_cancel_releases_it() {
 }
 
 #[test]
+fn field_list_applies_and_repeats_a_table_layout() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window: window.clone(),
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180., 850.));
+    ui.show().unwrap();
+    let state = Rc::new(RefCell::new(State::new(
+        Trace::new(Instant::now(), None).unwrap(),
+        false,
+    )));
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_action(move |a| {
+        callback
+            .borrow_mut()
+            .action(&weak.upgrade().unwrap(), a.as_str())
+    });
+    state.borrow_mut().open(&ui, fixture("blank.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |_, u| u.get_ready());
+
+    let map = std::env::temp_dir().join(format!("pdfree-fields-{}.json", std::process::id()));
+    let fields = [
+        (
+            "Member 1 · Name",
+            "p1_member_1_name",
+            60.,
+            80.,
+            300.,
+            "Text",
+        ),
+        (
+            "Member 1 · Amount",
+            "p1_member_1_amount",
+            360.,
+            80.,
+            480.,
+            "Number",
+        ),
+        (
+            "Member 2 · Amount",
+            "p1_member_2_amount",
+            360.,
+            160.,
+            480.,
+            "Number",
+        ),
+    ];
+    let saved = serde_json::json!({
+        "version": 1,
+        "fields": fields.iter().map(|(label, name, left, top, right, kind)| serde_json::json!({
+            "page": 0, "name": name, "label": label, "kind": kind,
+            "rect": [left, top, right, top + 22.0], "required": false,
+            "read_only": false, "options": [], "group": "", "review": false,
+            "date_format": "YYYY-MM-DD", "decimals": 2,
+        })).collect::<Vec<_>>()
+    });
+    std::fs::write(&map, saved.to_string()).unwrap();
+    ui.invoke_action("form-load-field-map".into());
+    let pending = state
+        .borrow_mut()
+        .take_field_map_dialog()
+        .expect("the field-list button must ask for a file");
+    assert_eq!(pending.1, FieldMapDialog::Load);
+    state
+        .borrow_mut()
+        .field_map_dialog_result(&ui, 1, FieldMapDialog::Load, Some(map.clone()));
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        !u.get_file_busy() && u.get_form_status().contains("Adding 3 fields")
+    });
+    // The panel was closed, so load its field records for the page.
+    ui.invoke_action("form-fill".into());
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy()
+            && u.get_form_mode() == 1
+            && s.forms.records.values().flatten().count() == 3
+    });
+
+    // The selected Name field fills the missing Name cell in Member 2.
+    state.borrow_mut().form_select(&ui, 0);
+    assert_eq!(ui.get_form_section(), "Member 1");
+    ui.invoke_action("form-repeat".into());
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy()
+            && s.forms.records.values().flatten().count() == 4
+            && s.forms
+                .records
+                .values()
+                .flatten()
+                .any(|f| f.spec.label == "Member 2 · Name" && f.spec.rect.top == 160.)
+    });
+
+    let saved_path =
+        std::env::temp_dir().join(format!("pdfree-fields-saved-{}.json", std::process::id()));
+    ui.invoke_action("form-save-field-map".into());
+    let pending = state
+        .borrow_mut()
+        .take_field_map_dialog()
+        .expect("the field-list button must ask for a file");
+    assert_eq!(pending.1, FieldMapDialog::Save);
+    state.borrow_mut().field_map_dialog_result(
+        &ui,
+        1,
+        FieldMapDialog::Save,
+        Some(saved_path.clone()),
+    );
+    for _ in 0..500 {
+        if saved_path.exists() {
+            break;
+        }
+        state.borrow_mut().tick(&ui);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let written = std::fs::read_to_string(&saved_path).unwrap();
+    let written = serde_json::from_str::<serde_json::Value>(&written).unwrap();
+    assert_eq!(written["version"], 1);
+    assert!(
+        written["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|field| field["label"] == "Member 2 · Name"),
+        "the saved list must keep the repeated field"
+    );
+    std::fs::remove_file(map).unwrap();
+
+    // A saved radio group has one name and one group on each member. Applying
+    // it must recreate the group, not reject it as a name collision.
+    let radio_path =
+        std::env::temp_dir().join(format!("pdfree-fields-radio-{}.json", std::process::id()));
+    let radio = serde_json::json!({
+        "version": 1,
+        "fields": [
+            {"page": 0, "name": "p1_choice", "label": "First", "kind": "Radio button",
+             "rect": [60.0, 360.0, 76.0, 376.0], "required": false, "read_only": false,
+             "options": [], "group": "p1_choice", "review": false,
+             "date_format": "YYYY-MM-DD", "decimals": 2},
+            {"page": 0, "name": "p1_choice", "label": "Second", "kind": "Radio button",
+             "rect": [60.0, 400.0, 76.0, 416.0], "required": false, "read_only": false,
+             "options": [], "group": "p1_choice", "review": false,
+             "date_format": "YYYY-MM-DD", "decimals": 2}
+        ]
+    });
+    std::fs::write(&radio_path, radio.to_string()).unwrap();
+    ui.invoke_action("form-load-field-map".into());
+    let _ = state.borrow_mut().take_field_map_dialog();
+    state.borrow_mut().field_map_dialog_result(
+        &ui,
+        1,
+        FieldMapDialog::Load,
+        Some(radio_path.clone()),
+    );
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy()
+            && s.forms.records.values().flatten().count() == 6
+            && s.forms
+                .records
+                .values()
+                .flatten()
+                .filter(|f| f.spec.kind == viewer_core::FieldKind::Radio)
+                .count()
+                == 2
+    });
+    let radios = state
+        .borrow()
+        .forms
+        .records
+        .values()
+        .flatten()
+        .filter(|f| f.spec.kind == viewer_core::FieldKind::Radio)
+        .map(|f| (f.spec.label.clone(), f.spec.group.clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(radios.len(), 2);
+    assert!(radios.iter().all(|(_, group)| group == "p1_choice"));
+    std::fs::remove_file(radio_path).unwrap();
+    std::fs::remove_file(saved_path).unwrap();
+}
+
+#[test]
 fn values_file_round_trip_reports_unmatched_fields() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -3092,25 +3457,414 @@ fn values_file_round_trip_reports_unmatched_fields() {
     }
     let csv = std::fs::read_to_string(&export).unwrap();
     assert!(
-        csv.starts_with("\u{feff}Page,Field,Type,Value\r\n"),
+        csv.starts_with("\u{feff}Page,Field,Name,Type,Value\r\n"),
         "{csv}"
     );
-    assert!(csv.contains("1,Customer Name,Text,Ada Lovelace"), "{csv}");
-    assert!(csv.contains("1,Date,Date,2026-01-02"), "{csv}");
-    assert!(csv.contains("1,Gender: M,Checkbox,Yes"), "{csv}");
+    assert!(
+        csv.contains("1,Customer Name,p1_customer_name,Text,Ada Lovelace"),
+        "{csv}"
+    );
+    assert!(csv.contains("1,Date,p1_date,Date,2026-01-02"), "{csv}");
+    assert!(
+        csv.contains("1,Gender: M,p1_gender_m,Checkbox,Yes"),
+        "{csv}"
+    );
+    assert!(!csv.contains("PDFree_Detected"), "{csv}");
     assert!(!csv.contains("Missing field"), "{csv}");
 
-    // An unchanged export must import again: the exported button state is a
-    // value the field accepts.
+    // A label edit must not break the exported stable name.
+    let customer = state
+        .borrow()
+        .forms
+        .records
+        .values()
+        .flatten()
+        .position(|f| f.spec.name == "p1_customer_name")
+        .unwrap();
+    state.borrow_mut().form_select(&ui, customer as i32);
+    ui.set_form_label("Customer full name".into());
+    ui.invoke_action("form-properties".into());
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy()
+            && s.forms
+                .records
+                .values()
+                .flatten()
+                .any(|f| f.spec.name == "p1_customer_name" && f.spec.label == "Customer full name")
+    });
+
+    // An unchanged export must import again by Name, even after the label
+    // changed: the exported button state is a value the field accepts.
     state
         .borrow_mut()
         .values_dialog_result(&ui, 1, ValuesDialog::Import, Some(export.clone()));
     wait(&mut state.borrow_mut(), &ui, |_, u| {
-        u.get_form_status().contains("Importing")
+        u.get_form_status().contains("Importing") && !u.get_form_status().contains("did not match")
     });
     let status = ui.get_form_status().to_string();
     assert!(!status.contains("cannot be used"), "{status}");
     assert!(!status.contains("did not match"), "{status}");
+    assert!(
+        state.borrow().forms.records.values().flatten().any(|f| {
+            f.spec.name == "p1_customer_name"
+                && f.spec.label == "Customer full name"
+                && f.value.text() == "Ada Lovelace"
+        }),
+        "the name must import after a label edit"
+    );
     std::fs::remove_file(import).unwrap();
     std::fs::remove_file(export).unwrap();
+}
+
+#[test]
+fn form_language_and_local_number_formats_are_wired() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window,
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.show().unwrap();
+    let mut state = State::new(Trace::new(Instant::now(), None).unwrap(), false);
+
+    // The panel language changes the visible copy, including control names
+    // that assistive technology reads.
+    ui.set_form_locale(1);
+    state.action(&ui, "form-language");
+    assert_eq!(ui.get_form_text().title, "Formulario");
+    assert_eq!(ui.get_form_text().required, "Obligatorio");
+    assert_eq!(ui.get_form_text().field_prefix, "Campo del formulario: ");
+
+    state.open(&ui, fixture("blank.pdf"));
+    wait(&mut state, &ui, |_, u| u.get_ready());
+    state.action(&ui, "form-prepare");
+    state.submit_edit(
+        &ui,
+        pdf_engine::EditCommand::Form(viewer_core::FormEdit::Create(vec![
+            viewer_core::FieldSpec {
+                page: 0,
+                name: "total".into(),
+                label: "Total".into(),
+                kind: viewer_core::FieldKind::Number,
+                rect: viewer_core::TextRect {
+                    left: 40.,
+                    top: 40.,
+                    right: 240.,
+                    bottom: 66.,
+                },
+                required: false,
+                read_only: false,
+                options: vec![],
+                group: String::new(),
+                review: false,
+                date_format: "DD.MM.YYYY".into(),
+                number_format: "1.234,56".into(),
+                currency: "EUR".into(),
+                decimals: 2,
+            },
+        ])),
+    );
+    wait(&mut state, &ui, |s, u| {
+        !u.get_file_busy() && s.forms.records.values().flatten().count() == 1
+    });
+    state.form_select(&ui, 0);
+    ui.set_form_value("1.234,50 €".into());
+    state.action(&ui, "form-commit");
+    wait(&mut state, &ui, |s, u| {
+        !u.get_file_busy()
+            && s.forms
+                .records
+                .values()
+                .flatten()
+                .any(|f| f.value.text() == "1234.50")
+    });
+    state.form_select(&ui, 0);
+    assert_eq!(ui.get_form_value(), "1.234,50\u{a0}€");
+    assert_eq!(ui.get_form_value_preview(), "1.234,50\u{a0}€");
+    assert_eq!(ui.get_form_number_format(), "1.234,56");
+    assert_eq!(ui.get_form_currency(), "EUR");
+
+    // Both preferences travel through the settings snapshot used by the
+    // throttled writer, so reopening the app can restore them.
+    ui.set_high_contrast(true);
+    let saved = crate::settings::snapshot(&ui);
+    assert!(saved.high_contrast);
+    assert_eq!(saved.locale, "es-ES");
+}
+
+#[test]
+fn field_browser_searches_filters_groups_and_zooms_to_a_field() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window,
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180., 850.));
+    ui.show().unwrap();
+    let state = Rc::new(RefCell::new(State::new(
+        Trace::new(Instant::now(), None).unwrap(),
+        false,
+    )));
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_action(move |action| {
+        callback
+            .borrow_mut()
+            .action(&weak.upgrade().unwrap(), action.as_str())
+    });
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_form_browser_select(move |page, name| {
+        callback
+            .borrow_mut()
+            .form_browser_select(&weak.upgrade().unwrap(), page, name.as_str())
+    });
+
+    state.borrow_mut().open(&ui, fixture("office.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |_, u| u.get_ready());
+    state.borrow_mut().action(&ui, "form-prepare");
+    let field = |page, name: &str, label: &str, top: f32, required: bool, review: bool| {
+        viewer_core::FieldSpec {
+            page,
+            name: name.into(),
+            label: label.into(),
+            kind: viewer_core::FieldKind::Text,
+            rect: viewer_core::TextRect {
+                left: 40.,
+                top,
+                right: 240.,
+                bottom: top + 26.,
+            },
+            required,
+            read_only: false,
+            options: vec![],
+            group: String::new(),
+            review,
+            date_format: "YYYY-MM-DD".into(),
+            number_format: "1,234.56".into(),
+            currency: String::new(),
+            decimals: 2,
+        }
+    };
+    state.borrow_mut().submit_edit(
+        &ui,
+        pdf_engine::EditCommand::Form(viewer_core::FormEdit::Create(vec![
+            field(0, "full_name", "Full name", 40., true, false),
+            field(0, "account_email", "Account · Email", 90., false, true),
+            field(1, "member_phone", "Member 1 · Phone", 40., true, false),
+        ])),
+    );
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy() && s.forms.records.values().flatten().count() == 0
+    });
+    state.borrow_mut().navigate(&ui, 0);
+    state.borrow_mut().form_refresh(&ui, &[0, 1]);
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy()
+            && s.forms.records.values().flatten().count() == 3
+            && u.get_form_browser_rows().row_count() == 5
+            && u.get_form_browser_summary() == "3 fields"
+    });
+
+    let rows = ui.get_form_browser_rows();
+    assert_eq!(rows.row_data(0).unwrap().kind, 0);
+    assert!(
+        rows.row_data(0).unwrap().title.contains("2 fields"),
+        "{}",
+        rows.row_data(0).unwrap().title
+    );
+    assert_eq!(ui.get_form_browser_summary(), "3 fields");
+    crate::capture::snapshot(&ui, "form-field-browser").unwrap();
+
+    // Search by label. The list keeps a heading for the group that remains.
+    ui.set_form_browser_query("email".into());
+    state.borrow_mut().action(&ui, "form-browser-refresh");
+    assert_eq!(ui.get_form_browser_rows().row_count(), 2);
+    assert_eq!(
+        ui.get_form_browser_rows().row_data(1).unwrap().title,
+        "Account · Email"
+    );
+
+    // Review and required filters are independent of the search text.
+    ui.set_form_browser_query("".into());
+    ui.set_form_browser_filter(1);
+    state.borrow_mut().action(&ui, "form-browser-refresh");
+    assert_eq!(ui.get_form_browser_rows().row_count(), 2);
+    assert!(
+        ui.get_form_browser_rows()
+            .row_data(1)
+            .unwrap()
+            .title
+            .contains("Email")
+    );
+
+    ui.set_form_browser_filter(2);
+    state.borrow_mut().action(&ui, "form-browser-refresh");
+    assert_eq!(ui.get_form_browser_rows().row_count(), 4);
+    assert!(
+        ui.get_form_browser_rows()
+            .row_data(1)
+            .unwrap()
+            .title
+            .contains("Full name")
+    );
+
+    // Section grouping puts fields from different pages under one section.
+    ui.set_form_browser_filter(0);
+    ui.set_form_browser_group(1);
+    state.borrow_mut().action(&ui, "form-browser-refresh");
+    let headers = (0..ui.get_form_browser_rows().row_count())
+        .filter_map(|i| ui.get_form_browser_rows().row_data(i))
+        .filter(|row| row.kind == 0)
+        .map(|row| row.title)
+        .collect::<Vec<_>>();
+    assert!(headers.iter().any(|title| title.starts_with("Account ·")));
+    assert!(
+        headers
+            .iter()
+            .any(|title| title.starts_with("No section ·"))
+    );
+    assert!(headers.iter().any(|title| title.starts_with("Member 1 ·")));
+
+    // The browser catalog still names a field after its page is evicted.
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&1)
+    });
+    ui.set_form_browser_query("phone".into());
+    state.borrow_mut().action(&ui, "form-browser-refresh");
+    let row = (0..ui.get_form_browser_rows().row_count())
+        .filter_map(|i| ui.get_form_browser_rows().row_data(i))
+        .find(|row| row.kind == 1 && row.title == "Member 1 · Phone")
+        .expect("the catalog must keep fields on unloaded pages");
+    assert_eq!(state.borrow_mut().viewport.current_page, 0);
+
+    // Selecting the row loads its page, selects the field, and zooms in.
+    ui.invoke_form_browser_select(row.page, row.name.clone());
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_form_selected() && u.get_form_name() == "member_phone"
+    });
+    assert_eq!(state.borrow_mut().viewport.current_page, 1);
+    assert_eq!(ui.get_current_page_number(), 2);
+    assert!(state.borrow_mut().viewport.zoom > 1.0);
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_zoom_percent() > 100
+    });
+    crate::capture::snapshot(&ui, "form-field-browser-zoom").unwrap();
+
+    // A draft on the selected field must be saved before a field on an
+    // evicted page takes over, or the click would drop the typed value.
+    state.borrow_mut().form_refresh(&ui, &[1]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&0)
+    });
+    ui.set_form_browser_query("".into());
+    state.borrow_mut().action(&ui, "form-browser-refresh");
+    let full_name = (0..ui.get_form_browser_rows().row_count())
+        .filter_map(|i| ui.get_form_browser_rows().row_data(i))
+        .find(|row| row.kind == 1 && row.name == "full_name")
+        .expect("the catalog must keep the first page field");
+    ui.set_form_value("Changed phone".into());
+    ui.invoke_form_browser_select(full_name.page, full_name.name.clone());
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_form_selected() && u.get_form_name() == "full_name"
+    });
+    assert_eq!(state.borrow_mut().viewport.current_page, 0);
+    state.borrow_mut().navigate(&ui, 1);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        s.forms.records.contains_key(&1)
+    });
+    assert!(
+        state.borrow().forms.records[&1]
+            .iter()
+            .any(|f| f.spec.name == "member_phone" && f.value.text() == "Changed phone"),
+        "the browser click must not drop the open draft"
+    );
+}
+
+#[test]
+fn form_browser_handles_the_operating_agreement_at_a_narrow_size() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window,
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(680., 480.));
+    ui.show().unwrap();
+    let state = Rc::new(RefCell::new(State::new(
+        Trace::new(Instant::now(), None).unwrap(),
+        false,
+    )));
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_action(move |action| {
+        callback
+            .borrow_mut()
+            .action(&weak.upgrade().unwrap(), action.as_str())
+    });
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_form_browser_select(move |page, name| {
+        callback
+            .borrow_mut()
+            .form_browser_select(&weak.upgrade().unwrap(), page, name.as_str())
+    });
+
+    state
+        .borrow_mut()
+        .open(&ui, fixture("operating-agreement.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_ready() && u.get_page_count() == 7
+    });
+    // Prepare Form shows the existing fields without starting detection.
+    state.borrow_mut().action(&ui, "form-prepare");
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_form_mode() == 1
+            && !u.get_file_busy()
+            && !u.get_form_browser_summary().contains("Loading fields")
+            && u.get_form_browser_rows().row_count() > 30
+    });
+    crate::capture::snapshot(&ui, "form-browser-agreement").unwrap();
+
+    let rows = ui.get_form_browser_rows();
+    let headers = (0..rows.row_count())
+        .filter_map(|i| rows.row_data(i))
+        .filter(|row| row.kind == 0)
+        .count();
+    let fields = (0..rows.row_count())
+        .filter_map(|i| rows.row_data(i))
+        .filter(|row| row.kind == 1)
+        .collect::<Vec<_>>();
+    assert!(headers >= 2, "page headings: {headers}");
+    assert!(fields.len() >= 30, "browser fields: {}", fields.len());
+
+    // Search by a long-list label, then select a field on a late page that
+    // was not loaded by the first paint.
+    let target = fields.last().unwrap().clone();
+    assert!(target.page > 0);
+    ui.set_form_browser_query(target.title.to_lowercase().into());
+    state.borrow_mut().action(&ui, "form-browser-refresh");
+    assert!(
+        (0..ui.get_form_browser_rows().row_count())
+            .filter_map(|i| ui.get_form_browser_rows().row_data(i))
+            .any(|row| row.kind == 1 && row.page == target.page && row.name == target.name),
+        "the searched list must keep {:?}",
+        target.title
+    );
+    ui.set_form_browser_query("".into());
+    state.borrow_mut().action(&ui, "form-browser-refresh");
+    ui.invoke_form_browser_select(target.page, target.name.clone());
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_form_selected() && u.get_form_name() == target.name
+    });
+    assert_eq!(
+        state.borrow_mut().viewport.current_page,
+        target.page as usize
+    );
+    assert!(state.borrow_mut().viewport.zoom > 1.0);
 }

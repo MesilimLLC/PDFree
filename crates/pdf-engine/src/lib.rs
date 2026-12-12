@@ -184,6 +184,8 @@ pub enum Event {
         operation: u64,
         count: usize,
         review_pages: Vec<usize>,
+        /// Pages answered from unchanged-file cache instead of a new scan.
+        cached_pages: usize,
     },
     Forms {
         document: u64,
@@ -195,7 +197,10 @@ pub enum Event {
         document: u64,
         revision: u64,
         count: usize,
-        /// False when a page could not be read, so `count` is only a lower bound.
+        /// Specs for the form-panel field browser, in document order.
+        catalog: Vec<viewer_core::FieldSpec>,
+        /// False when a page could not be read, so `count` and `catalog` are
+        /// only a lower bound.
         complete: bool,
     },
     /// Every fillable field of the document, for the values file.
@@ -461,8 +466,9 @@ impl Engine {
         ));
         let _ = self.wake.try_send(());
     }
-    /// Count review-flagged fields across every page of the document at `revision`.
-    /// The result arrives as `Event::ReviewCount`; a newer request supersedes an older one.
+    /// Count review-flagged fields and collect the form-panel catalog across
+    /// every page at `revision`. The result arrives as `Event::ReviewCount`; a
+    /// newer request supersedes an older one.
     pub fn review_count(&self, document: u64, revision: u64) {
         self.shared.desired.lock().unwrap().review_count = Some((document, revision));
         let _ = self.wake.try_send(());

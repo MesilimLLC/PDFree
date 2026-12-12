@@ -35,6 +35,8 @@ fn field(
             group: String::new(),
             review: false,
             date_format: "YYYY-MM-DD".into(),
+            number_format: "1,234.56".into(),
+            currency: String::new(),
             decimals: 2,
         },
         value,
@@ -53,6 +55,27 @@ fn field(
         password: false,
         multi_select: kind == FieldKind::List,
     }
+}
+
+#[test]
+fn import_accepts_local_number_and_currency_formats() {
+    let mut money = field(
+        0,
+        1,
+        "total",
+        "Total",
+        FieldKind::Number,
+        FormValue::Text(String::new()),
+    );
+    money.spec.number_format = "1.234,56".into();
+    money.spec.currency = "EUR".into();
+    let plan = sheet::import(
+        &[money],
+        "Page,Field,Name,Type,Value\r\n1,Total,total,Number,\"1.234,56 €\"\r\n",
+    )
+    .unwrap();
+    assert!(plan.invalid.is_empty(), "{:?}", plan.invalid);
+    assert_eq!(plan.values[0].value, FormValue::Text("1234.56".into()));
 }
 
 #[test]
@@ -115,16 +138,16 @@ fn export_uses_clear_names_and_quotes_special_values() {
     let csv = sheet::export(&fields);
     assert_eq!(sheet::export_rows(&fields), 3);
     assert!(
-        csv.starts_with("\u{feff}Page,Field,Type,Value\r\n"),
+        csv.starts_with("\u{feff}Page,Field,Name,Type,Value\r\n"),
         "{csv:?}"
     );
     assert!(
-        csv.contains("1,Name,Text,\"Ada, \"\"Countess\"\"\nLovelace\"\r\n"),
+        csv.contains("1,Name,name,Text,\"Ada, \"\"Countess\"\"\nLovelace\"\r\n"),
         "{csv:?}"
     );
-    assert!(csv.contains("1,Amount,Number,10\r\n"), "{csv:?}");
+    assert!(csv.contains("1,Amount,amount,Number,10\r\n"), "{csv:?}");
     assert!(
-        csv.contains("2,account_code,Text,A-1\r\n"),
+        csv.contains("2,account_code,account_code,Text,A-1\r\n"),
         "an empty label uses the field name: {csv:?}"
     );
     assert!(!csv.contains("Password"), "{csv:?}");
@@ -176,13 +199,112 @@ fn import_matches_page_and_name_and_reports_rows_without_a_field() {
     assert_eq!(plan.invalid[0].line, 4);
     assert_eq!(
         plan.invalid[0].detail,
-        "page 2 · Date: Enter a valid calendar date."
+        "page 2 · Date: Enter a date as YYYY-MM-DD (for example 2026-12-31)."
     );
     assert_eq!(plan.unmatched.len(), 2);
     assert_eq!(plan.unmatched[0].line, 5);
     assert_eq!(plan.unmatched[0].detail, "page 3 · Ghost");
     assert_eq!(plan.unmatched[1].line, 6);
     assert_eq!(plan.unmatched[1].detail, "page 1 · no field name");
+}
+
+#[test]
+fn import_uses_stable_names_and_accepts_name_only_files() {
+    let fields = [
+        field(
+            0,
+            1,
+            "p1_name",
+            "Name",
+            FieldKind::Text,
+            FormValue::Text(String::new()),
+        ),
+        field(
+            0,
+            2,
+            "p1_name_2",
+            "Name",
+            FieldKind::Text,
+            FormValue::Text(String::new()),
+        ),
+    ];
+    let csv = "Page,Field,Name,Type,Value\r\n\
+               1,Name,p1_name_2,Text,Grace\r\n\
+               1,Name,p1_name,Text,Ada\r\n\
+               1,Name,p1_missing,Text,x\r\n";
+    let plan = sheet::import(&fields, csv).unwrap();
+    assert_eq!(plan.values.len(), 2);
+    // The stable name picks the right field even when the labels are equal.
+    assert_eq!(plan.values[0].id.widget, 2);
+    assert_eq!(plan.values[0].value, FormValue::Text("Grace".into()));
+    assert_eq!(plan.values[1].id.widget, 1);
+    assert_eq!(plan.values[1].value, FormValue::Text("Ada".into()));
+    assert_eq!(plan.unmatched.len(), 1);
+    assert_eq!(plan.unmatched[0].detail, "page 1 · p1_missing");
+
+    // A file can leave out Field when every row has a stable Name.
+    let plan = sheet::import(&fields, "Page,Name,Value\r\n1,p1_name_2,Ada\r\n").unwrap();
+    assert_eq!(plan.values.len(), 1);
+    assert_eq!(plan.values[0].id.widget, 2);
+    assert_eq!(plan.values[0].value, FormValue::Text("Ada".into()));
+}
+
+#[test]
+fn radio_group_is_one_row_with_one_key() {
+    let mut first = field(
+        0,
+        1,
+        "p1_choice",
+        "First",
+        FieldKind::Radio,
+        FormValue::Text("Second".into()),
+    );
+    first.spec.group = "p1_choice".into();
+    first.export_value = "First".into();
+    let mut second = field(
+        0,
+        2,
+        "p1_choice",
+        "Second",
+        FieldKind::Radio,
+        FormValue::Text("Second".into()),
+    );
+    second.spec.group = "p1_choice".into();
+    second.export_value = "Second".into();
+    let fields = [first, second];
+    let csv = sheet::export(&fields);
+    assert_eq!(sheet::export_rows(&fields), 1);
+    assert!(
+        csv.contains("1,Second,p1_choice,Radio button,Second\r\n"),
+        "{csv}"
+    );
+    let plan = sheet::import(&fields, "Page,Name,Value\r\n1,p1_choice,Second\r\n").unwrap();
+    assert_eq!(plan.values.len(), 1);
+    assert_eq!(plan.values[0].id.widget, 1);
+    assert_eq!(plan.values[0].value, FormValue::Text("Second".into()));
+}
+
+#[test]
+fn import_reports_duplicate_stable_names() {
+    let fields = [field(
+        0,
+        1,
+        "p1_name",
+        "Name",
+        FieldKind::Text,
+        FormValue::Text(String::new()),
+    )];
+    let csv = "Page,Name,Value\r\n\
+               1,p1_name,Ada\r\n\
+               1,p1_name,Grace\r\n";
+    let plan = sheet::import(&fields, csv).unwrap();
+    assert_eq!(plan.values.len(), 1);
+    assert_eq!(plan.values[0].value, FormValue::Text("Ada".into()));
+    assert_eq!(plan.unmatched.len(), 1);
+    assert_eq!(
+        plan.unmatched[0].detail,
+        "page 1 · p1_name (more than one row)"
+    );
 }
 
 #[test]
@@ -291,6 +413,8 @@ fn import_accepts_button_values_and_normalizes_dates() {
 fn import_rejects_a_file_without_the_required_columns() {
     let error = sheet::import(&[], "Page,Field\r\n1,Name\r\n").unwrap_err();
     assert!(error.contains("Value"), "{error}");
+    let error = sheet::import(&[], "Page,Type,Value\r\n1,Text,x\r\n").unwrap_err();
+    assert!(error.contains("Field or Name"), "{error}");
     let error = sheet::import(&[], "Page,Field,Value\r\n1,Name,\"open\r\n").unwrap_err();
     assert!(error.contains("quoted"), "{error}");
     let error = sheet::import(&[], "").unwrap_err();

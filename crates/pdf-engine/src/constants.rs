@@ -138,6 +138,17 @@ pub const MAX_HITS: usize = 10_000;
 /// Maximum number of detection pages per run.
 pub const MAX_DETECTION_PAGES: usize = 100;
 
+/// Number of pages recognized at the same time. Each page runs one OCR
+/// process, so this also bounds CPU and memory use during a scan.
+pub const DETECTION_PARALLEL_PAGES: usize = 3;
+
+/// Number of unchanged source documents whose page results stay cached.
+pub const DETECTION_CACHE_FILES: usize = 4;
+
+/// Maximum cached pages for one source document. A normal run scans at most
+/// 100 pages; overlapping ranges may reach this limit.
+pub const DETECTION_CACHE_PAGES: usize = 100;
+
 /// Maximum number of detected fields before aborting.
 pub const MAX_DETECTION_FIELDS: usize = 2_000;
 
@@ -201,14 +212,25 @@ pub const MAX_PAIR_LOOKAHEAD: usize = 256;
 /// Minimum shape height in PDF points.
 pub const MIN_SHAPE_HEIGHT: f32 = 4.0;
 
+/// Maximum candidate field height in PDF points. Tall notes and table cells
+/// need more room than a single text line.
+pub const MAX_FIELD_HEIGHT: f32 = 480.0;
+
+/// Minimum height for a closed box or table cell to be multi-line.
+pub const MULTILINE_MIN_HEIGHT: f32 = 28.0;
+
+/// Top inset where a large area can hold a small caption. Text below this
+/// belongs to the page body, so the area is not an empty answer box.
+pub const MULTILINE_CONTENT_INSET: f32 = 18.0;
+
 /// Maximum shape height in PDF points.
-pub const MAX_SHAPE_HEIGHT: f32 = 60.0;
+pub const MAX_SHAPE_HEIGHT: f32 = MAX_FIELD_HEIGHT;
 
 /// Width range for shape detection (PDF points).
 pub const SHAPE_WIDTH_RANGE: (f32, f32) = (35.0, 450.0);
 
 /// Factor for round shape detection limit.
-pub const ROUND_LIMIT_FACTOR: f32 = 24.0;
+pub const ROUND_LIMIT_FACTOR: f32 = 40.0;
 
 /// Minimum dimension for round shapes.
 pub const MIN_ROUND_DIMENSION: f32 = 5.0;
@@ -296,6 +318,34 @@ pub const MIN_OPEN_SHAPE_WIDTH: f32 = 60.0;
 /// box, not a field label.
 pub const MAX_CHECKBOX_OCR_CHARS: usize = 2;
 
+/// Short tokens at full confidence are native words, not noisy scan marks.
+pub const CHECKBOX_OCR_NOISE_CONFIDENCE: f32 = 0.99;
+
+/// A short OCR token must also be no wider than this multiple of the box.
+/// A wider token is a word in a heading that happens to overlap the box.
+pub const CHECKBOX_OCR_WIDTH_FACTOR: f32 = 1.5;
+
+/// Minimum gap between a table cell and the column header above it.
+pub const TABLE_HEADER_MIN_GAP: f32 = 2.0;
+
+/// Maximum gap between a table cell and the column header above it.
+pub const TABLE_HEADER_MAX_GAP: f32 = 400.0;
+
+/// Maximum vertical distance between rows of one table column.
+pub const TABLE_ROW_MAX_SPAN: f32 = 400.0;
+
+/// Maximum words in a table column header.
+pub const TABLE_HEADER_MAX_WORDS: usize = 4;
+
+/// Minimum gutter between a table row label and its first cell.
+pub const TABLE_ROW_HEADER_MIN_GAP: f32 = 18.0;
+
+/// Maximum gap left of a table cell for its row label.
+pub const TABLE_ROW_HEADER_MAX_GAP: f32 = 360.0;
+
+/// Maximum words in a table row label.
+pub const TABLE_ROW_HEADER_MAX_WORDS: usize = 6;
+
 /// Grid detection left/right tolerance in PDF points.
 pub const GRID_TOLERANCE: f32 = 3.0;
 
@@ -330,8 +380,58 @@ pub const CHECKBOX_ABOVE_MAX_ALT: f32 = 28.0;
 pub const CHECKBOX_LEFT_MIN: f32 = 10.0;
 
 /// Minimum checkbox size in PDF points for a scanned raster square. Smaller
-/// squares are usually letters or punctuation, not form controls.
-pub const MIN_RASTER_CHECKBOX_SIZE: f32 = 8.0;
+/// squares are usually letters or punctuation, not form controls. A label
+/// must support a box below the nominal size.
+pub const MIN_RASTER_CHECKBOX_SIZE: f32 = 6.0;
+
+/// Largest checkbox or radio box in PDF points. Larger shapes need a clear
+/// option label; they can be scan marks or table cells.
+pub const MAX_CHECKBOX_SIZE: f32 = 36.0;
+
+/// Smallest scanned checkbox size without extra label evidence.
+pub const CHECKBOX_STANDARD_MIN_RASTER: f32 = 8.0;
+
+/// Largest checkbox size without extra label evidence.
+pub const CHECKBOX_STANDARD_MAX: f32 = 22.0;
+
+/// Maximum difference between a checkbox width and height in PDF points.
+pub const CHECKBOX_SQUARE_TOLERANCE: f32 = 6.0;
+
+/// Minimum label confidence for a box outside the nominal size. A weak OCR
+/// token beside a small glyph is not enough evidence for a form control.
+pub const EXTENDED_CHECKBOX_LABEL_CONFIDENCE: f32 = 0.5;
+
+/// A weak, prose-like caption is not enough for a large raster box. Small
+/// answer boxes keep their short option labels such as "I agree to terms".
+pub const CHECKBOX_WEAK_LABEL_MAX_SIZE: f32 = 16.0;
+
+/// Minimum fill for a compact raster component to be a filled control mark.
+pub const MIN_FILLED_CHECKBOX_FILL: usize = 45;
+
+/// Minimum fill for a compact component with a dark center to be a marked
+/// control. Handwritten ticks and filled centres can leave a light border.
+pub const MIN_MARKED_CHECKBOX_FILL: usize = 15;
+
+/// Maximum distance from a radio circle to its right-side option label.
+pub const RADIO_OPTION_LABEL_GAP: f32 = 48.0;
+
+/// Maximum vertical difference between a round control and its option label.
+pub const RADIO_OPTION_LABEL_TOP: f32 = 12.0;
+
+/// Maximum words in a radio option label.
+pub const RADIO_OPTION_MAX_WORDS: usize = 6;
+
+/// Maximum characters in a radio option label.
+pub const RADIO_OPTION_MAX_CHARS: usize = 60;
+
+/// Minimum vertical or horizontal distance between two radio options.
+pub const RADIO_OPTION_MIN_GAP: f32 = 8.0;
+
+/// Maximum vertical or horizontal distance between two radio options.
+pub const RADIO_OPTION_MAX_GAP: f32 = 120.0;
+
+/// Maximum left or top difference for two aligned radio options.
+pub const RADIO_OPTION_ALIGNMENT: f32 = 5.0;
 
 /// Certification date part row tolerance in PDF points.
 pub const DATE_PART_ROW_TOLERANCE: f32 = 1.0;
@@ -404,6 +504,8 @@ pub const DEFAULT_DECIMALS: u8 = 2;
 
 /// Default date format for form fields.
 pub const DEFAULT_DATE_FORMAT: &str = "YYYY-MM-DD";
+/// Neutral number pattern for fields created without a local choice.
+pub const DEFAULT_NUMBER_FORMAT: &str = "1,234.56";
 
 /// Maximum radio kids per group.
 pub const MAX_RADIO_KIDS: usize = 2_000;

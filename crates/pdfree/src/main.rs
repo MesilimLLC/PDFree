@@ -4,6 +4,7 @@ mod app;
 #[cfg(test)]
 mod capture;
 mod features;
+mod i18n;
 mod settings;
 mod trace;
 
@@ -34,6 +35,11 @@ enum DialogResult {
     Values {
         document: u64,
         kind: app::ValuesDialog,
+        path: Option<PathBuf>,
+    },
+    FieldMap {
+        document: u64,
+        kind: app::FieldMapDialog,
         path: Option<PathBuf>,
     },
 }
@@ -177,6 +183,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.on_form_select(move |index| {
         if let Some(ui) = form_ui.upgrade() {
             form_state.borrow_mut().form_select(&ui, index);
+        }
+    });
+    let browser_state = state.clone();
+    let browser_ui = ui.as_weak();
+    ui.on_form_browser_select(move |page, name| {
+        if let Some(ui) = browser_ui.upgrade() {
+            browser_state
+                .borrow_mut()
+                .form_browser_select(&ui, page, name.as_str());
         }
     });
     let form_state = state.clone();
@@ -360,6 +375,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         kind,
                         path,
                     } => state.values_dialog_result(&ui, document, kind, path),
+                    DialogResult::FieldMap {
+                        document,
+                        kind,
+                        path,
+                    } => state.field_map_dialog_result(&ui, document, kind, path),
                 }
             }
             state.tick(&ui);
@@ -476,6 +496,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     };
                     let _ = send.send(DialogResult::Values {
+                        document,
+                        kind,
+                        path,
+                    });
+                });
+            }
+            if !state.dialog_open
+                && let Some((document, kind, suggested)) = state.take_field_map_dialog()
+            {
+                state.dialog_open = true;
+                let send = timer_dialog_send.clone();
+                std::thread::spawn(move || {
+                    let mut dialog = rfd::FileDialog::new().add_filter("Field list", &["json"]);
+                    if let Some(directory) = suggested.parent() {
+                        dialog = dialog.set_directory(directory);
+                    }
+                    let path = match kind {
+                        app::FieldMapDialog::Save => dialog
+                            .set_title("Save form field list")
+                            .set_file_name(
+                                suggested.file_name().unwrap_or_default().to_string_lossy(),
+                            )
+                            .save_file(),
+                        app::FieldMapDialog::Load => {
+                            dialog.set_title("Apply a saved field list").pick_file()
+                        }
+                    };
+                    let _ = send.send(DialogResult::FieldMap {
                         document,
                         kind,
                         path,

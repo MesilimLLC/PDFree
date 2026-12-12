@@ -23,6 +23,8 @@ fn spec(kind: FieldKind, name: &str, top: f32) -> FieldSpec {
         group: String::new(),
         review: false,
         date_format: "YYYY-MM-DD".into(),
+        number_format: "1,234.56".into(),
+        currency: String::new(),
         decimals: 2,
     }
 }
@@ -47,6 +49,59 @@ fn export(doc: &PdfDocument, name: &str) {
         .unwrap();
     }
 }
+#[test]
+fn multiline_fields_keep_their_flag_and_line_breaks() {
+    let mut d = blank();
+    let mut notes = spec(FieldKind::Multiline, "notes", 40.);
+    notes.rect.bottom = notes.rect.top + 100.;
+    let original_bottom = notes.rect.bottom;
+    apply(&mut d, &FormEdit::Create(vec![notes])).unwrap();
+    let f = page(&d, 0).unwrap().remove(0);
+    assert_eq!(f.spec.kind, FieldKind::Multiline);
+    let o = d.new_indirect(f.id.field, 0).unwrap();
+    assert_ne!(
+        integer(&o, "Ff").unwrap() & (1 << 12),
+        0,
+        "the multiline flag must be set"
+    );
+    let mut resized = f.spec.clone();
+    resized.rect.bottom += 40.;
+    apply(
+        &mut d,
+        &FormEdit::Update {
+            id: f.id,
+            spec: resized,
+        },
+    )
+    .unwrap();
+    let f = page(&d, 0).unwrap().remove(0);
+    assert_eq!(f.spec.kind, FieldKind::Multiline);
+    assert_eq!(f.spec.rect.bottom, original_bottom + 40.);
+    apply(
+        &mut d,
+        &FormEdit::SetValue {
+            id: f.id,
+            value: FormValue::Text("First line\nSecond line".into()),
+        },
+    )
+    .unwrap();
+    let f = page(&d, 0).unwrap().remove(0);
+    assert_eq!(f.value.text(), "First line\nSecond line");
+    let content = appearances(&d, f.id)
+        .unwrap()
+        .into_iter()
+        .map(|(_, content)| String::from_utf8_lossy(&content).into_owned())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(content.contains("First"), "first line missing: {content}");
+    assert!(content.contains("Second"), "second line missing: {content}");
+    let saved = PdfDocument::from_bytes(&bytes(&d)).unwrap();
+    let f = page(&saved, 0).unwrap().remove(0);
+    assert_eq!(f.spec.kind, FieldKind::Multiline);
+    assert_eq!(f.value.text(), "First line\nSecond line");
+    export(&saved, "multiline-field.pdf");
+}
+
 #[test]
 fn shared_widgets_keep_field_identity_values_and_appearances_across_pages() {
     let mut d = blank();
@@ -505,6 +560,24 @@ fn null_signature_values_are_unsigned_and_calculated_forms_reject_authoring() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn local_number_and_currency_metadata_round_trip_through_pdf() {
+    let mut d = blank();
+    let mut money = spec(FieldKind::Number, "total", 40.);
+    money.number_format = "1.234,56".into();
+    money.currency = "EUR".into();
+    money.decimals = 2;
+    apply(&mut d, &FormEdit::Create(vec![money.clone()])).unwrap();
+    let f = page(&d, 0).unwrap().remove(0);
+    assert_eq!(f.spec.number_format, "1.234,56");
+    assert_eq!(f.spec.currency, "EUR");
+    let reopened = PdfDocument::from_bytes(&bytes(&d)).unwrap();
+    let f = page(&reopened, 0).unwrap().remove(0);
+    assert_eq!(f.spec.number_format, "1.234,56");
+    assert_eq!(f.spec.currency, "EUR");
+    assert_eq!(f.spec.decimals, 2);
 }
 
 #[test]

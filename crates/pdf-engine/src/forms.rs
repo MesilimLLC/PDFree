@@ -461,8 +461,16 @@ pub(crate) fn page(doc: &PdfDocument, index: usize) -> Result<Vec<FormField>> {
             },
             review: integer(&o, "PDFreeReview")? != 0,
             date_format: match string(&f, "PDFreeDate")? {
-                s if !s.is_empty() => s,
+                s if viewer_core::is_date_format(&s) => s,
                 _ => crate::constants::DEFAULT_DATE_FORMAT.into(),
+            },
+            number_format: match string(&f, "PDFreeNumberFormat")? {
+                s if viewer_core::is_number_format(&s) => s,
+                _ => crate::constants::DEFAULT_NUMBER_FORMAT.into(),
+            },
+            currency: match string(&f, "PDFreeCurrency")? {
+                s if viewer_core::is_currency(&s) || s.is_empty() => s,
+                _ => String::new(),
             },
             decimals: f
                 .get_dict("PDFreeDecimals")
@@ -555,6 +563,8 @@ pub(crate) fn metadata(doc: &PdfDocument, o: &mut PdfObject, s: &FieldSpec) -> R
     put_text(doc, o, "TU", &s.label)?;
     put_text(doc, o, "PDFreeType", s.kind.label())?;
     put_text(doc, o, "PDFreeDate", &s.date_format)?;
+    put_text(doc, o, "PDFreeNumberFormat", &s.number_format)?;
+    put_text(doc, o, "PDFreeCurrency", &s.currency)?;
     put_int(doc, o, "PDFreeDecimals", i32::from(s.decimals))?;
     put_int(doc, o, "PDFreeReview", i32::from(s.review))?;
     Ok(())
