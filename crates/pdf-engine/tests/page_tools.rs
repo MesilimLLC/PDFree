@@ -258,6 +258,68 @@ fn imports_annotation_deletion_stale_guards_and_split_conflicts_are_transactiona
 }
 
 #[test]
+fn deleting_the_last_page_clamps_focus_to_the_new_last_page() {
+    let dir = folder();
+    let source = dir.join("three-pages.pdf");
+    let mut native = mupdf::pdf::PdfDocument::new();
+    for _ in 0..3 {
+        native.new_page((300., 400.)).unwrap();
+    }
+    native.save(source.to_str().unwrap()).unwrap();
+    drop(native);
+
+    let e = Engine::spawn(1);
+    e.open(1, 1, source);
+    let Event::Opened { info, .. } = wait(&e, |x| matches!(x, Event::Opened { .. })) else {
+        unreachable!()
+    };
+    assert_eq!(info.pages, 3);
+
+    // Delete the last page. The old index is now one past the end, so the
+    // reported focus must move back to the new last page.
+    assert!(e.edit(1, 0, 2, 202, EditCommand::DeletePages { pages: vec![2] }));
+    let Event::Changed {
+        revision,
+        info,
+        focus_page,
+        ..
+    } = wait(&e, |x| matches!(x, Event::Changed { operation: 2, .. }))
+    else {
+        unreachable!()
+    };
+    assert_eq!(info.pages, 2);
+    assert_eq!(
+        focus_page,
+        Some(1),
+        "deleting the last page must focus the new last page"
+    );
+
+    // Delete the new last page too and check the lower boundary.
+    assert!(e.edit(
+        1,
+        revision,
+        3,
+        203,
+        EditCommand::DeletePages { pages: vec![1] }
+    ));
+    let Event::Changed {
+        info, focus_page, ..
+    } = wait(&e, |x| matches!(x, Event::Changed { operation: 3, .. }))
+    else {
+        unreachable!()
+    };
+    assert_eq!(info.pages, 1);
+    assert_eq!(
+        focus_page,
+        Some(0),
+        "deleting the last page must clamp focus to page one"
+    );
+
+    drop(e);
+    cleanup(dir);
+}
+
+#[test]
 fn native_journal_save_as_rename_and_undo_preserve_encryption() {
     let dir = folder();
     let source = dir.join("encrypted.pdf");
