@@ -5,12 +5,26 @@ use slint::{ModelRc, VecModel};
 use std::collections::BTreeMap;
 use viewer_core::{FieldKind, FieldRef, FieldSpec, FormEdit, FormField, FormValue, TextRect};
 
+#[derive(Clone)]
+struct PendingSelection {
+    page: usize,
+    name: String,
+    widget: Option<i32>,
+    // True when the selection came from the user (click, draw, duplicate)
+    // and should take focus. False for edit restores.
+    reveal: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct Forms {
     pub(super) records: BTreeMap<usize, Vec<FormField>>,
     wanted: Vec<usize>,
     selected: Option<FieldRef>,
-    pending: Option<(usize, String, Option<i32>)>,
+    pending: Option<PendingSelection>,
+    // Operation of a form edit that must keep the reader's scroll position.
+    // The edit result must not navigate to the field's page. Page operations
+    // still do.
+    preserve_view: Option<u64>,
     pending_properties: Option<FieldSpec>,
     draw: Option<(usize, f32, f32)>,
     drag: Option<(FormField, f32, f32, bool)>,
@@ -31,8 +45,13 @@ pub(crate) struct Forms {
     signature_pending: bool,
     // Page to auto-detect once its field records arrive after opening Form.
     auto_detect_page: Option<usize>,
-    // Last overlay model sent to the UI; replacing an identical model would
-    // recreate the focused inline editor and drop keyboard focus.
+    // Scope and pre-existing field count of the last detection run, so a run
+    // that creates nothing can say why instead of only reporting zero.
+    detection_pages: Vec<usize>,
+    detection_existing: usize,
+    detection_existing_complete: bool,
+    // Last overlay model sent to the UI; skip identical rebuilds and their
+    // layout and pointer churn.
     last_surfaces: std::cell::RefCell<Vec<FormSurface>>,
     certificate: Option<std::path::PathBuf>,
     signed_target: Option<std::path::PathBuf>,
@@ -57,6 +76,8 @@ impl State {
         ui.set_document_signed(false);
         ui.set_form_mode(0);
         ui.set_form_selected(false);
+        ui.set_form_edit_index(-1);
+        ui.set_form_edit_focus_pending(false);
         ui.set_form_surfaces(ModelRc::default());
         ui.set_can_form(false);
         ui.set_can_edit_forms(false);
@@ -83,9 +104,39 @@ impl State {
     fn form_error(&self, ui: &AppWindow, message: impl Into<String>) {
         ui.set_form_status(message.into().into());
     }
+    fn form_pending(&mut self, page: usize, name: String, widget: Option<i32>, reveal: bool) {
+        self.forms.pending = Some(PendingSelection {
+            page,
+            name,
+            widget,
+            reveal,
+        });
+    }
     fn form_submit(&mut self, ui: &AppWindow, edit: FormEdit) {
         if !ui.get_file_busy() {
-            self.submit_edit(ui, EditCommand::Form(edit));
+            self.submit_keep_view(ui, EditCommand::Form(edit));
+            if !ui.get_file_busy() {
+                // The edit did not start, so no selection will be restored.
+                self.forms.pending = None;
+            }
+        }
+    }
+    pub(super) fn submit_keep_view(&mut self, ui: &AppWindow, command: EditCommand) {
+        if !ui.get_file_busy() {
+            self.forms.preserve_view = Some(self.editor.operation + 1);
+            self.submit_edit(ui, command);
+            if !ui.get_file_busy() {
+                // The edit did not start, so no Changed event will consume it.
+                self.forms.preserve_view = None;
+            }
+        }
+    }
+    pub(super) fn form_take_preserve_view(&mut self, operation: u64) -> bool {
+        if self.forms.preserve_view == Some(operation) {
+            self.forms.preserve_view = None;
+            true
+        } else {
+            false
         }
     }
     fn form_commit(&mut self, ui: &AppWindow) -> bool {
@@ -112,7 +163,7 @@ impl State {
             self.form_error(ui, e);
             return true;
         }
-        self.forms.pending = Some((f.spec.page, f.spec.name.clone(), Some(f.id.widget)));
+        self.form_pending(f.spec.page, f.spec.name.clone(), Some(f.id.widget), false);
         self.form_submit(ui, FormEdit::SetValue { id: f.id, value });
         true
     }
@@ -288,7 +339,7 @@ impl State {
                         ),
                     };
                     self.forms.signature_pending = true;
-                    self.forms.pending = Some((f.spec.page, f.spec.name, Some(f.id.widget)));
+                    self.form_pending(f.spec.page, f.spec.name, Some(f.id.widget), false);
                     self.form_submit(ui, FormEdit::SetVisualSignature { id: f.id, mark });
                 }
             }
@@ -311,6 +362,16 @@ impl State {
                 // One form mode: filling and authoring share mode 1. The
                 // legacy "form-prepare" entry only arms field drawing.
                 let opening = ui.get_form_mode() == 0;
+                if opening {
+                    // Opening the panel must not restore a field from an
+                    // earlier session or page. A restored selection would
+                    // recreate its editor and pull the view back to it.
+                    self.forms.pending = None;
+                    self.forms.pending_properties = None;
+                    self.forms.pending_action = None;
+                    self.forms.selected = None;
+                    ui.set_form_selected(false);
+                }
                 ui.set_form_mode(1);
                 ui.set_form_draw(action == "form-prepare");
                 if opening && action == "form-fill" && !self.viewport.sizes.is_empty() {
@@ -330,6 +391,10 @@ impl State {
                     }
                 } else {
                     self.forms.auto_detect_page = None;
+                    self.forms.navigation = None;
+                    self.forms.pending = None;
+                    self.forms.selected = None;
+                    ui.set_form_selected(false);
                     ui.set_form_mode(0);
                     ui.set_form_draw(false);
                     self.forms.last_surfaces.borrow_mut().clear();
@@ -364,7 +429,7 @@ impl State {
                     } else {
                         "Off".into()
                     };
-                    self.forms.pending = Some((f.spec.page, f.spec.name, Some(f.id.widget)));
+                    self.form_pending(f.spec.page, f.spec.name, Some(f.id.widget), false);
                     self.form_submit(
                         ui,
                         FormEdit::SetValue {
@@ -378,8 +443,7 @@ impl State {
                 if let Some(f) = self.selected_form()
                     && let Some(v) = f.export_values.get(ui.get_form_choice() as usize)
                 {
-                    self.forms.pending =
-                        Some((f.spec.page, f.spec.name.clone(), Some(f.id.widget)));
+                    self.form_pending(f.spec.page, f.spec.name.clone(), Some(f.id.widget), false);
                     self.form_submit(
                         ui,
                         FormEdit::SetValue {
@@ -465,8 +529,12 @@ impl State {
                                     self.forms.pending_properties = Some(spec);
                                 }
                             } else {
-                                self.forms.pending =
-                                    Some((f.spec.page, f.spec.name, Some(f.id.widget)));
+                                self.form_pending(
+                                    f.spec.page,
+                                    f.spec.name,
+                                    Some(f.id.widget),
+                                    false,
+                                );
                                 self.form_submit(ui, FormEdit::Update { id: f.id, spec });
                             }
                         }
@@ -494,7 +562,7 @@ impl State {
                     spec.rect.right += 12.;
                     spec.rect.top += 12.;
                     spec.rect.bottom += 12.;
-                    self.forms.pending = Some((spec.page, spec.name.clone(), None));
+                    self.form_pending(spec.page, spec.name.clone(), None, true);
                     self.form_submit(ui, FormEdit::Create(vec![spec]));
                 }
             }
@@ -508,6 +576,11 @@ impl State {
         true
     }
     pub fn form_select(&mut self, ui: &AppWindow, index: i32) {
+        // A click or keyboard step reveals its field. Internal restoration
+        // after an edit must not move the document or take focus back.
+        self.form_select_inner(ui, index, true);
+    }
+    fn form_select_inner(&mut self, ui: &AppWindow, index: i32, reveal: bool) {
         if ui.get_file_busy() {
             return;
         }
@@ -521,19 +594,31 @@ impl State {
         else {
             return;
         };
-        if self.forms.selected != Some(f.id) && self.form_commit(ui) {
+        let changed = self.forms.selected != Some(f.id);
+        if changed && self.form_commit(ui) {
             if ui.get_file_busy() {
-                self.forms.pending = Some((f.spec.page, f.spec.name, Some(f.id.widget)));
+                self.form_pending(f.spec.page, f.spec.name, Some(f.id.widget), true);
             }
             return;
         }
-        if self.forms.selected != Some(f.id) {
+        if changed {
             self.forms.drag = None;
             ui.set_form_draft_visible(false);
         }
+        // A new selection replaces any stale pending target.
+        self.forms.pending = None;
+        if changed {
+            // Clear the selection before destroying the old editor. Its blur
+            // must not commit the old draft into the new field.
+            self.forms.selected = None;
+            ui.set_form_selected(false);
+        }
         self.forms.selected = Some(f.id);
+        // Only an explicit selection may take keyboard focus. If the editor
+        // is created during this update, `init` consumes this flag once.
+        let edit_focus = reveal && ui.get_form_mode() == 1 && f.editable && f.spec.kind.is_text();
+        ui.set_form_edit_focus_pending(edit_focus);
         ui.set_form_password(f.password);
-        ui.set_form_selected(true);
         ui.set_form_draw(false);
         let kind = FieldKind::ALL
             .iter()
@@ -592,11 +677,15 @@ impl State {
                 format!("{} · page {}", f.spec.kind.label(), f.spec.page + 1)
             },
         );
-        if !self.form_page_visible(ui, f.spec.page) {
+        if reveal && !self.form_page_visible(ui, f.spec.page) {
             self.navigate(ui, f.spec.page);
         }
+        // Navigation rebuilds the layout in Single or Facing mode, so place
+        // the editor after it. No editor is visible yet when the field
+        // changed, because `form-selected` was cleared above.
         self.form_overlays(ui);
-        if ui.get_form_mode() == 1 && f.spec.kind.is_text() {
+        ui.set_form_selected(true);
+        if edit_focus {
             ui.set_form_focus(ui.get_form_focus().wrapping_add(1));
         }
     }
@@ -738,7 +827,7 @@ impl State {
             if selected {
                 values.push(v.clone());
             }
-            self.forms.pending = Some((f.spec.page, f.spec.name, Some(f.id.widget)));
+            self.form_pending(f.spec.page, f.spec.name, Some(f.id.widget), false);
             self.form_submit(
                 ui,
                 FormEdit::SetValue {
@@ -974,7 +1063,7 @@ impl State {
                         self.form_error(ui, e);
                         return;
                     }
-                    self.forms.pending = Some((page, spec.name.clone(), None));
+                    self.form_pending(page, spec.name.clone(), None, true);
                     self.form_submit(ui, FormEdit::Create(vec![spec]));
                 }
                 Err(e) => self.form_error(ui, e),
@@ -1026,7 +1115,7 @@ impl State {
                     f.export_value.clone()
                 };
                 ui.set_form_checked(text != "Off");
-                self.forms.pending = Some((f.spec.page, f.spec.name.clone(), Some(f.id.widget)));
+                self.form_pending(f.spec.page, f.spec.name.clone(), Some(f.id.widget), false);
                 self.form_submit(
                     ui,
                     FormEdit::SetValue {
@@ -1107,7 +1196,7 @@ impl State {
                 r.top += dy;
                 r.bottom += dy;
             }
-            self.forms.pending = Some((spec.page, spec.name.clone(), None));
+            self.form_pending(spec.page, spec.name.clone(), None, false);
             self.form_submit(ui, FormEdit::Update { id: f.id, spec });
         }
     }
@@ -1155,8 +1244,32 @@ impl State {
                     .detection_scope
                     .take()
                     .unwrap_or_else(|| "selected pages".into());
-                let result = if *count == 0 {
-                    format!("No new fields found · {scope}.")
+                let existing = self.forms.detection_existing;
+                let scanned = self.forms.detection_pages.len().max(1);
+                let message = if *count == 0 {
+                    if existing > 0 {
+                        let amount = if self.forms.detection_existing_complete {
+                            existing.to_string()
+                        } else {
+                            format!("at least {existing}")
+                        };
+                        format!(
+                            "No new fields found on {scope}. {amount} existing {} kept. Draw one manually if needed.",
+                            if existing == 1 {
+                                "field is"
+                            } else {
+                                "fields are"
+                            }
+                        )
+                    } else if scanned == 1 {
+                        format!(
+                            "No new fields found on {scope}. Draw one manually, or try a broader scope."
+                        )
+                    } else {
+                        format!(
+                            "No new fields found on {scope}. Existing fields are kept; draw one manually if needed."
+                        )
+                    }
                 } else {
                     let fields = if *count == 1 { "field" } else { "fields" };
                     let review = match review_pages.len() {
@@ -1166,7 +1279,7 @@ impl State {
                     };
                     format!("Created {count} {fields} · {scope}.{review}")
                 };
-                ui.set_detection_status(result.into());
+                ui.set_detection_status(message.into());
                 if let Some(page) = review_pages.first() {
                     self.forms.review_only = true;
                     self.navigate(ui, *page);
@@ -1181,15 +1294,16 @@ impl State {
                     ui.set_signature_visible(false);
                     self.signature_reset(ui);
                 }
-                if self.forms.pending.is_none() {
-                    self.forms.pending = self
-                        .selected_form()
-                        .map(|f| (f.spec.page, f.spec.name, Some(f.id.widget)));
+                if self.forms.pending.is_none()
+                    && let Some(f) = self.selected_form()
+                {
+                    self.form_pending(f.spec.page, f.spec.name, Some(f.id.widget), false);
                 }
                 self.forms.records.clear();
                 self.forms.wanted.clear();
                 self.forms.selected = None;
                 ui.set_form_selected(false);
+                ui.set_form_edit_focus_pending(false);
                 self.forms.last_surfaces.borrow_mut().clear();
                 ui.set_form_surfaces(ModelRc::default());
                 true
@@ -1227,23 +1341,36 @@ impl State {
                         self.start_detection_pages(ui, vec![*page], format!("page {}", page + 1));
                     }
                 }
-                if let Some((p, name, widget)) = &self.forms.pending
-                    && let Some(index) = self.forms.records.values().flatten().position(|f| {
-                        f.spec.page == *p
-                            && widget.map_or_else(
-                                || {
-                                    f.spec.name == *name
-                                        || (f.spec.kind == FieldKind::Radio
-                                            && f.export_value == *name)
-                                },
-                                |id| f.id.widget == id,
-                            )
-                    })
-                {
-                    let pending_page_visible = self.form_page_visible(ui, *p);
+                if self.forms.pending.is_some() && ui.get_form_mode() == 0 {
                     self.forms.pending = None;
-                    if pending_page_visible {
-                        self.form_select(ui, index as i32);
+                }
+                if let Some(pending) = self.forms.pending.clone()
+                    && ui.get_form_mode() > 0
+                    && !ui.get_file_busy()
+                    && *page == pending.page
+                {
+                    let index = self
+                        .forms
+                        .records
+                        .values()
+                        .flatten()
+                        .position(|f| {
+                            f.spec.page == pending.page
+                                && pending.widget.is_some_and(|id| f.id.widget == id)
+                        })
+                        .or_else(|| {
+                            self.forms.records.values().flatten().position(|f| {
+                                f.spec.page == pending.page
+                                    && (f.spec.name == pending.name
+                                        || (f.spec.kind == FieldKind::Radio
+                                            && f.export_value == pending.name))
+                            })
+                        });
+                    // The target page is loaded. If the field is gone, do
+                    // not keep a pending selection that blocks later actions.
+                    self.forms.pending = None;
+                    if let Some(index) = index {
+                        self.form_select_inner(ui, index as i32, pending.reveal);
                     }
                 }
                 self.form_overlays(ui);
@@ -1251,7 +1378,7 @@ impl State {
                     && let Some(spec) = self.forms.pending_properties.take()
                     && let Some(f) = self.selected_form()
                 {
-                    self.forms.pending = Some((f.spec.page, f.spec.name, Some(f.id.widget)));
+                    self.form_pending(f.spec.page, f.spec.name, Some(f.id.widget), false);
                     self.form_submit(ui, FormEdit::Update { id: f.id, spec });
                     return true;
                 }
@@ -1286,6 +1413,7 @@ impl State {
                 self.forms.signature_pending = false;
                 self.forms.pending_action = None;
                 self.forms.pending = None;
+                self.forms.preserve_view = None;
                 self.forms.pending_properties = None;
                 self.forms.close_after_commit = None;
                 self.forms.open_after_commit = None;
@@ -1298,7 +1426,7 @@ impl State {
                     .flatten()
                     .position(|f| Some(f.id) == self.forms.selected && !f.spec.kind.is_text())
                 {
-                    self.form_select(ui, index as i32);
+                    self.form_select_inner(ui, index as i32, false);
                 }
                 if self.forms.detection_scope.take().is_some() {
                     ui.set_detection_status(message.as_str().into());
@@ -1321,7 +1449,7 @@ impl State {
             self.engine.review_count(request.0, request.1);
         }
         // A commit's follow-up must survive a viewport move so deferred actions can resume.
-        let pending_page = self.forms.pending.as_ref().map(|(page, _, _)| *page);
+        let pending_page = self.forms.pending.as_ref().map(|pending| pending.page);
         let mut wanted = pages.iter().copied().take(16).collect::<Vec<_>>();
         if let Some(page) = pending_page
             && !wanted.contains(&page)
@@ -1344,6 +1472,33 @@ impl State {
     }
     fn form_overlays(&self, ui: &AppWindow) {
         let scale = self.viewport.zoom * 96. / 72.;
+        // The page editor is positioned from these values. It lives outside
+        // the repeated overlay model, so loading more pages never recreates
+        // it and cannot scroll the document back to it.
+        let selected = self.forms.selected.and_then(|id| {
+            self.forms
+                .records
+                .values()
+                .flatten()
+                .enumerate()
+                .find(|(_, f)| f.id == id)
+                .and_then(|(index, f)| {
+                    let p = self.viewport.layout.pages.get(f.spec.page)?;
+                    let r = f.spec.rect;
+                    Some((
+                        index as i32,
+                        p.x + r.left * scale,
+                        p.y + r.top * scale,
+                        (r.right - r.left) * scale,
+                        (r.bottom - r.top) * scale,
+                    ))
+                })
+        });
+        ui.set_form_edit_index(selected.map_or(-1, |s| s.0));
+        ui.set_form_edit_x(selected.map_or(0., |s| s.1));
+        ui.set_form_edit_y(selected.map_or(0., |s| s.2));
+        ui.set_form_edit_w(selected.map_or(0., |s| s.3));
+        ui.set_form_edit_h(selected.map_or(0., |s| s.4));
         let surfaces = self
             .forms
             .records
@@ -1366,10 +1521,6 @@ impl State {
                         .iter()
                         .position(|k| *k == f.spec.kind)
                         .unwrap_or(0) as i32,
-                    value: f.value.text().into(),
-                    checked: f.value.text() == f.export_value,
-                    editable: f.editable,
-                    password: f.password,
                 })
             })
             .collect::<Vec<_>>();
@@ -1412,6 +1563,17 @@ impl State {
         if pages.is_empty() || pages.len() > 100 {
             return;
         }
+        // Remember the scope and the fields we already know about. Detection
+        // never recreates existing fields, so a zero result with existing
+        // fields needs to say that instead of just "0 fields".
+        self.forms.detection_pages = pages.clone();
+        self.forms.detection_existing = pages
+            .iter()
+            .filter_map(|p| self.forms.records.get(p))
+            .map(Vec::len)
+            .sum();
+        self.forms.detection_existing_complete =
+            pages.iter().all(|p| self.forms.records.contains_key(p));
         if !ui.get_can_copy() || !ui.get_can_edit_forms() {
             ui.set_detection_status(
                 "This PDF does not permit recognition and creation of fields.".into(),
