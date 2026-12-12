@@ -393,7 +393,7 @@ export component AppWindow inherits Window {
     in-out property <string> page-text-body;
     in-out property <string> page-text-status;
     out property <bool> focused-page-text: page-text-editor.has-focus;
-    public function focus_delete_cancel() { delete-preview-keys.focus(); }
+    public function focus_delete_cancel() { delete-cancel.focus-button(); }
     public function focus_delete_trigger() { delete-trigger.focus-button(); }
     public function focus_page_text() { page-text-editor.focus(); }
     in-out property <string> page-range;
