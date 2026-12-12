@@ -45,6 +45,44 @@ fn emit(shared: &Shared, events: &Sender<Event>, mut event: Event) -> bool {
     }
 }
 
+// A check or values request that is no longer at the current revision is
+// answered with its old revision, so the UI can request it again. A silent
+// drop would leave its check or values action waiting.
+fn stale_issues(
+    shared: &Shared,
+    events: &Sender<Event>,
+    document: u64,
+    revision: u64,
+    scanned: usize,
+) {
+    emit(
+        shared,
+        events,
+        Event::FormIssues {
+            document,
+            revision,
+            issues: Vec::new(),
+            scanned,
+            complete: false,
+            truncated: false,
+        },
+    );
+}
+
+fn stale_values(shared: &Shared, events: &Sender<Event>, document: u64, revision: u64) {
+    emit(
+        shared,
+        events,
+        Event::FormValues {
+            document,
+            revision,
+            fields: Vec::new(),
+            complete: false,
+            truncated: false,
+        },
+    );
+}
+
 // A full-document review count in progress, scanned one page per loop iteration.
 struct ReviewScan {
     document: u64,
@@ -53,6 +91,31 @@ struct ReviewScan {
     count: usize,
     // A page could not be read, so `count` is only a lower bound.
     failed: bool,
+}
+
+// A full-document completion check in progress. It uses the same one-page
+// steps as the review count so a long document cannot block the event loop.
+struct CheckScan {
+    document: u64,
+    revision: u64,
+    next_page: usize,
+    issues: Vec<viewer_core::FormIssue>,
+    // A page could not be read, so problems may be missing.
+    failed: bool,
+    // The issue limit was reached before the last page.
+    truncated: bool,
+}
+
+// A whole-document field collection for the values file, one page per step.
+struct ValuesScan {
+    document: u64,
+    revision: u64,
+    next_page: usize,
+    fields: Vec<viewer_core::FormField>,
+    // A page could not be read, so fields may be missing.
+    failed: bool,
+    // The field limit was reached before the last page.
+    truncated: bool,
 }
 
 pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>, workers: usize) {
@@ -110,8 +173,12 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
     let mut annotation_queue = std::collections::VecDeque::new();
     let mut form_queue = std::collections::VecDeque::new();
     let mut review_scan: Option<ReviewScan> = None;
+    let mut check_scan: Option<CheckScan> = None;
+    let mut values_scan: Option<ValuesScan> = None;
     // Kept across iterations so a command that ends an iteration early cannot lose it.
     let mut pending_review: Option<(u64, u64)> = None;
+    let mut pending_check: Option<(u64, u64)> = None;
+    let mut pending_values: Option<(u64, u64)> = None;
     let mut annotation_cache = HashMap::new();
     let mut source_path = std::path::PathBuf::new();
     let mut source_stamp: Option<crate::digital_signatures::SourceStamp> = None;
@@ -136,6 +203,12 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
         if desired.review_count.is_some() {
             pending_review = desired.review_count;
         }
+        if desired.form_check.is_some() {
+            pending_check = desired.form_check;
+        }
+        if desired.form_values.is_some() {
+            pending_values = desired.form_values;
+        }
         if let Some(open) = desired.open {
             if detection.take().is_some() {
                 shared.file_busy.store(false, Ordering::Release);
@@ -143,7 +216,11 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
             detection_done = None;
             form_queue.clear();
             review_scan = None;
+            check_scan = None;
+            values_scan = None;
             pending_review = None;
+            pending_check = None;
+            pending_values = None;
             journal = None;
             content = 0;
             shared.content.store(0, Ordering::Release);
@@ -894,6 +971,38 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                 failed: false,
             });
         }
+        if let Some((id, rev)) = pending_check.take()
+            && id == document_id
+        {
+            if rev == journal.as_ref().map_or(0, |h| h.revision()) {
+                check_scan = Some(CheckScan {
+                    document: id,
+                    revision: rev,
+                    next_page: 0,
+                    issues: Vec::new(),
+                    failed: false,
+                    truncated: false,
+                });
+            } else {
+                stale_issues(&shared, &events, id, rev, 0);
+            }
+        }
+        if let Some((id, rev)) = pending_values.take()
+            && id == document_id
+        {
+            if rev == journal.as_ref().map_or(0, |h| h.revision()) {
+                values_scan = Some(ValuesScan {
+                    document: id,
+                    revision: rev,
+                    next_page: 0,
+                    fields: Vec::new(),
+                    failed: false,
+                    truncated: false,
+                });
+            } else {
+                stale_values(&shared, &events, id, rev);
+            }
+        }
         if let Some((id, rev)) = desired.outlines
             && id == document_id
             && rev == revision
@@ -1042,6 +1151,75 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                             },
                         );
                     }
+                }
+            }
+            if let Some(mut scan) = values_scan.take() {
+                let current = journal.as_ref().map_or(0, |h| h.revision());
+                if scan.document != document_id || scan.revision != current {
+                    stale_values(&shared, &events, scan.document, scan.revision);
+                } else if scan.truncated || scan.next_page >= geometry.len() {
+                    emit(
+                        &shared,
+                        &events,
+                        Event::FormValues {
+                            document: scan.document,
+                            revision: scan.revision,
+                            fields: scan.fields,
+                            complete: !scan.failed,
+                            truncated: scan.truncated,
+                        },
+                    );
+                } else {
+                    let page = scan.next_page;
+                    scan.next_page += 1;
+                    match crate::forms::page(doc, page) {
+                        Ok(fields) => {
+                            scan.fields.extend(fields);
+                            scan.truncated =
+                                scan.fields.len() >= crate::constants::MAX_SHEET_FIELDS;
+                            scan.fields.truncate(crate::constants::MAX_SHEET_FIELDS);
+                        }
+                        // An unreadable page makes the list a lower bound; say so.
+                        Err(_) => scan.failed = true,
+                    }
+                    values_scan = Some(scan);
+                }
+            }
+            if let Some(mut scan) = check_scan.take() {
+                let current = journal.as_ref().map_or(0, |h| h.revision());
+                if scan.document != document_id || scan.revision != current {
+                    stale_issues(
+                        &shared,
+                        &events,
+                        scan.document,
+                        scan.revision,
+                        scan.next_page,
+                    );
+                } else if scan.truncated || scan.next_page >= geometry.len() {
+                    emit(
+                        &shared,
+                        &events,
+                        Event::FormIssues {
+                            document: scan.document,
+                            revision: scan.revision,
+                            issues: scan.issues,
+                            scanned: scan.next_page,
+                            complete: !scan.failed,
+                            truncated: scan.truncated,
+                        },
+                    );
+                } else {
+                    let page = scan.next_page;
+                    scan.next_page += 1;
+                    match crate::forms::page(doc, page) {
+                        Ok(fields) => {
+                            scan.issues.extend(viewer_core::page_issues(page, &fields));
+                            scan.truncated = scan.issues.len() >= crate::constants::MAX_FORM_ISSUES;
+                        }
+                        // An unreadable page makes the list a lower bound; report that.
+                        Err(_) => scan.failed = true,
+                    }
+                    check_scan = Some(scan);
                 }
             }
             if let Some(mut scan) = review_scan.take() {
@@ -1318,8 +1496,8 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                 cursor += 1;
             }
         }
-        // Keep scanning without sleeping while a review count is in progress.
-        if review_scan.is_none() {
+        // Keep scanning without sleeping while a page scan is in progress.
+        if review_scan.is_none() && check_scan.is_none() && values_scan.is_none() {
             let _ = wake.recv_timeout(Duration::from_millis(
                 crate::constants::WAKE_RECV_TIMEOUT_MILLIS,
             ));

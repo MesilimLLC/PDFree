@@ -28,6 +28,7 @@ mod render_manager;
 mod viewport;
 
 pub use editing::ToolDialog;
+pub use forms::ValuesDialog;
 
 pub struct State {
     pub(crate) engine: Engine,

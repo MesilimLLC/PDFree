@@ -74,4 +74,49 @@ Create typed, drawn, and imported Visual signatures. Preview, place, resize, rep
 
 With a disposable local PKCS#12 file, save edits, choose a Digital Signature field, and sign to a new output. Cancel password/pickers/signing, enter a wrong password, choose an existing target, and alter the source externally after review. Failures must preserve the source and publish no output. Independently verify untampered output and rejection after modification. Integrity status must not claim certificate trust. Signed/XFA/scripted inputs must not become editable through another tool or Save.
 
+Export the values of a filled form, change one value in a spreadsheet, add a row for a field that does not exist, and import the file. Confirm the changed values appear, the report names the unmatched row with its line and page, one undo returns every imported value, and the exported file has Page, Field, Type, and Value columns. Repeat with two fields that share a name on one page.
+
+Before Save, Save as, Print, and certificate signing, confirm the completion check lists empty required fields and invalid values, that each row goes to its page and selects its field, that Continue finishes the held action, and that a document without fields saves without opening the panel. Fix one field at a time and confirm its row leaves the list. Check a required signature field: it must not block its own signing, but other empty required fields must.
+
 Physical picker/keyboard cadence, mixed-monitor behavior, printing, independent-reader interactivity, and diverse real-world form layouts remain human qualification tasks. Automated callback and independent-parser/render checks retain their exact documented limits.
+
+## Offline OCR tests
+
+The detection and detection-quality tests exercise OCR when `PDFREE_OCR_DIR` points to a folder that contains `tesseract.exe` and `tessdata/eng.traineddata`. A packaged app includes this worker; a source checkout does not.
+
+On Windows, with 7-Zip on `PATH`:
+
+```powershell
+./scripts/bootstrap-forms-tools.ps1
+$env:PDFREE_OCR_DIR = "$PWD/.tools/forms/ocr"
+cargo test -p pdf-engine --test detection --test detection_quality -- --test-threads=1
+```
+
+The bootstrap downloads the pinned Tesseract 5.5.0 package and the pinned `tessdata_fast` English model into `.tools/forms/ocr`. It checks every file against `assets/forms-tools.lock.json`.
+
+On Linux or macOS:
+
+```sh
+./scripts/test-ocr.sh
+```
+
+The script installs Tesseract 5.5.0 with micromamba under `.tools/ocr`, downloads and checks the pinned English model, sets `PDFREE_OCR_DIR`, and runs the same two test binaries. It needs `curl`, `tar` and Python 3. Set `PDFREE_OCR_DIR` to use another folder; the script manages that folder and may replace its worker and model.
+
+Without the worker and model, the OCR tests fail with an offline OCR error. The other detection tests do not need OCR.
+
+## Linux UI test environment
+
+On Ubuntu 24.04, install the build, Clang, font and fontconfig packages:
+
+```sh
+sudo apt-get install -y build-essential pkg-config libclang-dev \
+  libfontconfig1-dev libfreetype-dev libexpat1-dev fontconfig fonts-dejavu-core
+```
+
+Run the UI tests serially:
+
+```sh
+cargo test -p pdfree --features rfd/xdg-portal -- --test-threads=1
+```
+
+The tests use a software window, so no display server is needed. `fontconfig` and `fonts-dejavu-core` are runtime test dependencies; without a font, the form tests fail when the editor lays out text.

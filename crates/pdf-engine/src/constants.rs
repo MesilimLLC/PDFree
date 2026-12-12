@@ -7,6 +7,11 @@ pub const MAX_PAGES: usize = 1_000_000;
 /// Maximum number of pages requested in a single forms query.
 pub const MAX_FORM_PAGES: usize = 16;
 
+/// Maximum number of form problems one completion check reports. The list is
+/// meant for a person to work through, so a longer tail adds no value and
+/// makes the scan wait on unreadable documents.
+pub const MAX_FORM_ISSUES: usize = 100;
+
 /// Maximum number of pages requested in a single links query.
 pub const MAX_LINK_PAGES: usize = 16;
 
@@ -253,6 +258,25 @@ pub const SCORE_MAX_UNCLOSED: f32 = 0.86;
 /// Score threshold below which a field is marked for review.
 pub const REVIEW_THRESHOLD: f32 = 0.9;
 
+/// A section heading must sit at least this far above a field, so the field's
+/// own caption is not mistaken for its heading.
+pub const HEADING_MIN_GAP: f32 = 10.;
+
+/// How far above a field to look for a section heading.
+pub const HEADING_MAX_GAP: f32 = 260.;
+
+/// A short line can be a heading without a section marker.
+pub const HEADING_MAX_WORDS: usize = 6;
+
+/// Do not join words across a wide gap; that is a second column, not a heading.
+pub const HEADING_JOIN_GAP: f32 = 24.;
+
+/// Long section text is not a usable label.
+pub const HEADING_MAX_CHARS: usize = 90;
+
+/// A section marker is a small preference over a nearby title line.
+pub const HEADING_RANK_BONUS: f32 = 20.;
+
 /// Overlap threshold for blocked-field exclusion.
 pub const BLOCKED_OVERLAP_THRESHOLD: f32 = 0.2;
 
@@ -265,14 +289,12 @@ pub const FOUND_OVERLAP_THRESHOLD: f32 = 0.6;
 /// Overlap threshold between word and shape rects.
 pub const WORD_OVERLAP_THRESHOLD: f32 = 0.6;
 
-/// Reverse word overlap threshold.
-pub const WORD_OVERLAP_REVERSE_THRESHOLD: f32 = 0.8;
-
 /// Minimum width for open (non-closed) shapes.
 pub const MIN_OPEN_SHAPE_WIDTH: f32 = 60.0;
 
-/// Minimum word character count for overlap matching.
-pub const MIN_WORD_CHARS: usize = 2;
+/// OCR tokens at most this long that touch a scanned checkbox are part of the
+/// box, not a field label.
+pub const MAX_CHECKBOX_OCR_CHARS: usize = 2;
 
 /// Grid detection left/right tolerance in PDF points.
 pub const GRID_TOLERANCE: f32 = 3.0;
@@ -307,6 +329,25 @@ pub const CHECKBOX_ABOVE_MAX_ALT: f32 = 28.0;
 /// Checkbox left minimum in PDF points.
 pub const CHECKBOX_LEFT_MIN: f32 = 10.0;
 
+/// Minimum checkbox size in PDF points for a scanned raster square. Smaller
+/// squares are usually letters or punctuation, not form controls.
+pub const MIN_RASTER_CHECKBOX_SIZE: f32 = 8.0;
+
+/// Certification date part row tolerance in PDF points.
+pub const DATE_PART_ROW_TOLERANCE: f32 = 1.0;
+
+/// Maximum gap after the day blank to the word "day" in PDF points.
+pub const DATE_PART_DAY_GAP: f32 = 12.0;
+
+/// Maximum gap before the month blank to the word "of" in PDF points.
+pub const DATE_PART_OF_GAP: f32 = 12.0;
+
+/// Maximum gap before the year blank to "19" or "20" in PDF points.
+pub const DATE_PART_YEAR_GAP: f32 = 8.0;
+
+/// Vertical tolerance for certification date words in PDF points.
+pub const DATE_PART_LINE_TOLERANCE: f32 = 16.0;
+
 /// Same-line vertical tolerance in PDF points.
 pub const SAME_LINE_TOLERANCE: f32 = 5.0;
 
@@ -320,8 +361,13 @@ pub const BELOW_LABEL_GAP: f32 = 24.0;
 /// higher than this sits above the blank, often in a table header.
 pub const OPEN_LINE_LABEL_OVERLAP: f32 = 6.0;
 
-/// Horizontal start tolerance for a caption below a blank.
-pub const BELOW_LABEL_LEFT: f32 = 20.0;
+/// A caption below a blank starts at its left edge, not at the edge of a
+/// neighbouring field on the line below. Allow a small offset.
+pub const BELOW_CAPTION_START_TOLERANCE: f32 = 8.0;
+
+/// Maximum width of a caption below a printed blank that names it. A full
+/// prose line under a blank is body text, not a caption.
+pub const BELOW_CAPTION_MAX_WIDTH: f32 = 160.0;
 
 /// Bottom margin that can contain page footer text.
 pub const FOOTER_MARGIN: f32 = 80.0;
@@ -367,6 +413,10 @@ pub const MAX_BUTTON_KIDS: usize = 10_000;
 
 /// Maximum fields created per operation.
 pub const MAX_CREATE_FIELDS: usize = 2_000;
+
+/// Maximum fields in a values file and in one import edit. A larger form is
+/// reported as truncated instead of building an unbounded response.
+pub const MAX_SHEET_FIELDS: usize = 2_000;
 
 /// OCR source DPI for rendering pages.
 pub const OCR_SOURCE_DPI: f32 = 300.0;

@@ -2,6 +2,7 @@
 *
 !.gitignore
 !manifest.json
+!expected-fields.json
 !text.pdf
 !office.pdf
 !mixed.pdf

@@ -23,6 +23,87 @@ fn spec(kind: FieldKind) -> FieldSpec {
 }
 
 #[test]
+fn completion_check_lists_missing_required_and_invalid_values() {
+    use viewer_core::{FieldRef, FormField, FormProblem, page_issues};
+    let entry = |name: &str, kind: FieldKind, required: bool, value: FormValue, read_only: bool| {
+        FormField {
+            id: FieldRef {
+                field: 1,
+                widget: 1,
+                page: 0,
+            },
+            spec: FieldSpec {
+                name: name.into(),
+                label: name.into(),
+                required,
+                read_only,
+                ..spec(kind)
+            },
+            value,
+            export_values: vec![],
+            export_value: "Yes".into(),
+            editable: true,
+            signable: true,
+            authorable: true,
+            reason: String::new(),
+            detection: None,
+            password: false,
+            multi_select: false,
+        }
+    };
+    let fields = [
+        entry(
+            "name",
+            FieldKind::Text,
+            true,
+            FormValue::Text(String::new()),
+            false,
+        ),
+        // Spaces alone are not a value.
+        entry(
+            "spaces",
+            FieldKind::Text,
+            true,
+            FormValue::Text("   ".into()),
+            false,
+        ),
+        entry(
+            "when",
+            FieldKind::Date,
+            false,
+            FormValue::Text("2026-02-30".into()),
+            false,
+        ),
+        // A read-only field cannot be filled, so it never counts as missing.
+        entry(
+            "fixed",
+            FieldKind::Text,
+            true,
+            FormValue::Text(String::new()),
+            true,
+        ),
+        entry(
+            "note",
+            FieldKind::Text,
+            true,
+            FormValue::Text("ok".into()),
+            false,
+        ),
+    ];
+    let issues = page_issues(2, &fields);
+    assert_eq!(issues.len(), 3);
+    assert_eq!(issues[0].name, "name");
+    assert_eq!(issues[0].page, 2);
+    assert_eq!(issues[0].problem, FormProblem::MissingRequired);
+    assert!(issues[0].detail.is_empty());
+    assert_eq!(issues[1].name, "spaces");
+    assert_eq!(issues[1].problem, FormProblem::MissingRequired);
+    assert_eq!(issues[2].name, "when");
+    assert_eq!(issues[2].problem, FormProblem::InvalidValue);
+    assert!(issues[2].detail.contains("date"), "{}", issues[2].detail);
+}
+
+#[test]
 fn typed_values_reject_invalid_input_without_coercion() {
     let number = spec(FieldKind::Number);
     assert!(

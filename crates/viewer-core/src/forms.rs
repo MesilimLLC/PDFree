@@ -111,6 +111,60 @@ impl FormField {
                 && self.value.text() == "Off")
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormProblem {
+    MissingRequired,
+    InvalidValue,
+}
+impl FormProblem {
+    /// Short status for an issue row. The detail says how to fix it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::MissingRequired => "Required field is empty",
+            Self::InvalidValue => "Value is not valid",
+        }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormIssue {
+    pub page: usize,
+    pub name: String,
+    pub label: String,
+    pub problem: FormProblem,
+    /// Why the value is not valid. Empty for a missing required field.
+    pub detail: String,
+}
+/// Problems that keep the form on one page from being complete, in field
+/// order. A read-only field cannot be filled or fixed, so it never counts.
+/// An invalid value is reported as invalid, not also as missing.
+pub fn page_issues(page: usize, fields: &[FormField]) -> Vec<FormIssue> {
+    let mut issues = Vec::new();
+    for f in fields {
+        if f.spec.read_only {
+            continue;
+        }
+        // Spaces alone are not a value for a required field.
+        let empty = f.is_empty() || f.value.text().trim().is_empty();
+        if f.spec.required && empty {
+            issues.push(FormIssue {
+                page,
+                name: f.spec.name.clone(),
+                label: f.spec.label.clone(),
+                problem: FormProblem::MissingRequired,
+                detail: String::new(),
+            });
+        } else if let Err(detail) = f.spec.validate_value(&f.value) {
+            issues.push(FormIssue {
+                page,
+                name: f.spec.name.clone(),
+                label: f.spec.label.clone(),
+                problem: FormProblem::InvalidValue,
+                detail,
+            });
+        }
+    }
+    issues
+}
 #[derive(Clone, Debug, PartialEq)]
 pub struct DetectionConfidence {
     pub score: f32,
@@ -123,13 +177,29 @@ pub struct DetectedField {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum FormEdit {
-    SetVisualSignature { id: FieldRef, mark: SignatureMark },
-    SetValue { id: FieldRef, value: FormValue },
+    SetVisualSignature {
+        id: FieldRef,
+        mark: SignatureMark,
+    },
+    SetValue {
+        id: FieldRef,
+        value: FormValue,
+    },
+    /// Set several values as one edit, so the whole import is one undo step.
+    SetValues(Vec<FormValueEdit>),
     Create(Vec<FieldSpec>),
     CreateDetected(Vec<DetectedField>),
-    Update { id: FieldRef, spec: FieldSpec },
+    Update {
+        id: FieldRef,
+        spec: FieldSpec,
+    },
     Delete(FieldRef),
     Confirm(FieldRef),
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormValueEdit {
+    pub id: FieldRef,
+    pub value: FormValue,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum SignatureMark {

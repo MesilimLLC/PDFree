@@ -164,9 +164,9 @@
   },
   {
     "file": "operating-agreement-flat.pdf",
-    "sha256": "c07fe7fff61546f5c70e54712a2f8013f733a57c7a25d62e06d18ae8cfbdb0c6",
+    "sha256": "ed3c1370fcaa7cecd4cad73b74ad064c98aa993659b8dc79cf2ad05b3179ab51",
     "bytes": 65114,
-    "provenance": "Flattened copy of operating-agreement.pdf made with PyMuPDF 2.2 Document.bake(annots=True, widgets=True), then save(garbage=3, deflate=True): widgets baked into page content; no form widgets",
+    "provenance": "Flattened copy of operating-agreement.pdf made with PyMuPDF 2.2 Document.bake(annots=True, widgets=True), then save(garbage=3, deflate=True, no_new_id=1): widgets baked into page content; no form widgets",
     "license": "Retains upstream document copyright; compatibility fixture only",
     "encrypted": false,
     "pages": 7,

@@ -608,17 +608,55 @@ fn deskew(input: &mut PageInput, cancel: &AtomicBool) -> Result<f32> {
     }
     Ok(angle)
 }
-fn signature_caption(words: &[Word], r: TextRect) -> Option<(String, f32)> {
-    // A signature blank usually has its caption below it, while the line
-    // above may be an unrelated date sentence. Prefer the caption when it
-    // explicitly says "Signature".
+/// The certification line splits one date into three blanks:
+/// "as of this ___ day of ______, 20__." Label each part clearly so the
+/// sentence above the line does not become its caption.
+fn certification_date_label(
+    words: &[Word],
+    r: TextRect,
+    baseline: f32,
+    blanks: &[TextRect],
+) -> Option<&'static str> {
+    let mut row = blanks
+        .iter()
+        .filter(|b| (b.top - baseline).abs() < crate::constants::DATE_PART_ROW_TOLERANCE)
+        .collect::<Vec<_>>();
+    row.sort_by(|a, b| a.left.total_cmp(&b.left));
+    if row.len() != 3 {
+        return None;
+    }
+    let index = row.iter().position(|b| {
+        (b.left - r.left).abs() < crate::constants::DATE_PART_ROW_TOLERANCE
+            && (b.right - r.right).abs() < crate::constants::DATE_PART_ROW_TOLERANCE
+    })?;
+    let on_line =
+        |w: &Word| (w.rect.top - baseline).abs() < crate::constants::DATE_PART_LINE_TOLERANCE;
+    let word_after = |text: &str, x: f32, gap: f32| {
+        words.iter().any(|w| {
+            on_line(w) && w.text.eq_ignore_ascii_case(text) && (w.rect.left - x).abs() < gap
+        })
+    };
+    let word_before = |text: &str, x: f32, gap: f32| {
+        words.iter().any(|w| {
+            on_line(w) && w.text.eq_ignore_ascii_case(text) && (w.rect.right - x).abs() < gap
+        })
+    };
+    let day = word_after("day", row[0].right, crate::constants::DATE_PART_DAY_GAP);
+    let of = word_before("of", row[1].left, crate::constants::DATE_PART_OF_GAP);
+    let year = word_before("20", row[2].left, crate::constants::DATE_PART_YEAR_GAP)
+        || word_before("19", row[2].left, crate::constants::DATE_PART_YEAR_GAP);
+    (day && of && year).then_some(["Date (day)", "Date (month)", "Date (year)"][index])
+}
+/// The printed caption directly below a blank, if one starts under its left
+/// edge. A form usually prints the caption under the blank, while the line
+/// above may belong to the previous field.
+fn caption_below(words: &[Word], r: TextRect) -> Option<(String, f32)> {
     let first = words
         .iter()
         .filter(|w| {
             let gap = w.rect.top - r.bottom;
             (0. ..=crate::constants::BELOW_LABEL_GAP).contains(&gap)
-                && w.rect.left <= r.left + crate::constants::BELOW_LABEL_LEFT
-                && w.rect.right >= r.left - 3.
+                && (w.rect.left - r.left).abs() <= crate::constants::BELOW_CAPTION_START_TOLERANCE
         })
         .min_by(|a, b| {
             a.rect
@@ -647,12 +685,167 @@ fn signature_caption(words: &[Word], r: TextRect) -> Option<(String, f32)> {
         .map(|w| w.text.as_str())
         .collect::<Vec<_>>()
         .join(" ");
-    text.to_ascii_lowercase()
-        .contains("signature")
-        .then_some((text, 1.))
+    let width = caption.last().unwrap().rect.right - caption[0].rect.left;
+    Some((text, width))
+}
+fn signature_caption(words: &[Word], r: TextRect) -> Option<(String, f32)> {
+    // The line above a signature blank may be an unrelated date sentence.
+    // Only a caption that says "Signature" types the blank as a signature.
+    caption_below(words, r)
+        .filter(|(text, _)| text.to_ascii_lowercase().contains("signature"))
+        .map(|(text, _)| (text, 1.))
+}
+/// A caption made only of function words ("FOR") or ending in a form of
+/// "be" or "have" ("cash is") is a sentence fragment, not a field name.
+/// Printed blanks inside prose can pick up such fragments from the sentence
+/// around them.
+fn caption_fragment(label: &str) -> bool {
+    const FUNCTION_WORDS: &[&str] = &[
+        "a", "an", "and", "as", "at", "by", "for", "from", "in", "of", "on", "or", "the", "to",
+        "with",
+    ];
+    const BE_HAVE_WORDS: &[&str] = &[
+        "am", "are", "be", "been", "being", "had", "has", "have", "is", "was", "were",
+    ];
+    let words = label
+        .split_whitespace()
+        .map(|word| word.trim_matches(|c: char| !c.is_ascii_alphanumeric()))
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>();
+    let listed =
+        |word: &str, list: &[&str]| list.iter().any(|item| word.eq_ignore_ascii_case(item));
+    !words.is_empty()
+        && (words.iter().all(|word| listed(word, FUNCTION_WORDS))
+            || words.last().is_some_and(|word| listed(word, BE_HAVE_WORDS)))
 }
 /// A footer line must not label a field. It is a URL or a page number such
 /// as "Page 1 of 7", not a normal caption that happens to contain "page".
+/// Find the nearest short section heading above a field. A marker such as
+/// ARTICLE or SECTION wins over an uppercase or title-case line. The field's
+/// own caption is closer than the minimum gap, so it is not a heading.
+fn nearest_heading(words: &[Word], r: TextRect, page_height: f32) -> Option<String> {
+    let mut above = words
+        .iter()
+        .filter(|w| {
+            w.rect.bottom <= r.top - crate::constants::HEADING_MIN_GAP
+                && w.rect.top >= 0.
+                && w.rect.top < page_height - crate::constants::FOOTER_MARGIN
+        })
+        .collect::<Vec<_>>();
+    above.sort_by(|a, b| {
+        a.rect
+            .top
+            .total_cmp(&b.rect.top)
+            .then(a.rect.left.total_cmp(&b.rect.left))
+    });
+    let mut lines: Vec<Vec<&Word>> = vec![];
+    for word in above {
+        if let Some(line) = lines.last_mut()
+            && (line[0].rect.top - word.rect.top).abs() < crate::constants::SAME_LINE_TOLERANCE
+        {
+            line.push(word);
+        } else {
+            lines.push(vec![word]);
+        }
+    }
+    let mut best: Option<(f32, String)> = None;
+    for mut line in lines {
+        line.sort_by(|a, b| a.rect.left.total_cmp(&b.rect.left));
+        let top = line
+            .iter()
+            .map(|w| w.rect.top)
+            .fold(f32::INFINITY, f32::min);
+        let bottom = line
+            .iter()
+            .map(|w| w.rect.bottom)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let gap = r.top - bottom;
+        if !(crate::constants::HEADING_MIN_GAP..=crate::constants::HEADING_MAX_GAP).contains(&gap)
+            || top >= page_height - crate::constants::FOOTER_MARGIN
+        {
+            continue;
+        }
+        let text = heading_text(&line);
+        if text.is_empty()
+            || text.chars().count() > crate::constants::HEADING_MAX_CHARS
+            || viewer_core::label::is_weak(&text)
+        {
+            continue;
+        }
+        let rank = heading_rank(&text);
+        if rank > 2 {
+            continue;
+        }
+        // Nearby text is more useful than a far section marker; rank is only
+        // a small preference.
+        let score = gap + f32::from(rank) * crate::constants::HEADING_RANK_BONUS;
+        if best
+            .as_ref()
+            .is_none_or(|(best_score, _)| score < *best_score)
+        {
+            best = Some((score, text));
+        }
+    }
+    best.map(|(_, text)| text)
+}
+
+fn heading_text(line: &[&Word]) -> String {
+    let mut text = String::new();
+    let mut right = f32::NEG_INFINITY;
+    for word in line {
+        if !text.is_empty() && word.rect.left - right > crate::constants::HEADING_JOIN_GAP {
+            break;
+        }
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        text.push_str(word.text.trim());
+        right = word.rect.right;
+    }
+    text.trim().trim_end_matches(':').trim().to_string()
+}
+
+fn heading_rank(text: &str) -> u8 {
+    const MARKS: &[&str] = &[
+        "article", "section", "part", "schedule", "exhibit", "appendix", "annex",
+    ];
+    let lower = text.to_ascii_lowercase();
+    let tokens = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>();
+    if let Some(index) = tokens.iter().position(|word| MARKS.contains(word)) {
+        let has_topic = tokens[index + 1..].iter().any(|word| {
+            !word.chars().all(|c| c.is_ascii_digit())
+                && !matches!(
+                    *word,
+                    "i" | "ii" | "iii" | "iv" | "v" | "vi" | "vii" | "viii" | "ix" | "x"
+                )
+                && !MARKS.contains(word)
+        });
+        if has_topic {
+            return 0;
+        }
+        // A bare "EXHIBIT 1" is a section marker, not a field name.
+        return 3;
+    }
+    let letters = text.chars().filter(|c| c.is_alphabetic()).count();
+    if letters >= 3
+        && text
+            .chars()
+            .filter(|c| c.is_alphabetic())
+            .all(char::is_uppercase)
+    {
+        return 1;
+    }
+    if text.split_whitespace().count() <= crate::constants::HEADING_MAX_WORDS
+        && !text.trim_end().ends_with('.')
+    {
+        return 2;
+    }
+    3
+}
+
 fn footer_label(label: &str) -> bool {
     label.contains("http")
         || label.split("page ").skip(1).any(|rest| {
@@ -723,15 +916,36 @@ fn label(words: &[Word], r: TextRect, checkbox: bool, line: bool) -> Option<(Str
     let confidence = same.iter().map(|w| w.confidence).fold(1_f32, f32::min);
     Some((text.trim().trim_end_matches(':').to_string(), confidence))
 }
+fn word_blocks(word: &Word, r: TextRect, ignore_short_ocr: bool) -> bool {
+    let touches = overlap(word.rect, r) > crate::constants::WORD_OVERLAP_THRESHOLD
+        || overlap(r, word.rect) > crate::constants::WORD_OVERLAP_THRESHOLD;
+    // An empty scanned checkbox often OCRs as a short token such as "[]_",
+    // "(1)" or "to". Such a token is the box itself, not a value.
+    let noise = ignore_short_ocr
+        && word.text.chars().filter(|c| c.is_alphanumeric()).count()
+            <= crate::constants::MAX_CHECKBOX_OCR_CHARS;
+    touches && !noise
+}
 #[derive(Clone, Copy)]
 struct Shape {
     rect: TextRect,
     closed: bool,
     round: bool,
     native: bool,
-    // Printed underscore blank: explicit field evidence, so it needs no
-    // keyword label to be believed.
-    blank: bool,
+    // Baseline of a printed underscore blank, before the field rect expanded
+    // upward. None means the shape is not a printed blank.
+    blank: Option<f32>,
+}
+fn checkbox_candidate(shape: Shape, w: f32, h: f32) -> bool {
+    let min = if shape.native {
+        5.
+    } else {
+        crate::constants::MIN_RASTER_CHECKBOX_SIZE
+    };
+    shape.blank.is_none()
+        && (w - h).abs() < 5.
+        && (min..=22.).contains(&w)
+        && (min..=22.).contains(&h)
 }
 fn raster_shapes(input: &PageInput) -> Vec<Shape> {
     // Downsample to ~150 DPI. Group horizontal runs; pair box edges only when
@@ -863,7 +1077,7 @@ fn raster_shapes(input: &PageInput) -> Vec<Shape> {
                     closed: true,
                     round: false,
                     native: false,
-                    blank: false,
+                    blank: None,
                 });
                 paired.insert(i);
                 paired.insert(j);
@@ -886,7 +1100,7 @@ fn raster_shapes(input: &PageInput) -> Vec<Shape> {
                 closed: false,
                 round: false,
                 native: false,
-                blank: false,
+                blank: None,
             });
         }
     }
@@ -953,7 +1167,7 @@ fn raster_shapes(input: &PageInput) -> Vec<Shape> {
                     closed: true,
                     round: true,
                     native: false,
-                    blank: false,
+                    blank: None,
                 });
             }
         }
@@ -977,7 +1191,7 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
                 closed,
                 round: false,
                 native: true,
-                blank: false,
+                blank: None,
             }
         })
         .collect::<Vec<_>>();
@@ -991,21 +1205,22 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
         closed: false,
         round: false,
         native: true,
-        blank: true,
+        blank: Some(r.top),
     }));
     rects.extend(input.circles.iter().map(|r| Shape {
         rect: *r,
         closed: true,
         round: true,
         native: true,
-        blank: false,
+        blank: None,
     }));
     rects.extend(raster_shapes(input));
     // Printed blanks are explicit field evidence, so test them before the
     // vector and raster shapes that may be the same blank or its box.
     rects.sort_by(|a, b| {
         b.blank
-            .cmp(&a.blank)
+            .is_some()
+            .cmp(&a.blank.is_some())
             .then(a.rect.top.total_cmp(&b.rect.top))
             .then(a.rect.left.total_cmp(&b.rect.left))
     });
@@ -1016,12 +1231,9 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
         let (w, h) = (r.right - r.left, r.bottom - r.top);
         // A printed underscore blank is field evidence, even when it is
         // small like the year in "20___." It is not a checkbox glyph.
-        let check = !shape.blank
-            && (w - h).abs() < 5.
-            && (5. ..=22.).contains(&w)
-            && (5. ..=22.).contains(&h);
-        let sized = ((35. ..=500.).contains(&w) && (9. ..=65.).contains(&h))
-            || (shape.blank && (18. ..=500.).contains(&w) && (9. ..=65.).contains(&h));
+        let check = checkbox_candidate(shape, w, h);
+        let min_width = if shape.blank.is_some() { 18. } else { 35. };
+        let sized = (min_width..=500.).contains(&w) && (9. ..=65.).contains(&h);
         if !check && !sized {
             continue;
         }
@@ -1034,34 +1246,69 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
         }) {
             continue;
         }
-        if words.iter().any(|word| {
-            !(check
-                && word.text.chars().count() <= crate::constants::MIN_WORD_CHARS
-                && overlap(r, word.rect) > crate::constants::WORD_OVERLAP_THRESHOLD
-                && overlap(word.rect, r) > crate::constants::WORD_OVERLAP_REVERSE_THRESHOLD)
-                && (overlap(word.rect, r) > crate::constants::WORD_OVERLAP_THRESHOLD
-                    || overlap(r, word.rect) > crate::constants::WORD_OVERLAP_THRESHOLD)
-        }) {
+        if words
+            .iter()
+            .any(|word| word_blocks(word, r, check && !shape.native))
+        {
             continue;
         }
-        let nearby = label(words, r, check, !shape.closed && !shape.blank);
-        let caption = if shape.blank {
+        let nearby = label(words, r, check, !shape.closed && shape.blank.is_none());
+        // A word printed on the blank's own line, to its left, is its caption.
+        // A caption below is only used when the line has none.
+        let same_line_caption = words.iter().any(|word| {
+            r.left - word.rect.right >= -3.
+                && r.left - word.rect.right <= crate::constants::DIRECT_LABEL_LEFT_MAX
+                && (word.rect.top - r.top).abs() < crate::constants::DIRECT_LABEL_VERTICAL_TOLERANCE
+        });
+        let caption = if shape.blank.is_some() {
             signature_caption(words, r)
         } else {
             None
         };
-        let labeled = caption.is_some() || nearby.is_some();
-        let (label, ocr_conf) = caption
+        // A short caption under a printed blank names it. This keeps the
+        // printed-name line under a signature caption from inheriting that
+        // caption from the line above.
+        let below = if shape.blank.is_some() && !same_line_caption {
+            caption_below(words, r)
+                .filter(|(_, width)| *width <= crate::constants::BELOW_CAPTION_MAX_WIDTH)
+                .map(|(text, _)| (text, 1.))
+        } else {
+            None
+        };
+        // A certification date row can sit under a signature sentence. Its
+        // explicit date parts take precedence over that sentence caption.
+        let date_part = shape
+            .blank
+            .and_then(|baseline| certification_date_label(words, r, baseline, &input.blanks));
+        let labeled =
+            date_part.is_some() || caption.is_some() || below.is_some() || nearby.is_some();
+        let (label, ocr_conf) = date_part
+            .map(|label| (label.to_string(), 1.))
+            .or(caption)
+            .or(below)
             .or_else(|| nearby.clone())
             .unwrap_or(("Field".into(), 0.4));
+        // A prose or generic caption needs a name from its section. Keep a
+        // real blank even when its caption is prose if a heading can name it.
+        let weak = viewer_core::label::is_weak(&label);
+        let heading = if weak {
+            nearest_heading(words, r, page_height)
+        } else {
+            None
+        };
         if !check
-            && !shape.blank
+            && shape.blank.is_none()
             && w < crate::constants::MIN_OPEN_SHAPE_WIDTH
             && (!shape.closed || nearby.is_none())
         {
             continue;
         }
         let lower = label.to_ascii_lowercase();
+        // Prose around an inline printed blank can become a caption fragment
+        // such as "FOR" or "cash is". It does not name the field.
+        if shape.blank.is_some() && caption_fragment(&label) {
+            continue;
+        }
         // A page footer can sit next to a blank line. Do not make it a field.
         let footer = r.top > page_height - crate::constants::FOOTER_MARGIN;
         if footer && footer_label(&lower) {
@@ -1122,13 +1369,8 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
         ]
         .iter()
         .any(|s| lower.contains(s));
-        let direct_label = words.iter().any(|word| {
-            r.left - word.rect.right >= -3.
-                && r.left - word.rect.right <= crate::constants::DIRECT_LABEL_LEFT_MAX
-                && (word.rect.top - r.top).abs() < crate::constants::DIRECT_LABEL_VERTICAL_TOLERANCE
-        });
-        if !shape.blank
-            && ((grid && !check && (!useful_label || !direct_label))
+        if shape.blank.is_none()
+            && ((grid && !check && (!useful_label || !same_line_caption))
                 || (!shape.closed && !useful_label))
         {
             continue;
@@ -1171,13 +1413,17 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
         if shape.round && group.is_none() {
             continue;
         }
-        let kind = if group.is_some() {
+        let kind = if date_part.is_some() {
+            // A date split into day, month, and year parts is text, not a
+            // full date with one format.
+            FieldKind::Text
+        } else if group.is_some() {
             FieldKind::Radio
         } else if check {
             FieldKind::Checkbox
         } else if lower.contains("signature")
             || lower.contains("signed by")
-            || (shape.blank && lower.trim() == "x")
+            || (shape.blank.is_some() && lower.trim() == "x")
         {
             FieldKind::VisualSignature
         } else if lower.contains("date")
@@ -1195,13 +1441,20 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
         } else {
             FieldKind::Text
         };
+        let (label, kind) = if weak {
+            let kind = viewer_core::label::suggested_kind(&label, heading.as_deref(), kind);
+            let label = viewer_core::label::suggestion(&label, heading.as_deref()).unwrap_or(label);
+            (label, kind)
+        } else {
+            (label, kind)
+        };
         let mut score = if labeled {
             crate::constants::SCORE_WITH_LABEL
                 + crate::constants::SCORE_OCR_WEIGHT * ocr_conf.max(0.)
         } else {
             crate::constants::SCORE_WITHOUT_LABEL
         };
-        if !shape.closed && !shape.blank && (!shape.native || w < 90.) {
+        if !shape.closed && shape.blank.is_none() && (!shape.native || w < 90.) {
             score = score.min(crate::constants::SCORE_MAX_UNCLOSED);
         }
         let spec = FieldSpec {
@@ -1214,7 +1467,7 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
             read_only: false,
             options: vec![],
             group: group.unwrap_or_default(),
-            review: score < crate::constants::REVIEW_THRESHOLD,
+            review: weak || score < crate::constants::REVIEW_THRESHOLD,
             date_format: crate::constants::DEFAULT_DATE_FORMAT.into(),
             decimals: crate::constants::DEFAULT_DECIMALS,
         };
@@ -1330,14 +1583,9 @@ fn recognize(mut input: PageInput, cancel: &AtomicBool) -> Result<Vec<DetectedFi
                 || improved
                     .iter()
                     .any(|other| overlap(f.spec.rect, other.spec.rect) > 0.7)
-                || !second.iter().any(|word| {
-                    !(f.spec.kind == FieldKind::Checkbox
-                        && word.text.chars().count() <= 2
-                        && overlap(f.spec.rect, word.rect) > 0.6
-                        && overlap(word.rect, f.spec.rect) > 0.8)
-                        && (overlap(word.rect, f.spec.rect) > 0.6
-                            || overlap(f.spec.rect, word.rect) > 0.6)
-                })
+                || !second
+                    .iter()
+                    .any(|word| word_blocks(word, f.spec.rect, f.spec.kind == FieldKind::Checkbox))
         });
         for field in &mut found {
             if !field.spec.review {
@@ -1352,7 +1600,9 @@ fn recognize(mut input: PageInput, cancel: &AtomicBool) -> Result<Vec<DetectedFi
                 field.spec.label = rechecked.spec.label.clone();
                 field.spec.kind = rechecked.spec.kind;
                 field.confidence.score = rechecked.confidence.score;
-                field.spec.review = field.confidence.score < crate::constants::REVIEW_THRESHOLD;
+                // A field that needed a check keeps that mark; only the review
+                // flow clears it. A better OCR pass may add a review, not remove one.
+                field.spec.review = field.spec.review || rechecked.spec.review;
             }
         }
     }
@@ -1471,6 +1721,195 @@ mod tests {
         assert!(candidates(&input, &input.words).is_empty());
     }
     #[test]
+    fn weak_prose_label_is_named_from_the_section_heading() {
+        let r = TextRect {
+            left: 120.,
+            top: 160.,
+            right: 280.,
+            bottom: 182.,
+        };
+        let word = |text: &str, left: f32, top: f32, right: f32, bottom: f32| Word {
+            text: text.into(),
+            rect: TextRect {
+                left,
+                top,
+                right,
+                bottom,
+            },
+            confidence: 1.,
+        };
+        let input = PageInput {
+            page: 0,
+            width: 400,
+            height: 300,
+            gray: vec![255; 400 * 300],
+            scale: 1.,
+            words: vec![
+                word("ARTICLE 2 — PARTIES", 40., 60., 240., 76.),
+                word("Pursuant to ARTICLE 2, the", 40., 142., 240., 154.),
+            ],
+            vectors: vec![r],
+            blanks: vec![],
+            circles: vec![],
+            blocked: vec![],
+            name_prefix: "test".into(),
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert_eq!(found[0].spec.label, "ARTICLE 2 — PARTIES");
+        assert!(
+            found[0].spec.review,
+            "a label taken from a weak caption must need review"
+        );
+    }
+    #[test]
+    fn nearest_heading_wins_over_a_far_section_marker() {
+        let r = TextRect {
+            left: 120.,
+            top: 300.,
+            right: 280.,
+            bottom: 322.,
+        };
+        let word = |text: &str, left: f32, top: f32, right: f32, bottom: f32| Word {
+            text: text.into(),
+            rect: TextRect {
+                left,
+                top,
+                right,
+                bottom,
+            },
+            confidence: 1.,
+        };
+        let input = PageInput {
+            page: 0,
+            width: 400,
+            height: 360,
+            gray: vec![255; 400 * 360],
+            scale: 1.,
+            words: vec![
+                word("ARTICLE 1 — PARTIES", 40., 50., 240., 66.),
+                word("Payment details", 40., 250., 180., 264.),
+                word("as follows", 40., 282., 240., 294.),
+            ],
+            vectors: vec![r],
+            blanks: vec![],
+            circles: vec![],
+            blocked: vec![],
+            name_prefix: "test".into(),
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert_eq!(found[0].spec.label, "Payment details");
+    }
+    #[test]
+    fn certification_date_line_gets_part_labels() {
+        let baseline = 100.;
+        let blank = |left: f32, right: f32| TextRect {
+            left,
+            top: baseline,
+            right,
+            bottom: baseline,
+        };
+        let blanks = vec![blank(100., 130.), blank(160., 270.), blank(280., 300.)];
+        let word = |text: &str, left: f32, right: f32| Word {
+            text: text.into(),
+            rect: TextRect {
+                left,
+                top: 88.,
+                right,
+                bottom: 100.,
+            },
+            confidence: 1.,
+        };
+        let words = vec![
+            word("day", 133., 150.),
+            word("of", 150., 157.),
+            word("20", 270., 280.),
+        ];
+        for (i, expected) in ["Date (day)", "Date (month)", "Date (year)"]
+            .into_iter()
+            .enumerate()
+        {
+            let r = TextRect {
+                left: blanks[i].left,
+                top: baseline - 18.,
+                right: blanks[i].right,
+                bottom: baseline - 1.,
+            };
+            assert_eq!(
+                certification_date_label(&words, r, baseline, &blanks),
+                Some(expected)
+            );
+        }
+        let r = TextRect {
+            left: blanks[0].left,
+            top: baseline - 18.,
+            right: blanks[0].right,
+            bottom: baseline - 1.,
+        };
+        // Without the year marker the row is not a certification date.
+        assert_eq!(
+            certification_date_label(&words[..2], r, baseline, &blanks),
+            None
+        );
+        // A three-blank row with no date words keeps its normal caption.
+        assert_eq!(certification_date_label(&[], r, baseline, &blanks), None);
+    }
+    #[test]
+    fn scanned_checkbox_needs_at_least_eight_points() {
+        let shape = |w: f32, h: f32, native| Shape {
+            rect: TextRect {
+                left: 0.,
+                top: 0.,
+                right: w,
+                bottom: h,
+            },
+            closed: true,
+            round: false,
+            native,
+            blank: None,
+        };
+        assert!(!checkbox_candidate(shape(6., 6., false), 6., 6.));
+        assert!(!checkbox_candidate(shape(8., 5., false), 8., 5.));
+        assert!(checkbox_candidate(shape(8., 8., false), 8., 8.));
+        assert!(checkbox_candidate(shape(12., 12., false), 12., 12.));
+        assert!(checkbox_candidate(shape(6., 6., true), 6., 6.));
+        let blank = Shape {
+            blank: Some(0.),
+            ..shape(12., 12., true)
+        };
+        assert!(!checkbox_candidate(blank, 12., 12.));
+        assert!(!checkbox_candidate(shape(23., 23., false), 23., 23.));
+    }
+    #[test]
+    fn short_ocr_token_does_not_block_a_raster_checkbox() {
+        let r = TextRect {
+            left: 100.,
+            top: 100.,
+            right: 112.,
+            bottom: 112.,
+        };
+        let short = Word {
+            text: "[]_".into(),
+            rect: r,
+            confidence: 0.9,
+        };
+        assert!(!word_blocks(&short, r, true));
+        let two = Word {
+            text: "to".into(),
+            rect: r,
+            confidence: 0.9,
+        };
+        assert!(!word_blocks(&two, r, true));
+        let long = Word {
+            text: "Yes".into(),
+            rect: r,
+            confidence: 0.9,
+        };
+        assert!(word_blocks(&long, r, true));
+        assert!(word_blocks(&short, r, false));
+    }
+    #[test]
     fn printed_underscore_blanks_and_checkbox_glyphs_become_fields() {
         // Lay out "Taken by: ______  M <box>" as extracted chars, the way a
         // Word print-to-PDF represents it: no vectors, all text glyphs.
@@ -1554,6 +1993,32 @@ mod tests {
                 .any(|f| f.spec.kind == FieldKind::Text && f.spec.label.contains("Taken"))
         );
         assert!(found.iter().any(|f| f.spec.kind == FieldKind::Checkbox));
+    }
+    #[test]
+    fn prose_fragments_are_not_field_captions() {
+        for label in [
+            "FOR",
+            "for",
+            "FOR.",
+            "cash is",
+            "cash is.",
+            "The amount is",
+            "has",
+        ] {
+            assert!(caption_fragment(label), "{label} must be a fragment");
+        }
+        for label in [
+            "Name",
+            "cash",
+            "as follows",
+            "Pursuant to ARTICLE 2, the",
+            "Signature of Member",
+            "Date (day)",
+            "X",
+            "$",
+        ] {
+            assert!(!caption_fragment(label), "{label} must be a caption");
+        }
     }
     #[test]
     fn footer_text_is_not_a_field_label() {
@@ -1645,6 +2110,51 @@ mod tests {
         assert!(
             found.is_empty(),
             "a header alone must not label a line: {found:?}"
+        );
+    }
+    #[test]
+    fn printed_blank_wins_when_a_vector_box_overlaps_it() {
+        let rect = |left, top, right, bottom| TextRect {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        // The box starts higher than the blank, so a plain top-to-bottom
+        // sort would let the box claim the field first.
+        let box_rect = rect(90., 180., 270., 203.);
+        let mut input = PageInput {
+            page: 0,
+            width: 800,
+            height: 600,
+            gray: vec![255; 800 * 600],
+            scale: 2.,
+            words: vec![Word {
+                text: "Name".into(),
+                rect: rect(20., 186., 80., 200.),
+                confidence: 1.,
+            }],
+            vectors: vec![box_rect],
+            blanks: vec![],
+            circles: vec![],
+            blocked: vec![],
+            name_prefix: "priority".into(),
+        };
+        // The box alone is a real field, so a pass cannot come from it
+        // being rejected for another reason.
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].spec.rect, box_rect);
+
+        // The blank expands 18pt above its underscore line; the box does not.
+        input.blanks = vec![rect(100., 200., 260., 202.)];
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].spec.label, "Name");
+        assert_eq!(
+            found[0].spec.rect,
+            rect(100., 182., 260., 201.),
+            "the printed blank must win over the vector box"
         );
     }
     #[test]

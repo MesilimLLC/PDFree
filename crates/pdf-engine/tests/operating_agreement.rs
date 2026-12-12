@@ -57,40 +57,52 @@ fn flattened_operating_agreement_blanks_are_detected() {
     assert_eq!(fields.len(), count, "flattened copy must have no widgets");
     assert!(count > 0, "detected: {fields:#?}");
 
+    // Pages 1 and 2 hold only a title underline and an inline "cash is"
+    // sentence blank. Neither is a field, even though both came from widgets.
+    // A page check also catches a stray field that returns with a new label.
+    let early = fields
+        .iter()
+        .filter(|f| f.spec.page < 2)
+        .collect::<Vec<_>>();
+    assert!(
+        early.is_empty(),
+        "pages 1-2 must have no fields: {early:#?}"
+    );
+
     let label = |text: &str| fields.iter().filter(|f| f.spec.label == text).count();
     assert_eq!(label("Name"), 4);
     assert_eq!(label("Percent"), 4);
-    assert_eq!(label("Address"), 4);
+    // Four certification addresses plus two address lines on the
+    // executive-member page now share the heading name.
+    assert_eq!(label("Address"), 6);
 
     // Each certification date line has three blanks: day, month, and year.
-    // Find them by their common top edge, not by their caption wording.
     for page in [4, 5, 6] {
-        let mut rows: Vec<(f32, Vec<&FormField>)> = vec![];
-        for field in fields.iter().filter(|f| {
-            f.spec.page == page && matches!(f.spec.kind, FieldKind::Text | FieldKind::Date)
-        }) {
-            match rows
-                .iter_mut()
-                .find(|(top, _)| (top - field.spec.rect.top).abs() < 1.)
-            {
-                Some((_, row)) => row.push(field),
-                None => rows.push((field.spec.rect.top, vec![field])),
-            }
-        }
-        let date_rows = rows
+        let mut date_fields = fields
             .iter()
-            .filter(|(_, row)| row.len() == 3)
+            .filter(|f| f.spec.page == page && f.spec.label.starts_with("Date ("))
+            .collect::<Vec<_>>();
+        date_fields.sort_by(|a, b| a.spec.rect.left.total_cmp(&b.spec.rect.left));
+        let labels = date_fields
+            .iter()
+            .map(|f| f.spec.label.as_str())
             .collect::<Vec<_>>();
         assert_eq!(
-            date_rows.len(),
-            1,
-            "page {} must have one three-blank date line: {rows:?}",
+            labels,
+            ["Date (day)", "Date (month)", "Date (year)"],
+            "page {} certification date labels",
             page + 1
         );
         assert!(
-            date_rows[0].1.iter().all(|f| !f.spec.review),
-            "date blanks must not need review: {:?}",
-            date_rows[0].1
+            date_fields
+                .windows(2)
+                .all(|pair| (pair[0].spec.rect.top - pair[1].spec.rect.top).abs() < 1.),
+            "page {} date blanks must share one line: {date_fields:#?}",
+            page + 1
+        );
+        assert!(
+            date_fields.iter().all(|f| !f.spec.review),
+            "date blanks must not need review: {date_fields:#?}"
         );
     }
 
@@ -98,14 +110,16 @@ fn flattened_operating_agreement_blanks_are_detected() {
         .iter()
         .filter(|f| f.spec.kind == FieldKind::VisualSignature)
         .collect::<Vec<_>>();
-    assert_eq!(signatures.len(), 14, "signature blanks: {signatures:#?}");
+    // The printed-name line under the chief executive signature is text. Its
+    // caption sits below it, not above it.
+    assert_eq!(signatures.len(), 13, "signature blanks: {signatures:#?}");
     assert_eq!(signatures.iter().filter(|f| f.spec.label == "X").count(), 4);
     assert_eq!(
         signatures
             .iter()
             .filter(|f| f.spec.label.contains("Signature"))
             .count(),
-        10,
+        9,
         "caption labels: {signatures:#?}"
     );
     assert!(
