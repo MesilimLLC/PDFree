@@ -86,6 +86,27 @@ fn fixture(index: usize) -> (PathBuf, Vec<(TextRect, FieldKind)>) {
         left + 26.,
         height - top - 10.
     ));
+    let notes_left = 150. + shift;
+    let notes_top = 500. + shift;
+    let notes_bottom = notes_top + 70.;
+    if notes_bottom <= height {
+        truth.push((
+            TextRect {
+                left: notes_left,
+                top: notes_top,
+                right: 390.,
+                bottom: notes_bottom,
+            },
+            FieldKind::Multiline,
+        ));
+        text.push_str(&format!(
+            "BT /F1 11 Tf 20 {} Td (Notes:) Tj ET {} {} {} 70 re S ",
+            height - notes_top - 16.,
+            notes_left,
+            height - notes_bottom,
+            390. - notes_left
+        ));
+    }
     let line = 333. + shift;
     truth.push((
         TextRect {
@@ -226,6 +247,9 @@ fn held_out_english_forms_meet_detection_precision_and_recall_gate() {
     let mut high = 0;
     let mut high_correct = 0;
     let mut correct_types = 0;
+    let mut checkbox_expected = 0;
+    let mut checkbox_matched = 0;
+    let mut checkbox_extra = 0;
     let mut cases = vec![];
     let development = std::env::var("PDFREE_FORM_DEVELOPMENT_CASES").ok();
     let indices = development
@@ -269,6 +293,10 @@ fn held_out_english_forms_meet_detection_precision_and_recall_gate() {
         let mut used = std::collections::HashSet::new();
         let mut matched = 0;
         let mut typed = 0;
+        checkbox_expected += truth
+            .iter()
+            .filter(|(_, kind)| *kind == FieldKind::Checkbox)
+            .count();
         for field in &fields {
             let best = truth
                 .iter()
@@ -280,16 +308,25 @@ fn held_out_english_forms_meet_detection_precision_and_recall_gate() {
             if is_high {
                 high += 1;
             }
+            let mut matched_kind = None;
             if let Some((i, kind, score)) = best
                 && score >= 0.5
             {
                 used.insert(i);
                 matched += 1;
+                matched_kind = Some(kind);
                 if field.spec.kind == kind {
                     typed += 1;
                 }
                 if is_high {
                     high_correct += 1;
+                }
+            }
+            if field.spec.kind == FieldKind::Checkbox {
+                if matched_kind == Some(FieldKind::Checkbox) {
+                    checkbox_matched += 1;
+                } else {
+                    checkbox_extra += 1;
                 }
             }
         }
@@ -305,7 +342,7 @@ fn held_out_english_forms_meet_detection_precision_and_recall_gate() {
     let recall = true_positive as f64 / expected.max(1) as f64;
     let high_precision = high_correct as f64 / high.max(1) as f64;
     let type_accuracy = correct_types as f64 / true_positive.max(1) as f64;
-    let report = serde_json::json!({"dataset":if development.is_some(){"development"}else{"held_out"},"forms":indices.len(),"fields":expected,"matched":true_positive,"predicted":predicted,"precision":precision,"recall":recall,"high_confidence_precision":high_precision,"type_accuracy":type_accuracy,"cases":cases});
+    let report = serde_json::json!({"dataset":if development.is_some(){"development"}else{"held_out"},"forms":indices.len(),"fields":expected,"matched":true_positive,"predicted":predicted,"precision":precision,"recall":recall,"high_confidence_precision":high_precision,"type_accuracy":type_accuracy,"checkboxes":{"expected":checkbox_expected,"matched":checkbox_matched,"extra":checkbox_extra},"cases":cases});
     println!("{report}");
     if let Some(folder) = std::env::var_os("PDFREE_FORM_EVIDENCE_DIR") {
         let folder = PathBuf::from(folder);
@@ -320,4 +357,9 @@ fn held_out_english_forms_meet_detection_precision_and_recall_gate() {
         precision >= 0.9 && recall >= 0.8 && high_precision >= 0.95 && type_accuracy >= 0.9,
         "detection quality gate failed: {report}"
     );
+    assert_eq!(
+        checkbox_matched, checkbox_expected,
+        "checkbox recall gate failed: {report}"
+    );
+    assert_eq!(checkbox_extra, 0, "extra checkboxes: {report}");
 }

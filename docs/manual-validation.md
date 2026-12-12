@@ -66,12 +66,57 @@ Automated software-platform tests simulate UI events; they do not certify physic
 
 Use generated/disposable fixtures. In Fill Form, type Unicode, tab across linked widgets and page boundaries, choose options, and toggle checkbox/radio values. Confirm one undo entry per completed text edit. Save and reopen in PDFree and an independent reader; compare values and visible appearances. Repeat with an encrypted form that permits filling but denies annotation/editing.
 
-In Prepare Form, draw every supported type. Move and resize at 25%, 125%, and 400% zoom, with rotated/cropped pages and different device scaling. Apply labels, choice options, required/read-only settings, Date/Number formats, duplicate/delete, undo/redo, and save checkpoints. Try converting an incompatible nonempty value; it must remain available until explicitly resolved or cleared. Imported complex/action-driven fields must stay fill-only/read-only.
+In Prepare Form, draw every supported type. Use the **Fields** browser to search a label, filter to review or required fields, and group by page or section. Select a field on a page that is not loaded and confirm the panel loads that page, selects the field, and zooms to it. Clear the search and filter to restore the full list. Move and resize at 25%, 125%, and 400% zoom, with rotated/cropped pages and different device scaling. Apply labels, choice options, required/read-only settings, Date/Number formats, duplicate/delete, undo/redo, and save checkpoints. With a screen reader, confirm every field label, date/number/currency selector, choice list, signature action and issue row has a clear name and follows the panel order. Toggle **Use high contrast** in the More menu and check that text, native input fields, borders, focus rings and warnings stay readable in the black/white palette; reopen the app and confirm the choice is remembered. Switch Language to Español and confirm the panel copy and newly created field defaults change while existing values and formats stay the same. Enter dates as `31/12/2026`, `31.12.2026` and `2026-12-31`; enter numbers as `1.234,56 €`, `1 234,56` and `1,234.56`; confirm each saves as the canonical value and reopens with the field's chosen display format. Try converting an incompatible nonempty value; it must remain available until explicitly resolved or cleared. Imported complex/action-driven fields must stay fill-only/read-only.
 
-Run Detect Fields on native, scanned, and mixed pages. Check progress/cancel, page scopes, one-step undo, uncertain review navigation across pages, type/geometry correction, confirmation/deletion, and rerun preservation. Remove OCR dependencies from a disposable portable copy and confirm manual drawing still works after the explicit OCR error. Use separate labeled English fixtures to assess detection quality beyond the generated set; do not use private PDFs in automated artifacts.
+Run Detect Fields on native, scanned, and mixed pages. Check progress/cancel, page scopes, one-step undo, uncertain review navigation across pages, type/geometry correction, confirmation/deletion, and rerun preservation. Select several pages and confirm recognition completes with up to three pages at once. Reopen the unchanged file and scan the same pages; the status must report reused cached results. Change the file, reopen it, and confirm the scan runs again instead of reusing old results. Include labelled scan boxes at 6, 8, 22, and 36 pt; filled and hand-marked boxes; duplicate outlines of one box; and two round options with `Yes`/`No` labels but no select-one heading. Also try labels on the left of the circles and two stacked `Yes`/`No` questions close together. Add a tall empty box and a tall table cell named `Notes` or `Description`. Confirm each becomes a Multi-line text field, accepts two lines, saves and reopens with both lines, and can be resized from the lower-right handle. Add a tall section frame with body text inside; it must not become a field. Confirm a single tall cell with a column header and a centered row label is detected. Confirm each needed box appears once, separate questions stay separate, and no decorative square appears. On the operating agreement member page, confirm fields group as `Member 1 · Percent` and the Section line matches. Delete one cell in a repeated row, select the same column in another row, use **Copy layout to repeated rows**, and confirm only the missing cell returns. Save the field list, open a blank copy of the same form, apply it, and confirm the layout returns without duplicate areas. Remove OCR dependencies from a disposable portable copy and confirm manual drawing still works after the explicit OCR error. Use separate labeled English fixtures to assess detection quality beyond the generated set; do not use private PDFs in automated artifacts.
 
 Create typed, drawn, and imported Visual signatures. Preview, place, resize, replace, clear, undo, save, reopen, rotate, and print. Inspect output in an independent reader. Distinguish these marks from certificate integrity. Confirm a fresh app session retains no reusable image/stroke library.
 
 With a disposable local PKCS#12 file, save edits, choose a Digital Signature field, and sign to a new output. Cancel password/pickers/signing, enter a wrong password, choose an existing target, and alter the source externally after review. Failures must preserve the source and publish no output. Independently verify untampered output and rejection after modification. Integrity status must not claim certificate trust. Signed/XFA/scripted inputs must not become editable through another tool or Save.
 
+Export the values of a filled form, change one value in a spreadsheet, add a row for a field that does not exist, and import the file. Confirm the changed values appear, the report names the unmatched row with its line and page, one undo returns every imported value, and the exported file has Page, Field, Name, Type, and Value columns. Check that a detected field has a clear name such as p1_customer_name. Rename the label but keep the exported Name: the row must still import. Repeat with two fields that share a label on one page, and with an old four-column file.
+
+Before Save, Save as, Print, and certificate signing, confirm the completion check lists empty required fields and invalid values, that each row goes to its page and selects its field, that Continue finishes the held action, and that a document without fields saves without opening the panel. Fix one field at a time and confirm its row leaves the list. Check a required signature field: it must not block its own signing, but other empty required fields must.
+
 Physical picker/keyboard cadence, mixed-monitor behavior, printing, independent-reader interactivity, and diverse real-world form layouts remain human qualification tasks. Automated callback and independent-parser/render checks retain their exact documented limits.
+
+## Offline OCR tests
+
+The detection and detection-quality tests exercise OCR when `PDFREE_OCR_DIR` points to a folder that contains `tesseract.exe` and `tessdata/eng.traineddata`. A packaged app includes this worker; a source checkout does not.
+
+On Windows, with 7-Zip on `PATH`:
+
+```powershell
+./scripts/bootstrap-forms-tools.ps1
+$env:PDFREE_OCR_DIR = "$PWD/.tools/forms/ocr"
+cargo test -p pdf-engine --test detection --test detection_quality -- --test-threads=1
+```
+
+The bootstrap downloads the pinned Tesseract 5.5.0 package and the pinned `tessdata_fast` English model into `.tools/forms/ocr`. It checks every file against `assets/forms-tools.lock.json`.
+
+On Linux or macOS:
+
+```sh
+./scripts/test-ocr.sh
+```
+
+The script installs Tesseract 5.5.0 with micromamba under `.tools/ocr`, downloads and checks the pinned English model, sets `PDFREE_OCR_DIR`, and runs the same two test binaries. It needs `curl`, `tar` and Python 3. Set `PDFREE_OCR_DIR` to use another folder; the script manages that folder and may replace its worker and model.
+
+Without the worker and model, the OCR tests fail with an offline OCR error. The other detection tests do not need OCR.
+
+## Linux UI test environment
+
+On Ubuntu 24.04, install the build, Clang, font and fontconfig packages:
+
+```sh
+sudo apt-get install -y build-essential pkg-config libclang-dev \
+  libfontconfig1-dev libfreetype-dev libexpat1-dev fontconfig fonts-dejavu-core
+```
+
+Run the UI tests serially:
+
+```sh
+cargo test -p pdfree --features rfd/xdg-portal -- --test-threads=1
+```
+
+The tests use a software window, so no display server is needed. `fontconfig` and `fonts-dejavu-core` are runtime test dependencies; without a font, the form tests fail when the editor lays out text.

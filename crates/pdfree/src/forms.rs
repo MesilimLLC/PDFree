@@ -1,21 +1,313 @@
 use super::State;
-use crate::{AppWindow, FormOption, FormSurface};
+use crate::{AppWindow, FormBrowserRow, FormIssueRow, FormOption, FormSurface, FormText};
 use pdf_engine::{EditCommand, Event};
-use slint::{ModelRc, VecModel};
+use slint::{ComponentHandle, ModelRc, VecModel};
 use std::collections::BTreeMap;
-use viewer_core::{FieldKind, FieldRef, FieldSpec, FormEdit, FormField, FormValue, TextRect};
+use std::path::PathBuf;
+use viewer_core::{
+    FieldKind, FieldRef, FieldSpec, FormEdit, FormField, FormIssue, FormProblem, FormValue, Layout,
+    TextRect, clamp_zoom,
+};
+
+// The issue list is for a person to work through. A longer tail adds no
+// value: fix these, then check again.
+const MAX_ISSUE_ROWS: usize = 50;
+
+// A values file is a small data file. Reading a larger one on the UI thread
+// would freeze the window.
+const MAX_VALUES_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
+fn check_action_label(locale: viewer_core::Locale, action: Option<&str>) -> &'static str {
+    crate::i18n::action_label(locale, action)
+}
+
+fn issue_detail(locale: viewer_core::Locale, issue: &FormIssue) -> String {
+    match issue.problem {
+        FormProblem::MissingRequired => {
+            crate::i18n::problem_label(locale, issue.problem).to_string()
+        }
+        FormProblem::InvalidValue => format!(
+            "{}: {}",
+            crate::i18n::problem_label(locale, issue.problem),
+            crate::i18n::status(locale, &issue.detail)
+        ),
+    }
+}
+
+fn issue_summary(
+    locale: viewer_core::Locale,
+    issues: &[FormIssue],
+    complete: bool,
+    truncated: bool,
+) -> String {
+    let missing = issues
+        .iter()
+        .filter(|i| i.problem == FormProblem::MissingRequired)
+        .count();
+    let invalid = issues.len() - missing;
+    crate::i18n::issue_summary(
+        locale,
+        missing,
+        invalid,
+        complete,
+        truncated || issues.len() > MAX_ISSUE_ROWS,
+    )
+}
+
+/// Which file dialog the values buttons ask for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ValuesDialog {
+    Export,
+    Import,
+}
+
+/// Which file dialog the field-list buttons ask for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldMapDialog {
+    Save,
+    Load,
+}
+
+// A field list is a small layout file. Reading a larger one on the UI thread
+// would freeze the window.
+const MAX_FIELD_MAP_BYTES: u64 = 2 * 1024 * 1024;
+
+fn kind_from_name(name: &str) -> Option<FieldKind> {
+    // Field lists saved before the clearer label used this older name.
+    if name == "Multiline text" {
+        return Some(FieldKind::Multiline);
+    }
+    FieldKind::ALL
+        .iter()
+        .copied()
+        .find(|kind| kind.label() == name)
+}
+
+fn layout_field(field: &FormField) -> bool {
+    // A password field has no readable value and a multi-select list keeps a
+    // separate selection flag. The layout file cannot recreate either one.
+    !field.password && !field.multi_select
+}
+
+fn encode_field_map(fields: &[FormField]) -> String {
+    let saved = fields
+        .iter()
+        .filter(|field| layout_field(field))
+        .map(|field| {
+            let s = &field.spec;
+            serde_json::json!({
+                "page": s.page,
+                "name": s.name,
+                "label": s.label,
+                "kind": s.kind.label(),
+                "rect": [s.rect.left, s.rect.top, s.rect.right, s.rect.bottom],
+                "required": s.required,
+                "read_only": s.read_only,
+                "options": s.options,
+                "group": s.group,
+                "review": s.review,
+                "date_format": s.date_format,
+                "number_format": s.number_format,
+                "currency": s.currency,
+                "decimals": s.decimals,
+            })
+        })
+        .collect::<Vec<_>>();
+    serde_json::json!({"version": 1, "fields": saved}).to_string()
+}
+
+fn number(value: &serde_json::Value, key: &str) -> Option<f64> {
+    value.get(key).and_then(serde_json::Value::as_f64)
+}
+
+fn flag(value: &serde_json::Value, key: &str) -> bool {
+    value
+        .get(key)
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
+}
+
+fn text(value: &serde_json::Value, key: &str) -> String {
+    value
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Read a saved field list and validate every field. An invalid field is an
+/// error, not a silent omission, so applying a damaged file is predictable.
+fn decode_field_map(source: &str) -> Result<Vec<FieldSpec>, String> {
+    let value = serde_json::from_str::<serde_json::Value>(source)
+        .map_err(|e| format!("The field list is not valid JSON: {e}"))?;
+    if number(&value, "version") != Some(1.) {
+        return Err("This field list uses an unsupported version.".into());
+    }
+    let fields = value
+        .get("fields")
+        .and_then(serde_json::Value::as_array)
+        .ok_or("The field list has no fields array.")?;
+    if fields.len() > 2_000 {
+        return Err("A field list can hold at most 2,000 fields.".into());
+    }
+    fields
+        .iter()
+        .enumerate()
+        .map(|(index, field)| {
+            let page = number(field, "page")
+                .filter(|page| *page >= 0. && page.fract() == 0.)
+                .map(|page| page as usize)
+                .ok_or_else(|| format!("Field {} has no page.", index + 1))?;
+            let kind = kind_from_name(&text(field, "kind"))
+                .ok_or_else(|| format!("Field {} has an unknown type.", index + 1))?;
+            let rect = field
+                .get("rect")
+                .and_then(serde_json::Value::as_array)
+                .filter(|rect| rect.len() == 4)
+                .ok_or_else(|| format!("Field {} has no rectangle.", index + 1))?;
+            let coordinate = |at: usize| {
+                rect[at]
+                    .as_f64()
+                    .filter(|value| value.is_finite())
+                    .map(|value| value as f32)
+                    .ok_or_else(|| format!("Field {} has an invalid rectangle.", index + 1))
+            };
+            let spec = FieldSpec {
+                page,
+                name: text(field, "name"),
+                label: text(field, "label"),
+                kind,
+                rect: TextRect {
+                    left: coordinate(0)?,
+                    top: coordinate(1)?,
+                    right: coordinate(2)?,
+                    bottom: coordinate(3)?,
+                },
+                required: flag(field, "required"),
+                read_only: flag(field, "read_only"),
+                options: field
+                    .get("options")
+                    .and_then(serde_json::Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|item| item.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                group: text(field, "group"),
+                review: flag(field, "review"),
+                date_format: text(field, "date_format"),
+                number_format: {
+                    let value = text(field, "number_format");
+                    if value.is_empty() {
+                        "1,234.56".into()
+                    } else {
+                        value
+                    }
+                },
+                currency: text(field, "currency"),
+                decimals: number(field, "decimals")
+                    .filter(|n| *n >= 0. && *n <= 12. && n.fract() == 0.)
+                    .unwrap_or(2.) as u8,
+            };
+            let spec = if spec.name.trim().is_empty() {
+                let name = viewer_core::names::for_field(spec.page, &spec.label, &[]);
+                FieldSpec { name, ..spec }
+            } else {
+                spec
+            };
+            spec.validate()
+                .map_err(|e| format!("Field {}: {e}", index + 1))?;
+            Ok(spec)
+        })
+        .collect()
+}
+
+fn plural(n: usize, one: &'static str, many: &'static str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+fn field_word(copy: &FormText, n: usize) -> &str {
+    if n == 1 {
+        copy.field_word_one.as_str()
+    } else {
+        copy.field_word_many.as_str()
+    }
+}
+
+/// List a few problem rows and count the rest.
+fn sample(problems: &[viewer_core::SheetProblem]) -> String {
+    const SHOWN: usize = 4;
+    let mut text = problems
+        .iter()
+        .take(SHOWN)
+        .map(|p| p.text())
+        .collect::<Vec<_>>()
+        .join("; ");
+    if problems.len() > SHOWN {
+        text.push_str(&format!("; and {} more", problems.len() - SHOWN));
+    }
+    text
+}
+
+fn import_report(plan: &viewer_core::SheetImport, truncated: bool, complete: bool) -> String {
+    let mut text = if plan.values.is_empty() {
+        "No values were imported.".to_string()
+    } else {
+        format!(
+            "Importing {}. Undo removes the whole import.",
+            plural(plan.values.len(), "value", "values")
+        )
+    };
+    if !plan.unmatched.is_empty() {
+        text.push_str(&format!(
+            " {} did not match: {}.",
+            plural(plan.unmatched.len(), "field name", "field names"),
+            sample(&plan.unmatched)
+        ));
+    }
+    if !plan.invalid.is_empty() {
+        text.push_str(&format!(
+            " {} cannot be used: {}.",
+            plural(plan.invalid.len(), "value", "values"),
+            sample(&plan.invalid)
+        ));
+    }
+    if !complete {
+        text.push_str(" Some pages could not be read.");
+    }
+    if truncated {
+        text.push_str(" The form has more fields than one file can hold.");
+    }
+    text
+}
+
+/// Position of a field kind in the panel's kind list.
+fn kind_index(kind: FieldKind) -> i32 {
+    FieldKind::ALL.iter().position(|k| *k == kind).unwrap_or(0) as i32
+}
+
+#[derive(Clone)]
+struct PendingSelection {
+    page: usize,
+    name: String,
+    widget: Option<i32>,
+    // True when the selection came from the user (click, draw, duplicate)
+    // and should take focus. False for edit restores.
+    reveal: bool,
+}
 
 #[derive(Default)]
 pub(crate) struct Forms {
     pub(super) records: BTreeMap<usize, Vec<FormField>>,
     wanted: Vec<usize>,
     selected: Option<FieldRef>,
-    pending: Option<(usize, String, Option<i32>)>,
+    pending: Option<PendingSelection>,
     pending_properties: Option<FieldSpec>,
     draw: Option<(usize, f32, f32)>,
     drag: Option<(FormField, f32, f32, bool)>,
     review_only: bool,
-    counter: u64,
     pending_action: Option<String>,
     // (previous, page, pages remaining, review-only)
     navigation: Option<(bool, usize, usize, bool)>,
@@ -30,18 +322,52 @@ pub(crate) struct Forms {
     signature_pending: bool,
     // Page to auto-detect once its field records arrive after opening Form.
     auto_detect_page: Option<usize>,
-    // Last overlay model sent to the UI; replacing an identical model would
-    // recreate the focused inline editor and drop keyboard focus.
+    // Scope and pre-existing field count of the last detection run, so a run
+    // that creates nothing can say why instead of only reporting zero.
+    detection_pages: Vec<usize>,
+    detection_existing: usize,
+    detection_existing_complete: bool,
+    // Last overlay model sent to the UI; skip identical rebuilds and their
+    // layout and pointer churn.
     last_surfaces: std::cell::RefCell<Vec<FormSurface>>,
     certificate: Option<std::path::PathBuf>,
     signed_target: Option<std::path::PathBuf>,
+    // Completion check: missing required fields and invalid values across the
+    // whole document. `check_action` holds the save, print, or sign request
+    // that waits for the result.
+    issues: Vec<FormIssue>,
+    check_action: Option<String>,
+    // True while the issue rows are on screen, so a form edit refreshes them.
+    issues_shown: bool,
+    // Set while a checked action runs, so it is not held a second time.
+    check_skipped: bool,
+    // A certificate dialog request for the window loop, after the check.
+    certificate_request: Option<u64>,
+    // Values file exchange: a pending file dialog, the export target, and the
+    // import text waiting for the whole-document field list.
+    values_dialog: Option<ValuesDialog>,
+    values_export: Option<PathBuf>,
+    values_import: Option<String>,
+    // One retry when an edit lands while the field list is read.
+    values_stale: bool,
+    // Saved field-list exchange: a pending file dialog, the save target, and
+    // the parsed layout waiting for the whole-document field list.
+    field_map_dialog: Option<FieldMapDialog>,
+    field_map_save: Option<PathBuf>,
+    field_map_load: Option<Vec<FieldSpec>>,
+    field_map_stale: bool,
+    // Whole-document field specs from the review scan. The browser can search
+    // and group fields on pages that are not loaded in the viewer.
+    browser: Vec<FieldSpec>,
+    browser_loaded: bool,
+    browser_partial: bool,
+    // A browser target chosen while a draft was being saved. The edit clears
+    // page records, so apply this target after the new revision arrives.
+    browser_pending: Option<(usize, String, TextRect)>,
 }
 impl State {
     pub(super) fn reset_forms(&mut self, ui: &AppWindow) {
         self.forms = Default::default();
-        self.forms.counter = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as u64);
         ui.set_form_draw(false);
         ui.set_form_draft_visible(false);
         ui.set_form_detecting(false);
@@ -54,9 +380,35 @@ impl State {
         ui.set_document_signed(false);
         ui.set_form_mode(0);
         ui.set_form_selected(false);
+        ui.set_form_label("".into());
+        ui.set_form_section("".into());
+        ui.set_form_name("".into());
+        ui.set_form_edit_index(-1);
+        ui.set_form_edit_focus_pending(false);
         ui.set_form_surfaces(ModelRc::default());
+        ui.set_form_issues(ModelRc::default());
+        ui.set_form_check_summary("".into());
+        ui.set_form_check_action("".into());
+        ui.set_form_checking(false);
+        ui.set_form_browser_rows(ModelRc::default());
+        ui.set_form_browser_query("".into());
+        ui.set_form_browser_filter(0);
+        ui.set_form_browser_group(0);
+        ui.set_form_browser_summary("".into());
         ui.set_can_form(false);
         ui.set_can_edit_forms(false);
+    }
+    fn browser_source(&self) -> Vec<FieldSpec> {
+        if self.forms.browser_loaded {
+            self.forms.browser.clone()
+        } else {
+            self.forms
+                .records
+                .values()
+                .flatten()
+                .map(|f| f.spec.clone())
+                .collect()
+        }
     }
     fn selected_form(&self) -> Option<FormField> {
         self.forms
@@ -67,12 +419,641 @@ impl State {
             .cloned()
     }
     fn form_error(&self, ui: &AppWindow, message: impl Into<String>) {
-        ui.set_form_status(message.into().into());
+        let message = message.into();
+        let locale = crate::i18n::locale_for_index(ui.get_form_locale());
+        ui.set_form_status(crate::i18n::status(locale, &message).into());
+    }
+    /// Hold save, print, and sign until the completion check has run. The
+    /// action is kept and runs when the form has no problems, or when the
+    /// reader chooses to continue.
+    pub(super) fn form_gate(&mut self, ui: &AppWindow, action: &str) -> bool {
+        if self.forms.check_skipped
+            || ui.get_file_busy()
+            || !ui.get_ready()
+            // A document that cannot hold fields has nothing to check. This
+            // keeps a routine save on a plain PDF as fast as before.
+            || !ui.get_can_form()
+            || self.dialog_open
+            || (ui.get_note_visible() && !ui.get_note_read_only())
+        {
+            return false;
+        }
+        ui.set_file_message("Checking the form…".into());
+        self.start_check(ui, Some(action.to_string()));
+        // A save or print is in progress even while the pages are checked.
+        // The busy state keeps the toolbar and other file actions honest.
+        ui.set_file_busy(true);
+        true
+    }
+    /// Ask the engine for a completion check of every page at this revision.
+    fn start_check(&mut self, ui: &AppWindow, action: Option<String>) {
+        if !ui.get_ready() {
+            return;
+        }
+        self.forms.check_action = action;
+        self.forms.issues.clear();
+        self.forms.issues_shown = false;
+        self.forms.check_skipped = false;
+        ui.set_form_issues(ModelRc::default());
+        let locale = crate::i18n::locale_for_index(ui.get_form_locale());
+        ui.set_form_check_action(
+            check_action_label(locale, self.forms.check_action.as_deref()).into(),
+        );
+        ui.set_form_check_summary(
+            crate::i18n::status(locale, "Checking every page for missing or invalid fields…")
+                .into(),
+        );
+        ui.set_form_checking(true);
+        self.engine
+            .check_forms(self.document.document, self.editor.revision);
+    }
+    fn set_issue_rows(&self, ui: &AppWindow) {
+        let rows = self
+            .forms
+            .issues
+            .iter()
+            .take(MAX_ISSUE_ROWS)
+            .enumerate()
+            .map(|(index, issue)| {
+                let locale = crate::i18n::locale_for_index(ui.get_form_locale());
+                let copy = crate::i18n::text(locale);
+                let name = if issue.label.trim().is_empty() {
+                    if issue.name.trim().is_empty() {
+                        copy.field_fallback.as_str()
+                    } else {
+                        issue.name.as_str()
+                    }
+                } else {
+                    issue.label.as_str()
+                };
+                FormIssueRow {
+                    index: index as i32,
+                    title: format!("{}{} · {name}", copy.page_prefix, issue.page + 1).into(),
+                    detail: issue_detail(locale, issue).into(),
+                }
+            })
+            .collect::<Vec<_>>();
+        ui.set_form_issues(ModelRc::new(VecModel::from(rows)));
+    }
+    fn rebuild_browser(&self, ui: &AppWindow) {
+        let locale = crate::i18n::locale_for_index(ui.get_form_locale());
+        let copy = crate::i18n::text(locale);
+        let all = self.browser_source();
+        let total = all.len();
+        let query = ui.get_form_browser_query().trim().to_lowercase();
+        let filter = ui.get_form_browser_filter();
+        let group = ui.get_form_browser_group();
+        let mut shown = all
+            .into_iter()
+            .enumerate()
+            .filter(|(_, spec)| {
+                let label = if spec.label.trim().is_empty() {
+                    spec.name.as_str()
+                } else {
+                    spec.label.as_str()
+                };
+                let matches_query = query.is_empty() || label.to_lowercase().contains(&query);
+                let matches_filter = match filter {
+                    1 => spec.review,
+                    2 => spec.required,
+                    _ => true,
+                };
+                matches_query && matches_filter
+            })
+            .collect::<Vec<_>>();
+        let section_of = |spec: &FieldSpec| {
+            viewer_core::sections::split(&spec.label)
+                .map(|(section, _)| section.to_string())
+                .unwrap_or_default()
+        };
+        if group == 1 {
+            shown.sort_by(|(_, a), (_, b)| {
+                section_of(a)
+                    .to_lowercase()
+                    .cmp(&section_of(b).to_lowercase())
+                    .then(a.page.cmp(&b.page))
+                    .then(a.rect.top.total_cmp(&b.rect.top))
+                    .then(a.rect.left.total_cmp(&b.rect.left))
+                    .then(a.name.cmp(&b.name))
+            });
+        } else {
+            shown.sort_by(|(_, a), (_, b)| {
+                a.page
+                    .cmp(&b.page)
+                    .then(a.rect.top.total_cmp(&b.rect.top))
+                    .then(a.rect.left.total_cmp(&b.rect.left))
+                    .then(a.name.cmp(&b.name))
+            });
+        }
+        let key_of = |spec: &FieldSpec| {
+            if group == 1 {
+                format!("s{}", section_of(spec).to_lowercase())
+            } else {
+                format!("p{}", spec.page)
+            }
+        };
+        let mut group_counts: BTreeMap<String, usize> = BTreeMap::new();
+        for (_, spec) in &shown {
+            *group_counts.entry(key_of(spec)).or_default() += 1;
+        }
+        let selected = self
+            .selected_form()
+            .map(|field| (field.spec.page, field.spec.name));
+        let mut rows = Vec::new();
+        let mut last_group: Option<String> = None;
+        for (_, spec) in &shown {
+            let key = key_of(spec);
+            if last_group.as_deref() != Some(key.as_str()) {
+                let title = if group == 1 {
+                    let section = section_of(spec);
+                    if section.is_empty() {
+                        copy.no_section.to_string()
+                    } else {
+                        section
+                    }
+                } else {
+                    format!("{}{}", copy.page_prefix, spec.page + 1)
+                };
+                let count = group_counts.get(&key).copied().unwrap_or(0);
+                rows.push(FormBrowserRow {
+                    kind: 0,
+                    page: -1,
+                    name: "".into(),
+                    title: format!("{title} · {count} {}", field_word(&copy, count)).into(),
+                    detail: "".into(),
+                    selected: false,
+                    review: false,
+                });
+                last_group = Some(key);
+            }
+            let label = if spec.label.trim().is_empty() {
+                if spec.name.trim().is_empty() {
+                    copy.field_fallback.to_string()
+                } else {
+                    spec.name.clone()
+                }
+            } else {
+                spec.label.clone()
+            };
+            let mut details = Vec::new();
+            if group == 1 {
+                details.push(format!("{}{}", copy.page_prefix, spec.page + 1));
+            } else {
+                let section = section_of(spec);
+                if !section.is_empty() {
+                    details.push(section);
+                }
+            }
+            details.push(crate::i18n::kind_label(locale, spec.kind).to_string());
+            if spec.required {
+                details.push(copy.required.to_string());
+            }
+            if spec.review {
+                details.push(copy.field_review.to_string());
+            }
+            rows.push(FormBrowserRow {
+                kind: 1,
+                page: spec.page as i32,
+                name: spec.name.clone().into(),
+                title: label.into(),
+                detail: details.join(" · ").into(),
+                selected: selected
+                    .as_ref()
+                    .is_some_and(|(page, name)| *page == spec.page && name == &spec.name),
+                review: spec.review,
+            });
+        }
+        let summary = if total == 0 && !self.forms.browser_loaded {
+            copy.fields_loading.to_string()
+        } else if total == 0 {
+            copy.fields_none.to_string()
+        } else if shown.is_empty() {
+            if self.forms.browser_loaded {
+                copy.fields_empty.to_string()
+            } else {
+                format!("{} · {}", copy.fields_empty, copy.fields_loading)
+            }
+        } else {
+            let word = field_word(&copy, total);
+            let base = if shown.len() == total {
+                format!("{total} {word}")
+            } else {
+                format!("{} / {total} {word}", shown.len())
+            };
+            if !self.forms.browser_loaded {
+                format!("{base} · {}", copy.fields_loading)
+            } else if self.forms.browser_partial {
+                format!(
+                    "{base} {}",
+                    crate::i18n::status(locale, "Some pages could not be read.")
+                )
+            } else {
+                base
+            }
+        };
+        ui.set_form_browser_rows(ModelRc::new(VecModel::from(rows)));
+        ui.set_form_browser_summary(summary.into());
+    }
+    /// Select a field from the browser and make it fill the viewport. A field
+    /// on a page that is not loaded yet is selected when its page arrives.
+    pub fn form_browser_select(&mut self, ui: &AppWindow, page: i32, name: &str) {
+        if page < 0 {
+            return;
+        }
+        if ui.get_file_busy() {
+            self.form_error(ui, "Wait for the current file action to finish.");
+            return;
+        }
+        let Some(spec) = self
+            .browser_source()
+            .into_iter()
+            .find(|spec| spec.page == page as usize && spec.name == name)
+        else {
+            return;
+        };
+        let loaded = self
+            .forms
+            .records
+            .values()
+            .flatten()
+            .enumerate()
+            .find(|(_, f)| f.spec.page == spec.page && f.spec.name == spec.name);
+        if let Some((record_index, _)) = loaded {
+            self.form_select(ui, record_index as i32);
+        } else {
+            if self.form_commit(ui) {
+                if ui.get_file_busy() {
+                    self.forms.browser_pending = Some((spec.page, spec.name.clone(), spec.rect));
+                }
+                self.rebuild_browser(ui);
+                return;
+            }
+            self.forms.pending = Some(PendingSelection {
+                page: spec.page,
+                name: spec.name.clone(),
+                widget: None,
+                reveal: true,
+            });
+            self.form_error(
+                ui,
+                format!("Page {} · loading the selected field…", spec.page + 1),
+            );
+        }
+        self.form_zoom_to(ui, spec.page, spec.rect);
+        self.rebuild_browser(ui);
+    }
+    /// Zoom so the field is readable and centered, with enough page context
+    /// around it to see its label.
+    fn form_zoom_to(&mut self, ui: &AppWindow, page: usize, rect: TextRect) {
+        if self.viewport.sizes.is_empty() || page >= self.viewport.sizes.len() {
+            return;
+        }
+        let view_width = (ui.get_view_width() - 14.0).max(1.0);
+        let view_height = ui.get_view_height().max(1.0);
+        let field_width = (rect.right - rect.left).abs().max(2.0) * 96.0 / 72.0;
+        let field_height = (rect.bottom - rect.top).abs().max(2.0) * 96.0 / 72.0;
+        let target = clamp_zoom(
+            (view_width * 0.78 / field_width)
+                .min(view_height * 0.55 / field_height)
+                .min(4.0),
+        );
+        self.viewport.zoom = target;
+        self.viewport.reading_page = page;
+        self.viewport.current_page = page;
+        self.viewport.pointer = None;
+        self.viewport.layout = Layout::with_mode(
+            &self.viewport.sizes,
+            target,
+            view_width,
+            self.viewport.mode,
+            page,
+        );
+        ui.set_document_width(self.viewport.layout.width);
+        ui.set_document_height(self.viewport.layout.height);
+        ui.set_page_entry((page + 1).to_string().into());
+        ui.set_current_page_number((page + 1) as i32);
+        ui.set_fit_page(false);
+        let scale = target * 96.0 / 72.0;
+        let page_rect = self.viewport.layout.pages[page];
+        let center_x = page_rect.x + (rect.left + rect.right) * 0.5 * scale;
+        let center_y = page_rect.y + (rect.top + rect.bottom) * 0.5 * scale;
+        let max_x = (self.viewport.layout.width - view_width).max(0.0);
+        let max_y = (self.viewport.layout.height - view_height).max(0.0);
+        // Center the field, but never leave its page top or left edge above
+        // the viewport when the field sits near that edge. A top-of-page field
+        // should show the page heading instead of mostly the previous page.
+        let scroll_x = (center_x - view_width * 0.5)
+            .max(page_rect.x)
+            .clamp(0.0, max_x);
+        let scroll_y = (center_y - view_height * 0.5)
+            .max(page_rect.y)
+            .clamp(0.0, max_y);
+        ui.set_scroll_x(-scroll_x);
+        ui.set_scroll_y(-scroll_y);
+        self.viewport.previous_view = Some([
+            view_width,
+            view_height,
+            scroll_x,
+            scroll_y,
+            target,
+            ui.window().scale_factor(),
+        ]);
+        self.viewport.generation += 1;
+        self.viewport.dirty = true;
+        self.form_overlays(ui);
+    }
+    /// Show the form panel when a save, print, or sign check found problems.
+    /// A manual check that the user closed stays closed.
+    fn open_form_panel(&mut self, ui: &AppWindow) {
+        if ui.get_form_mode() > 0 {
+            return;
+        }
+        self.forms.pending = None;
+        self.forms.pending_properties = None;
+        self.forms.selected = None;
+        ui.set_form_selected(false);
+        ui.set_form_mode(1);
+        ui.set_form_draw(false);
+        self.forms.wanted.clear();
+        ui.set_form_browser_query("".into());
+        ui.set_form_browser_filter(0);
+        ui.set_form_browser_group(0);
+        self.rebuild_browser(ui);
+        self.form_error(ui, "Fix the listed fields, then run the action again.");
+    }
+    /// Go to the page of one listed problem and select its field.
+    pub fn form_issue_select(&mut self, ui: &AppWindow, index: i32) {
+        if ui.get_file_busy() {
+            return;
+        }
+        let Some(issue) = self.forms.issues.get(index as usize).cloned() else {
+            return;
+        };
+        self.forms.issues_shown = true;
+        let loaded = self
+            .forms
+            .records
+            .values()
+            .flatten()
+            .enumerate()
+            .find(|(_, f)| f.spec.page == issue.page && f.spec.name == issue.name);
+        if let Some((index, _)) = loaded {
+            self.form_select(ui, index as i32);
+            return;
+        }
+        // The page is not loaded yet. Keep the field as the next selection
+        // and go to its page; the field list arrives with the page.
+        self.forms.pending = Some(PendingSelection {
+            page: issue.page,
+            name: issue.name.clone(),
+            widget: None,
+            reveal: true,
+        });
+        self.navigate(ui, issue.page);
+        self.forms.wanted.clear();
+        self.form_error(
+            ui,
+            format!("Page {} · loading the selected field…", issue.page + 1),
+        );
+    }
+    pub fn take_certificate_request(&mut self) -> Option<u64> {
+        self.forms.certificate_request.take()
+    }
+    /// The window loop asks for the values file path, because a native file
+    /// dialog must run outside the UI callback.
+    pub fn take_values_dialog(&mut self) -> Option<(u64, ValuesDialog, PathBuf)> {
+        let kind = self.forms.values_dialog.take()?;
+        let source = self.document.path.clone().unwrap_or_default();
+        let suggested = source.with_file_name(format!(
+            "{}-values.csv",
+            source.file_stem().unwrap_or_default().to_string_lossy()
+        ));
+        Some((self.document.document, kind, suggested))
+    }
+    /// The window loop asks for the field-list path, because a native file
+    /// dialog must run outside the UI callback.
+    pub fn take_field_map_dialog(&mut self) -> Option<(u64, FieldMapDialog, PathBuf)> {
+        let kind = self.forms.field_map_dialog.take()?;
+        let source = self.document.path.clone().unwrap_or_default();
+        let suggested = source.with_file_name(format!(
+            "{}-fields.json",
+            source.file_stem().unwrap_or_default().to_string_lossy()
+        ));
+        Some((self.document.document, kind, suggested))
+    }
+    pub fn field_map_dialog_result(
+        &mut self,
+        ui: &AppWindow,
+        document: u64,
+        kind: FieldMapDialog,
+        path: Option<PathBuf>,
+    ) {
+        if document != self.document.document || ui.get_file_busy() {
+            return;
+        }
+        let Some(path) = path else {
+            return;
+        };
+        self.forms.field_map_save = None;
+        self.forms.field_map_load = None;
+        self.forms.field_map_stale = false;
+        match kind {
+            FieldMapDialog::Save => {
+                self.forms.field_map_save = Some(path);
+                self.form_error(ui, "Reading every field for the field list…");
+            }
+            FieldMapDialog::Load => {
+                if std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_FIELD_MAP_BYTES) {
+                    self.form_error(ui, "The field list must be 2 MiB or smaller.");
+                    return;
+                }
+                match std::fs::read_to_string(&path)
+                    .map_err(|error| format!("Could not read {}: {error}", path.display()))
+                    .and_then(|text| decode_field_map(&text))
+                {
+                    Ok(specs) => {
+                        self.forms.field_map_load = Some(specs);
+                        self.form_error(ui, "Matching the field list to this form…");
+                    }
+                    Err(error) => {
+                        self.form_error(ui, error);
+                        return;
+                    }
+                }
+            }
+        }
+        self.engine
+            .form_values(self.document.document, self.editor.revision);
+    }
+    fn apply_field_map(&mut self, ui: &AppWindow, saved: Vec<FieldSpec>, existing: &[FormField]) {
+        let page_count = self.viewport.sizes.len();
+        let mut used = existing
+            .iter()
+            .map(|field| field.spec.name.clone())
+            .collect::<Vec<_>>();
+        let mut specs = Vec::new();
+        let mut skipped = 0usize;
+        let mut outside = 0usize;
+        let mut groups: BTreeMap<String, String> = BTreeMap::new();
+        for mut spec in saved {
+            if spec.page >= page_count {
+                outside += 1;
+                continue;
+            }
+            let overlaps = existing.iter().any(|field| {
+                if field.spec.page != spec.page {
+                    return false;
+                }
+                let other = field.spec.rect;
+                let width =
+                    (spec.rect.right.min(other.right) - spec.rect.left.max(other.left)).max(0.);
+                let height =
+                    (spec.rect.bottom.min(other.bottom) - spec.rect.top.max(other.top)).max(0.);
+                let area = (spec.rect.right - spec.rect.left) * (spec.rect.bottom - spec.rect.top);
+                width * height > area * 0.4
+            });
+            if overlaps {
+                skipped += 1;
+                continue;
+            }
+            if spec.kind == FieldKind::Radio && !spec.group.is_empty() {
+                // A saved radio group repeats the group name on every member.
+                // The group and each member need different internal names.
+                let saved_group = spec.group.clone();
+                let group = if let Some(group) = groups.get(&saved_group) {
+                    group.clone()
+                } else {
+                    let group = if used.contains(&saved_group) {
+                        viewer_core::names::unique(&saved_group, &used)
+                    } else {
+                        saved_group
+                    };
+                    used.push(group.clone());
+                    groups.insert(spec.group.clone(), group.clone());
+                    group
+                };
+                spec.group = group.clone();
+                let member_label = if spec.label.trim().is_empty() {
+                    group.clone()
+                } else {
+                    spec.label.trim().to_string()
+                };
+                spec.name = viewer_core::names::for_field(spec.page, &member_label, &used);
+                used.push(spec.name.clone());
+            } else {
+                if spec.name.trim().is_empty() {
+                    spec.name = viewer_core::names::for_field(spec.page, &spec.label, &used);
+                }
+                spec.name = viewer_core::names::unique(&spec.name, &used);
+                used.push(spec.name.clone());
+            }
+            if spec.validate().is_err() {
+                skipped += 1;
+                continue;
+            }
+            specs.push(spec);
+        }
+        if specs.is_empty() {
+            let message = if outside > 0 {
+                format!(
+                    "No fields were added; {outside} fields belong to pages this PDF does not have."
+                )
+            } else if skipped == 0 {
+                "The field list is empty.".to_string()
+            } else {
+                format!("No fields were added; {skipped} areas already have fields.")
+            };
+            self.form_error(ui, message);
+            return;
+        }
+        let added = specs.len();
+        let first = specs[0].clone();
+        self.form_pending(first.page, first.name, None, true);
+        self.form_submit(ui, FormEdit::Create(specs));
+        let mut message = format!(
+            "Adding {} from the field list.",
+            plural(added, "field", "fields")
+        );
+        if skipped > 0 {
+            message.push_str(&format!(
+                " Skipped {skipped} areas that already have fields."
+            ));
+        }
+        if outside > 0 {
+            message.push_str(&format!(
+                " Skipped {outside} fields on pages this PDF does not have."
+            ));
+        }
+        self.form_error(ui, message);
+    }
+    pub fn values_dialog_result(
+        &mut self,
+        ui: &AppWindow,
+        document: u64,
+        kind: ValuesDialog,
+        path: Option<PathBuf>,
+    ) {
+        if document != self.document.document || ui.get_file_busy() {
+            return;
+        }
+        let Some(path) = path else {
+            return;
+        };
+        self.forms.values_export = None;
+        self.forms.values_import = None;
+        self.forms.values_stale = false;
+        match kind {
+            ValuesDialog::Export => {
+                self.forms.values_export = Some(path);
+                self.form_error(ui, "Reading every field for the values file…");
+            }
+            ValuesDialog::Import => {
+                if std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_VALUES_FILE_BYTES) {
+                    self.form_error(ui, "The values file must be 4 MiB or smaller.");
+                    return;
+                }
+                match std::fs::read_to_string(&path) {
+                    Ok(text) => {
+                        self.forms.values_import = Some(text);
+                        self.form_error(ui, "Matching the file to this form…");
+                    }
+                    Err(error) => {
+                        self.form_error(ui, format!("Could not read {}: {error}", path.display()));
+                        return;
+                    }
+                }
+            }
+        }
+        self.engine
+            .form_values(self.document.document, self.editor.revision);
+    }
+    fn form_pending(&mut self, page: usize, name: String, widget: Option<i32>, reveal: bool) {
+        self.forms.pending = Some(PendingSelection {
+            page,
+            name,
+            widget,
+            reveal,
+        });
     }
     fn form_submit(&mut self, ui: &AppWindow, edit: FormEdit) {
         if !ui.get_file_busy() {
             self.submit_edit(ui, EditCommand::Form(edit));
+            if !ui.get_file_busy() {
+                // The edit did not start, so no selection will be restored.
+                self.forms.pending = None;
+            }
         }
+    }
+    /// Commit an open draft before `action`. Returns true when the draft was
+    /// refused or its edit started; in the second case the action waits.
+    fn form_commit_then(&mut self, ui: &AppWindow, action: &str) -> bool {
+        if !self.form_commit(ui) {
+            return false;
+        }
+        if ui.get_file_busy() {
+            self.forms.pending_action = Some(action.into());
+        }
+        true
     }
     fn form_commit(&mut self, ui: &AppWindow) -> bool {
         let Some(f) = self.selected_form() else {
@@ -93,12 +1074,29 @@ impl State {
         {
             ui.set_form_value(normalized.into());
         }
+        // Numbers shown with local grouping, a comma decimal or a currency
+        // symbol return to the canonical form before they reach the PDF.
+        if f.spec.kind == FieldKind::Number
+            && let Ok(normalized) = viewer_core::normalize_number(
+                ui.get_form_value().as_str(),
+                &f.spec.number_format,
+                f.spec.decimals,
+            )
+            && normalized != ui.get_form_value().as_str()
+        {
+            ui.set_form_value(normalized.into());
+        }
         let value = FormValue::Text(ui.get_form_value().to_string());
+        // A date variant of the stored value is not a change, so it must not
+        // add an undo step.
+        if f.value.text() == value.text() {
+            return false;
+        }
         if let Err(e) = f.spec.validate_value(&value) {
             self.form_error(ui, e);
             return true;
         }
-        self.forms.pending = Some((f.spec.page, f.spec.name.clone(), Some(f.id.widget)));
+        self.form_pending(f.spec.page, f.spec.name.clone(), Some(f.id.widget), false);
         self.form_submit(ui, FormEdit::SetValue { id: f.id, value });
         true
     }
@@ -155,6 +1153,8 @@ impl State {
             group: String::new(),
             review: false,
             date_format: "YYYY-MM-DD".into(),
+            number_format: "1,234.56".into(),
+            currency: String::new(),
             decimals: 2,
         });
         s.kind = kind;
@@ -170,28 +1170,115 @@ impl State {
             .collect();
         s.group = ui.get_form_group().to_string();
         s.date_format = ui.get_form_date().to_string();
+        s.number_format = ui.get_form_number_format().to_string();
+        s.currency = match ui.get_form_currency().as_str() {
+            "" | "No currency" | "Sin moneda" => String::new(),
+            currency => currency.to_string(),
+        };
         s.decimals = ui
             .get_form_decimals()
             .parse()
             .map_err(|_| "Enter 0–12 decimal places")?;
         Ok(s)
     }
-    fn new_form_name(&mut self) -> String {
-        loop {
-            self.forms.counter += 1;
-            let name = format!("PDFree_Field_{}", self.forms.counter);
-            if !self
-                .forms
-                .records
-                .values()
-                .flatten()
-                .any(|f| f.spec.name == name)
-            {
-                return name;
+    fn new_form_name(&self, label: &str, page: usize) -> String {
+        let used = self
+            .forms
+            .records
+            .values()
+            .flatten()
+            .map(|f| f.spec.name.clone())
+            .collect::<Vec<_>>();
+        viewer_core::names::for_field(page, label, &used)
+    }
+    /// Apply the field properties. With `confirm`, also mark the field as
+    /// reviewed, so a weak detected name can be fixed in one action.
+    fn apply_form_properties(&mut self, ui: &AppWindow, confirm: bool) {
+        let Some(f) = self.selected_form() else {
+            return;
+        };
+        let mut spec = match self.selected_spec(ui, Some(&f.spec)).and_then(|s| {
+            s.validate()?;
+            Ok(s)
+        }) {
+            Ok(spec) => spec,
+            Err(e) => {
+                self.form_error(ui, e);
+                return;
             }
+        };
+        if confirm {
+            spec.review = false;
+        }
+        if self.form_commit(ui) {
+            if ui.get_file_busy() {
+                self.forms.pending_properties = Some(spec);
+            }
+        } else {
+            self.form_pending(f.spec.page, f.spec.name, Some(f.id.widget), false);
+            self.form_submit(ui, FormEdit::Update { id: f.id, spec });
         }
     }
     pub(super) fn form_action(&mut self, ui: &AppWindow, action: &str) -> bool {
+        if action == "form-language" {
+            let locale = crate::i18n::locale_for_index(ui.get_form_locale());
+            crate::i18n::apply(ui, locale);
+            // A new field starts with the chosen local formats. A selected
+            // field keeps the formats stored in the document.
+            if !ui.get_form_selected() {
+                ui.set_form_date(locale.date_format().into());
+                ui.set_form_number_format(locale.number_format().into());
+                ui.set_form_currency(crate::i18n::text(locale).currency_none);
+            } else if matches!(
+                ui.get_form_currency().as_str(),
+                "No currency" | "Sin moneda"
+            ) {
+                ui.set_form_currency(crate::i18n::text(locale).currency_none);
+            }
+            self.rebuild_browser(ui);
+            return true;
+        }
+        // Search, filter, and grouping changes only rebuild the local list.
+        if action == "form-browser-refresh" {
+            self.rebuild_browser(ui);
+            return true;
+        }
+        // A running check holds the save, print, or sign request. Cancel ends
+        // the wait now; the result still fills the list when it arrives.
+        if action == "form-check-cancel" {
+            if self.forms.check_action.is_some() {
+                let during_check = ui.get_form_checking();
+                self.forms.check_action = None;
+                self.forms.check_skipped = false;
+                ui.set_file_busy(false);
+                ui.set_file_message("".into());
+                ui.set_form_check_action("".into());
+                let locale = crate::i18n::locale_for_index(ui.get_form_locale());
+                ui.set_form_check_summary(
+                    crate::i18n::status(
+                        locale,
+                        if during_check {
+                            "Check cancelled. The action did not run."
+                        } else {
+                            "The held action was cancelled. It did not run."
+                        },
+                    )
+                    .into(),
+                );
+            }
+            return true;
+        }
+        // Signing needs a complete form and a clean, saved document. The check
+        // runs first, then the certificate dialog.
+        if action == "certificate-select" {
+            if self.dialog_open || ui.get_file_busy() || !self.certificate_can_import(ui) {
+                return true;
+            }
+            if !self.form_gate(ui, action) {
+                self.forms.certificate_request = Some(self.document.document);
+            }
+            return true;
+        }
         if action == "form-cancel-detection" {
             self.engine.cancel_detection();
             return true;
@@ -274,7 +1361,7 @@ impl State {
                         ),
                     };
                     self.forms.signature_pending = true;
-                    self.forms.pending = Some((f.spec.page, f.spec.name, Some(f.id.widget)));
+                    self.form_pending(f.spec.page, f.spec.name, Some(f.id.widget), false);
                     self.form_submit(ui, FormEdit::SetVisualSignature { id: f.id, mark });
                 }
             }
@@ -286,10 +1373,7 @@ impl State {
                     );
                     return true;
                 }
-                if self.form_commit(ui) {
-                    if ui.get_file_busy() {
-                        self.forms.pending_action = Some(action.into());
-                    }
+                if self.form_commit_then(ui, action) {
                     return true;
                 }
                 self.forms.review_only = false;
@@ -297,8 +1381,22 @@ impl State {
                 // One form mode: filling and authoring share mode 1. The
                 // legacy "form-prepare" entry only arms field drawing.
                 let opening = ui.get_form_mode() == 0;
+                if opening {
+                    // Opening the panel must not restore a field from an
+                    // earlier session or page. A restored selection would
+                    // recreate its editor and pull the view back to it.
+                    self.forms.pending = None;
+                    self.forms.pending_properties = None;
+                    self.forms.pending_action = None;
+                    self.forms.selected = None;
+                    ui.set_form_selected(false);
+                    ui.set_form_browser_query("".into());
+                    ui.set_form_browser_filter(0);
+                    ui.set_form_browser_group(0);
+                }
                 ui.set_form_mode(1);
                 ui.set_form_draw(action == "form-prepare");
+                self.rebuild_browser(ui);
                 if opening && action == "form-fill" && !self.viewport.sizes.is_empty() {
                     self.forms.auto_detect_page = Some(
                         self.viewport
@@ -313,24 +1411,29 @@ impl State {
                 );
             }
             "form-close" => {
-                if self.form_commit(ui) {
-                    if ui.get_file_busy() {
-                        self.forms.pending_action = Some(action.into());
-                    }
-                } else {
+                if !self.form_commit_then(ui, action) {
                     self.forms.auto_detect_page = None;
+                    self.forms.navigation = None;
+                    self.forms.pending = None;
+                    self.forms.selected = None;
+                    ui.set_form_selected(false);
                     ui.set_form_mode(0);
                     ui.set_form_draw(false);
                     self.forms.last_surfaces.borrow_mut().clear();
                     ui.set_form_surfaces(ModelRc::default());
+                    self.forms.check_action = None;
+                    self.forms.issues.clear();
+                    self.forms.issues_shown = false;
+                    ui.set_form_issues(ModelRc::default());
+                    ui.set_form_check_summary("".into());
+                    ui.set_form_check_action("".into());
+                    ui.set_form_checking(false);
+                    ui.set_form_browser_rows(ModelRc::default());
+                    ui.set_form_browser_summary("".into());
                 }
             }
             "form-new" => {
-                if self.form_commit(ui) {
-                    if ui.get_file_busy() {
-                        self.forms.pending_action = Some(action.into());
-                    }
-                } else {
+                if !self.form_commit_then(ui, action) {
                     self.forms.selected = None;
                     ui.set_form_selected(false);
                     ui.set_form_draw(true);
@@ -353,7 +1456,7 @@ impl State {
                     } else {
                         "Off".into()
                     };
-                    self.forms.pending = Some((f.spec.page, f.spec.name, Some(f.id.widget)));
+                    self.form_pending(f.spec.page, f.spec.name, Some(f.id.widget), false);
                     self.form_submit(
                         ui,
                         FormEdit::SetValue {
@@ -367,8 +1470,7 @@ impl State {
                 if let Some(f) = self.selected_form()
                     && let Some(v) = f.export_values.get(ui.get_form_choice() as usize)
                 {
-                    self.forms.pending =
-                        Some((f.spec.page, f.spec.name.clone(), Some(f.id.widget)));
+                    self.form_pending(f.spec.page, f.spec.name.clone(), Some(f.id.widget), false);
                     self.form_submit(
                         ui,
                         FormEdit::SetValue {
@@ -379,10 +1481,7 @@ impl State {
                 }
             }
             "form-next" | "form-previous" | "form-review" => {
-                if self.form_commit(ui) {
-                    if ui.get_file_busy() {
-                        self.forms.pending_action = Some(action.into());
-                    }
+                if self.form_commit_then(ui, action) {
                     return true;
                 }
                 if action == "form-review" {
@@ -420,27 +1519,8 @@ impl State {
                 self.form_navigate(ui, action == "form-enter-previous", true, review);
             }
 
-            "form-properties" => {
-                if let Some(f) = self.selected_form() {
-                    match self.selected_spec(ui, Some(&f.spec)).and_then(|s| {
-                        s.validate()?;
-                        Ok(s)
-                    }) {
-                        Ok(spec) => {
-                            if self.form_commit(ui) {
-                                if ui.get_file_busy() {
-                                    self.forms.pending_properties = Some(spec);
-                                }
-                            } else {
-                                self.forms.pending =
-                                    Some((f.spec.page, f.spec.name, Some(f.id.widget)));
-                                self.form_submit(ui, FormEdit::Update { id: f.id, spec });
-                            }
-                        }
-                        Err(e) => self.form_error(ui, e),
-                    }
-                }
-            }
+            "form-properties" => self.apply_form_properties(ui, false),
+            "form-properties-confirm" => self.apply_form_properties(ui, true),
             "form-delete" => {
                 if let Some(f) = self.selected_form() {
                     self.forms.selected = None;
@@ -456,18 +1536,118 @@ impl State {
             "form-duplicate" => {
                 if let Some(f) = self.selected_form() {
                     let mut spec = f.spec;
-                    spec.name = self.new_form_name();
+                    spec.name = self.new_form_name(&spec.label, spec.page);
                     spec.rect.left += 12.;
                     spec.rect.right += 12.;
                     spec.rect.top += 12.;
                     spec.rect.bottom += 12.;
-                    self.forms.pending = Some((spec.page, spec.name.clone(), None));
+                    self.form_pending(spec.page, spec.name.clone(), None, true);
                     self.form_submit(ui, FormEdit::Create(vec![spec]));
                 }
+            }
+            "form-repeat" => {
+                let Some(f) = self.selected_form() else {
+                    return true;
+                };
+                if !f.authorable {
+                    self.form_error(ui, "This field cannot be copied.");
+                    return true;
+                }
+                let all = self
+                    .forms
+                    .records
+                    .values()
+                    .flatten()
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let used = all
+                    .iter()
+                    .map(|field| field.spec.name.clone())
+                    .collect::<Vec<_>>();
+                let specs = viewer_core::sections::repeated(&all, &f.spec, &used);
+                if specs.is_empty() {
+                    self.form_error(
+                        ui,
+                        "No other repeated row needs this field. Use table row labels such as “Member 1 · Name”.",
+                    );
+                    return true;
+                }
+                let first = specs[0].clone();
+                self.form_pending(first.page, first.name, None, true);
+                self.form_submit(ui, FormEdit::Create(specs));
             }
             "form-detect" => {
                 self.form_error(ui, "Preparing field detection…");
                 self.start_form_detection(ui);
+            }
+            "form-export-values" | "form-import-values" => {
+                // An open inline draft commits first, or the read would miss
+                // it and the import could replace it unseen.
+                if self.form_commit_then(ui, action) {
+                    return true;
+                }
+                if action == "form-export-values" {
+                    if self.document.path.is_some() {
+                        self.forms.values_dialog = Some(ValuesDialog::Export);
+                    } else {
+                        self.form_error(ui, "Open a saved PDF to export its values.");
+                    }
+                } else {
+                    self.forms.values_dialog = Some(ValuesDialog::Import);
+                }
+            }
+
+            "form-save-field-map" => {
+                if self.document.path.is_some() {
+                    self.forms.field_map_dialog = Some(FieldMapDialog::Save);
+                } else {
+                    self.form_error(ui, "Open a saved PDF to save its field list.");
+                }
+            }
+            "form-load-field-map" => {
+                if ui.get_can_edit_forms() {
+                    self.forms.field_map_dialog = Some(FieldMapDialog::Load);
+                } else {
+                    self.form_error(ui, "This PDF does not permit new fields.");
+                }
+            }
+            "form-check" => {
+                if self.forms.check_action.is_some() {
+                    // A held save, print, or sign keeps its place.
+                    return true;
+                }
+                if self.form_commit(ui) {
+                    if ui.get_file_busy() {
+                        // The draft commits first. Its Changed event runs the check.
+                        self.forms.issues_shown = true;
+                        ui.set_form_check_summary(
+                            crate::i18n::status(
+                                crate::i18n::locale_for_index(ui.get_form_locale()),
+                                "Checking after the field edit…",
+                            )
+                            .into(),
+                        );
+                        ui.set_form_checking(true);
+                    }
+                    return true;
+                }
+                self.start_check(ui, None);
+            }
+            "form-check-continue" => {
+                let Some(action) = self.forms.check_action.take() else {
+                    return true;
+                };
+                // The reader has seen the problems and chose to go on.
+                self.forms.issues_shown = false;
+                self.forms.issues.clear();
+                ui.set_form_issues(ModelRc::default());
+                ui.set_form_check_summary("".into());
+                ui.set_form_check_action("".into());
+                self.forms.check_skipped = true;
+                self.action(ui, &action);
+                self.forms.check_skipped = false;
+                self.viewport.dirty = true;
+                return true;
             }
             _ => {}
         }
@@ -475,6 +1655,11 @@ impl State {
         true
     }
     pub fn form_select(&mut self, ui: &AppWindow, index: i32) {
+        // A click or keyboard step reveals its field. Internal restoration
+        // after an edit must not move the document or take focus back.
+        self.form_select_inner(ui, index, true);
+    }
+    fn form_select_inner(&mut self, ui: &AppWindow, index: i32, reveal: bool) {
         if ui.get_file_busy() {
             return;
         }
@@ -488,35 +1673,60 @@ impl State {
         else {
             return;
         };
-        if self.forms.selected != Some(f.id) && self.form_commit(ui) {
+        let changed = self.forms.selected != Some(f.id);
+        if changed && self.form_commit(ui) {
             if ui.get_file_busy() {
-                self.forms.pending = Some((f.spec.page, f.spec.name, Some(f.id.widget)));
+                self.form_pending(f.spec.page, f.spec.name, Some(f.id.widget), true);
             }
             return;
         }
-        if self.forms.selected != Some(f.id) {
+        if changed {
             self.forms.drag = None;
             ui.set_form_draft_visible(false);
         }
+        // A new selection replaces any stale pending target.
+        self.forms.pending = None;
+        if changed {
+            // Clear the selection before destroying the old editor. Its blur
+            // must not commit the old draft into the new field.
+            self.forms.selected = None;
+            ui.set_form_selected(false);
+        }
         self.forms.selected = Some(f.id);
+        // Only an explicit selection may take keyboard focus. If the editor
+        // is created during this update, `init` consumes this flag once.
+        let edit_focus = reveal && ui.get_form_mode() == 1 && f.editable && f.spec.kind.is_text();
+        ui.set_form_edit_focus_pending(edit_focus);
         ui.set_form_password(f.password);
-        ui.set_form_selected(true);
         ui.set_form_draw(false);
-        let kind = FieldKind::ALL
-            .iter()
-            .position(|k| *k == f.spec.kind)
-            .unwrap_or(0) as i32;
+        let kind = kind_index(f.spec.kind);
         ui.set_form_kind(kind);
         ui.set_form_value_kind(kind);
         ui.set_form_label(f.spec.label.clone().into());
+        ui.set_form_section(
+            viewer_core::sections::split(&f.spec.label)
+                .map(|(section, _)| section)
+                .unwrap_or("")
+                .into(),
+        );
         ui.set_form_name(f.spec.name.clone().into());
-        ui.set_form_value(f.value.text().into());
+        let locale = crate::i18n::locale_for_index(ui.get_form_locale());
+        let number_preview = (f.spec.kind == FieldKind::Number && !f.value.text().is_empty())
+            .then(|| viewer_core::display_number(&f.value.text(), &f.spec, locale));
+        ui.set_form_value_preview(number_preview.clone().unwrap_or_default().into());
+        ui.set_form_value(number_preview.unwrap_or_else(|| f.value.text()).into());
         ui.set_form_checked(f.value.text() == f.export_value);
         ui.set_form_required(f.spec.required);
         ui.set_form_readonly(f.spec.read_only);
         ui.set_form_options_text(f.spec.options.join("\n").into());
         ui.set_form_group(f.spec.group.clone().into());
         ui.set_form_date(f.spec.date_format.into());
+        ui.set_form_number_format(f.spec.number_format.into());
+        ui.set_form_currency(if f.spec.currency.is_empty() {
+            crate::i18n::text(locale).currency_none
+        } else {
+            f.spec.currency.clone().into()
+        });
         ui.set_form_decimals(f.spec.decimals.to_string().into());
         ui.set_form_editable(f.editable);
         ui.set_form_authorable(f.authorable);
@@ -554,18 +1764,30 @@ impl State {
             if !f.reason.is_empty() {
                 f.reason
             } else if f.spec.review {
-                "Review this detected field: confirm its type and rectangle.".into()
+                "Review this detected field: check its name and type, then confirm.".into()
             } else {
-                format!("{} · page {}", f.spec.kind.label(), f.spec.page + 1)
+                format!(
+                    "{} · page {}",
+                    crate::i18n::kind_label(
+                        crate::i18n::locale_for_index(ui.get_form_locale()),
+                        f.spec.kind
+                    ),
+                    f.spec.page + 1
+                )
             },
         );
-        if self.viewport.current_page != f.spec.page {
+        if reveal && self.viewport.current_page != f.spec.page {
             self.navigate(ui, f.spec.page);
         }
+        // Navigation rebuilds the layout in Single or Facing mode, so place
+        // the editor after it. No editor is visible yet when the field
+        // changed, because `form-selected` was cleared above.
         self.form_overlays(ui);
-        if ui.get_form_mode() == 1 && f.spec.kind.is_text() {
+        ui.set_form_selected(true);
+        if edit_focus {
             ui.set_form_focus(ui.get_form_focus().wrapping_add(1));
         }
+        self.rebuild_browser(ui);
     }
     fn form_navigate(&mut self, ui: &AppWindow, previous: bool, entering: bool, review: bool) {
         let page = self.forms.navigation.map_or_else(
@@ -704,7 +1926,7 @@ impl State {
             if selected {
                 values.push(v.clone());
             }
-            self.forms.pending = Some((f.spec.page, f.spec.name, Some(f.id.widget)));
+            self.form_pending(f.spec.page, f.spec.name, Some(f.id.widget), false);
             self.form_submit(
                 ui,
                 FormEdit::SetValue {
@@ -929,7 +2151,7 @@ impl State {
             match self.selected_spec(ui, None) {
                 Ok(mut spec) => {
                     spec.page = page;
-                    spec.name = self.new_form_name();
+                    spec.name = self.new_form_name(&spec.label, page);
                     spec.rect = TextRect {
                         left: sx.min(ex),
                         top: sy.min(ey),
@@ -940,7 +2162,7 @@ impl State {
                         self.form_error(ui, e);
                         return;
                     }
-                    self.forms.pending = Some((page, spec.name.clone(), None));
+                    self.form_pending(page, spec.name.clone(), None, true);
                     self.form_submit(ui, FormEdit::Create(vec![spec]));
                 }
                 Err(e) => self.form_error(ui, e),
@@ -992,7 +2214,7 @@ impl State {
                     f.export_value.clone()
                 };
                 ui.set_form_checked(text != "Off");
-                self.forms.pending = Some((f.spec.page, f.spec.name.clone(), Some(f.id.widget)));
+                self.form_pending(f.spec.page, f.spec.name.clone(), Some(f.id.widget), false);
                 self.form_submit(
                     ui,
                     FormEdit::SetValue {
@@ -1073,7 +2295,7 @@ impl State {
                 r.top += dy;
                 r.bottom += dy;
             }
-            self.forms.pending = Some((spec.page, spec.name.clone(), None));
+            self.form_pending(spec.page, spec.name.clone(), None, false);
             self.form_submit(ui, FormEdit::Update { id: f.id, spec });
         }
     }
@@ -1105,21 +2327,57 @@ impl State {
                 operation,
                 count,
                 review_pages,
+                cached_pages,
             } if *document == self.document.document && *operation == self.editor.operation => {
                 ui.set_file_busy(false);
                 ui.set_form_detecting(false);
                 self.forms.review_pages = review_pages.iter().copied().collect();
-                self.form_error(
-                    ui,
-                    if review_pages.is_empty() && *count > 0 {
-                        format!("Created {count} fields. Click a field on the page to type in it.")
+                let existing = self.forms.detection_existing;
+                let scanned = self.forms.detection_pages.len().max(1);
+
+                let cache_note = if *cached_pages >= scanned {
+                    " Reused cached results; no page recognition was needed.".to_string()
+                } else if *cached_pages > 0 {
+                    format!(
+                        " Reused cached results for {} page{}.",
+                        cached_pages,
+                        if *cached_pages == 1 { "" } else { "s" }
+                    )
+                } else {
+                    String::new()
+                };
+                let message = if *count == 0 {
+                    if existing > 0 {
+                        let amount = if self.forms.detection_existing_complete {
+                            existing.to_string()
+                        } else {
+                            format!("at least {existing}")
+                        };
+                        format!(
+                            "No new fields found. {amount} existing {} kept on the checked {}. Draw one manually if needed.",
+                            if existing == 1 {
+                                "field is"
+                            } else {
+                                "fields are"
+                            },
+                            if scanned == 1 { "page" } else { "pages" }
+                        )
+                    } else if scanned == 1 {
+                        "No new fields found on this page. Draw one manually, or use a page range or Whole document.".into()
                     } else {
                         format!(
-                            "Created {count} fields. {} page(s) need review.",
-                            review_pages.len()
+                            "No new fields found on {scanned} pages. Existing fields are kept; draw one manually if needed."
                         )
-                    },
-                );
+                    }
+                } else if review_pages.is_empty() {
+                    format!("Created {count} fields. Click a field on the page to type in it.")
+                } else {
+                    format!(
+                        "Created {count} fields. {} page(s) need review.",
+                        review_pages.len()
+                    )
+                };
+                self.form_error(ui, format!("{message}{cache_note}"));
                 if let Some(page) = review_pages.first() {
                     self.forms.review_only = true;
                     self.navigate(ui, *page);
@@ -1134,27 +2392,276 @@ impl State {
                     ui.set_signature_visible(false);
                     self.signature_reset(ui);
                 }
-                if self.forms.pending.is_none() {
-                    self.forms.pending = self
-                        .selected_form()
-                        .map(|f| (f.spec.page, f.spec.name, Some(f.id.widget)));
+                let browser_target = self.forms.browser_pending.take();
+                if browser_target.is_none()
+                    && self.forms.pending.is_none()
+                    && let Some(f) = self.selected_form()
+                {
+                    self.form_pending(f.spec.page, f.spec.name, Some(f.id.widget), false);
                 }
                 self.forms.records.clear();
                 self.forms.wanted.clear();
                 self.forms.selected = None;
                 ui.set_form_selected(false);
+                ui.set_form_edit_focus_pending(false);
+                self.forms.browser.clear();
+                self.forms.browser_loaded = false;
+                self.forms.browser_partial = false;
+                self.rebuild_browser(ui);
                 self.forms.last_surfaces.borrow_mut().clear();
                 ui.set_form_surfaces(ModelRc::default());
+                if let Some((page, name, rect)) = browser_target {
+                    self.forms.pending = Some(PendingSelection {
+                        page,
+                        name,
+                        widget: None,
+                        reveal: true,
+                    });
+                    self.forms.wanted.clear();
+                    self.form_zoom_to(ui, page, rect);
+                    self.rebuild_browser(ui);
+                }
+                if self.forms.issues_shown {
+                    // The list must show the new revision, so a field that is
+                    // now fixed leaves the list at once.
+                    self.engine
+                        .check_forms(self.document.document, self.editor.revision);
+                    ui.set_form_checking(true);
+                }
+                true
+            }
+            Event::FormValues {
+                document,
+                revision,
+                fields,
+                complete,
+                truncated,
+            } if *document == self.document.document => {
+                if *revision != self.editor.revision {
+                    // An edit landed after the request. Ask again once for the
+                    // new revision so the file never mixes revisions.
+                    let mapping =
+                        self.forms.field_map_save.is_some() || self.forms.field_map_load.is_some();
+                    if mapping {
+                        if !self.forms.field_map_stale {
+                            self.forms.field_map_stale = true;
+                            self.engine
+                                .form_values(self.document.document, self.editor.revision);
+                        } else {
+                            self.forms.field_map_save = None;
+                            self.forms.field_map_load = None;
+                            self.form_error(
+                                ui,
+                                "The document changed while its field list was read. Try again.",
+                            );
+                        }
+                    } else if !self.forms.values_stale {
+                        self.forms.values_stale = true;
+                        self.engine
+                            .form_values(self.document.document, self.editor.revision);
+                    } else {
+                        self.forms.values_export = None;
+                        self.forms.values_import = None;
+                        self.form_error(
+                            ui,
+                            "The document changed while its values were read. Try again.",
+                        );
+                    }
+                    return true;
+                }
+                self.forms.field_map_stale = false;
+                self.forms.values_stale = false;
+                if let Some(path) = self.forms.field_map_save.take() {
+                    let text = encode_field_map(fields);
+                    let count = fields.iter().filter(|field| layout_field(field)).count();
+                    let mut message = match std::fs::write(&path, text) {
+                        Ok(()) => format!(
+                            "Saved {} to {}.",
+                            plural(count, "field", "fields"),
+                            path.file_name().unwrap_or_default().to_string_lossy()
+                        ),
+                        Err(error) => {
+                            self.form_error(
+                                ui,
+                                format!("Could not write {}: {error}", path.display()),
+                            );
+                            return true;
+                        }
+                    };
+                    if count < fields.len() {
+                        message.push_str(" Password and multi-select fields are not saved.");
+                    }
+                    if !*complete {
+                        message.push_str(" Some pages could not be read.");
+                    }
+                    self.form_error(ui, message);
+                    return true;
+                }
+                if let Some(specs) = self.forms.field_map_load.take() {
+                    self.apply_field_map(ui, specs, fields);
+                    return true;
+                }
+                if let Some(path) = self.forms.values_export.take() {
+                    let rows = viewer_core::sheet::export_rows(fields);
+                    let mut message =
+                        match std::fs::write(&path, viewer_core::sheet::export(fields)) {
+                            Ok(()) => format!(
+                                "Exported {} to {}.",
+                                plural(rows, "value", "values"),
+                                path.file_name().unwrap_or_default().to_string_lossy()
+                            ),
+                            Err(error) => {
+                                self.form_error(
+                                    ui,
+                                    format!("Could not write {}: {error}", path.display()),
+                                );
+                                return true;
+                            }
+                        };
+                    if !*complete {
+                        message.push_str(" Some pages could not be read.");
+                    }
+                    if *truncated {
+                        message.push_str(" The form has more fields than one file can hold.");
+                    }
+                    self.form_error(ui, message);
+                } else if let Some(text) = self.forms.values_import.take() {
+                    match viewer_core::sheet::import(fields, &text) {
+                        Ok(plan) => {
+                            self.form_error(ui, import_report(&plan, *truncated, *complete));
+                            if !plan.values.is_empty() {
+                                self.form_submit(ui, FormEdit::SetValues(plan.values));
+                            }
+                        }
+                        Err(message) => self.form_error(ui, message),
+                    }
+                }
+                true
+            }
+            Event::FormIssues {
+                document,
+                revision,
+                issues,
+                scanned,
+                complete,
+                truncated,
+            } if *document == self.document.document => {
+                if *revision != self.editor.revision {
+                    // An edit landed after the request. Ask again for the new
+                    // revision so the list is never stale.
+                    self.engine
+                        .check_forms(self.document.document, self.editor.revision);
+                    return true;
+                }
+                ui.set_form_checking(false);
+                ui.set_file_busy(false);
+                let held = self.forms.check_action.take();
+                let mut problems = issues.clone();
+                // Signing fills the selected signature field. It counts as
+                // done for this check, and every other field must pass.
+                if held.as_deref() == Some("certificate-select")
+                    && let Some(f) = self.selected_form()
+                {
+                    problems.retain(|i| !(i.page == f.spec.page && i.name == f.spec.name));
+                }
+                if problems.is_empty() && held.is_some() && !*complete {
+                    // The check could not read every page. Keep the save,
+                    // print, or sign on hold and say why.
+                    self.forms.issues.clear();
+                    self.forms.issues_shown = true;
+                    self.forms.check_action = held;
+                    ui.set_form_issues(ModelRc::default());
+                    ui.set_form_issue_focus(-1);
+                    ui.set_form_check_action(
+                        check_action_label(
+                            crate::i18n::locale_for_index(ui.get_form_locale()),
+                            self.forms.check_action.as_deref(),
+                        )
+                        .into(),
+                    );
+                    ui.set_form_check_summary(
+                        crate::i18n::status(
+                            crate::i18n::locale_for_index(ui.get_form_locale()),
+                            "The check could not read every page. The action is on hold. Continue only if you are sure.",
+                        )
+                        .into(),
+                    );
+                    self.open_form_panel(ui);
+                    self.form_error(ui, "Some pages could not be read.");
+                    ui.set_file_message("".into());
+                    self.viewport.dirty = true;
+                    return true;
+                }
+                if problems.is_empty() {
+                    self.forms.issues.clear();
+                    self.forms.issues_shown = false;
+                    ui.set_form_issues(ModelRc::default());
+                    ui.set_form_issue_focus(-1);
+                    ui.set_form_check_action("".into());
+                    ui.set_form_check_summary(
+                        crate::i18n::status(
+                            crate::i18n::locale_for_index(ui.get_form_locale()),
+                            &if *complete {
+                                format!("The form is complete. Checked {scanned} pages.")
+                            } else {
+                                "No problems found on the pages that could be read.".to_string()
+                            },
+                        )
+                        .into(),
+                    );
+                    ui.set_file_message("".into());
+                    if let Some(action) = held {
+                        self.forms.check_skipped = true;
+                        self.action(ui, &action);
+                        self.forms.check_skipped = false;
+                    }
+                    return true;
+                }
+                self.forms.issues = problems;
+                self.forms.issues_shown = true;
+                self.forms.check_action = held;
+                ui.set_file_message("".into());
+                ui.set_form_check_action(
+                    check_action_label(
+                        crate::i18n::locale_for_index(ui.get_form_locale()),
+                        self.forms.check_action.as_deref(),
+                    )
+                    .into(),
+                );
+                // A gated save, print, or sign must show its problems even if
+                // the reader started it with the form panel closed.
+                if self.forms.check_action.is_some() {
+                    self.open_form_panel(ui);
+                }
+                // Keep a panel the user closed closed; the list is there when
+                // it is opened again.
+                ui.set_form_issue_focus(-1);
+                self.set_issue_rows(ui);
+                ui.set_form_check_summary(
+                    issue_summary(
+                        crate::i18n::locale_for_index(ui.get_form_locale()),
+                        &self.forms.issues,
+                        *complete,
+                        *truncated,
+                    )
+                    .into(),
+                );
+                self.viewport.dirty = true;
                 true
             }
             Event::ReviewCount {
                 document,
                 revision,
                 count,
+                catalog,
                 complete,
             } if *document == self.document.document && *revision == self.editor.revision => {
                 ui.set_form_review_count(*count as i32);
                 ui.set_form_review_partial(!*complete);
+                self.forms.browser = catalog.clone();
+                self.forms.browser_loaded = true;
+                self.forms.browser_partial = !*complete;
+                self.rebuild_browser(ui);
                 true
             }
             Event::Forms {
@@ -1167,6 +2674,9 @@ impl State {
                 && self.forms.wanted.contains(page) =>
             {
                 self.forms.records.insert(*page, fields.clone());
+                if !self.forms.browser_loaded {
+                    self.rebuild_browser(ui);
+                }
                 // Opening Form on a page with no fields starts detection for
                 // that page once its (empty) field list is known.
                 if self.forms.auto_detect_page == Some(*page) {
@@ -1180,28 +2690,44 @@ impl State {
                         self.start_detection_pages(ui, vec![*page]);
                     }
                 }
-                if let Some((p, name, widget)) = &self.forms.pending
-                    && let Some(index) = self.forms.records.values().flatten().position(|f| {
-                        f.spec.page == *p
-                            && widget.map_or_else(
-                                || {
-                                    f.spec.name == *name
-                                        || (f.spec.kind == FieldKind::Radio
-                                            && f.export_value == *name)
-                                },
-                                |id| f.id.widget == id,
-                            )
-                    })
-                {
+                if self.forms.pending.is_some() && ui.get_form_mode() == 0 {
                     self.forms.pending = None;
-                    self.form_select(ui, index as i32);
+                }
+                if let Some(pending) = self.forms.pending.clone()
+                    && ui.get_form_mode() > 0
+                    && !ui.get_file_busy()
+                    && *page == pending.page
+                {
+                    let index = self
+                        .forms
+                        .records
+                        .values()
+                        .flatten()
+                        .position(|f| {
+                            f.spec.page == pending.page
+                                && pending.widget.is_some_and(|id| f.id.widget == id)
+                        })
+                        .or_else(|| {
+                            self.forms.records.values().flatten().position(|f| {
+                                f.spec.page == pending.page
+                                    && (f.spec.name == pending.name
+                                        || (f.spec.kind == FieldKind::Radio
+                                            && f.export_value == pending.name))
+                            })
+                        });
+                    // The target page is loaded. If the field is gone, do
+                    // not keep a pending selection that blocks later actions.
+                    self.forms.pending = None;
+                    if let Some(index) = index {
+                        self.form_select_inner(ui, index as i32, pending.reveal);
+                    }
                 }
                 self.form_overlays(ui);
                 if self.forms.pending.is_none()
                     && let Some(spec) = self.forms.pending_properties.take()
                     && let Some(f) = self.selected_form()
                 {
-                    self.forms.pending = Some((f.spec.page, f.spec.name, Some(f.id.widget)));
+                    self.form_pending(f.spec.page, f.spec.name, Some(f.id.widget), false);
                     self.form_submit(ui, FormEdit::Update { id: f.id, spec });
                     return true;
                 }
@@ -1231,6 +2757,10 @@ impl State {
             } if *document == self.document.document => {
                 ui.set_form_detecting(false);
                 ui.set_digital_signing(false);
+                ui.set_form_checking(false);
+                ui.set_form_check_action("".into());
+                self.forms.check_action = None;
+                self.forms.check_skipped = false;
                 self.forms.signature_pending = false;
                 self.forms.pending_action = None;
                 self.forms.pending = None;
@@ -1246,7 +2776,7 @@ impl State {
                     .flatten()
                     .position(|f| Some(f.id) == self.forms.selected && !f.spec.kind.is_text())
                 {
-                    self.form_select(ui, index as i32);
+                    self.form_select_inner(ui, index as i32, false);
                 }
                 self.form_error(ui, message.clone());
                 false
@@ -1264,7 +2794,16 @@ impl State {
             self.forms.review_requested = Some(request);
             self.engine.review_count(request.0, request.1);
         }
-        let wanted = pages.iter().copied().take(16).collect::<Vec<_>>();
+        let mut wanted = pages.iter().copied().take(16).collect::<Vec<_>>();
+        // A pending edit may target a page that just scrolled out of view.
+        // Load that page so the selection can be restored without moving the
+        // document back to it.
+        if let Some(pending) = &self.forms.pending
+            && !wanted.contains(&pending.page)
+            && wanted.len() < 16
+        {
+            wanted.push(pending.page);
+        }
         if wanted != self.forms.wanted {
             let selected_page = self.forms.selected.map(|id| id.page);
             self.forms
@@ -1278,6 +2817,46 @@ impl State {
     }
     fn form_overlays(&self, ui: &AppWindow) {
         let scale = self.viewport.zoom * 96. / 72.;
+        // The page editor is positioned from these values. It lives outside
+        // the repeated overlay model, so loading more pages never recreates
+        // it and cannot scroll the document back to it.
+        let selected = self.forms.selected.and_then(|id| {
+            self.forms
+                .records
+                .values()
+                .flatten()
+                .enumerate()
+                .find(|(_, f)| f.id == id)
+                .and_then(|(index, f)| {
+                    // In single or facing view, other pages have a zero-size
+                    // entry. The field is not on screen, so it has no editor.
+                    let p = self
+                        .viewport
+                        .layout
+                        .pages
+                        .get(f.spec.page)
+                        .filter(|p| p.width > 0.0)?;
+                    let r = f.spec.rect;
+                    Some((
+                        index as i32,
+                        p.x + r.left * scale,
+                        p.y + r.top * scale,
+                        (r.right - r.left) * scale,
+                        (r.bottom - r.top) * scale,
+                    ))
+                })
+        });
+        if selected.is_none() && ui.get_form_edit_focus_pending() {
+            // The selected field left the layout (view mode or page change).
+            // Drop a focus request that cannot be used now; a later restore
+            // must not take focus.
+            ui.set_form_edit_focus_pending(false);
+        }
+        ui.set_form_edit_index(selected.map_or(-1, |s| s.0));
+        ui.set_form_edit_x(selected.map_or(0., |s| s.1));
+        ui.set_form_edit_y(selected.map_or(0., |s| s.2));
+        ui.set_form_edit_w(selected.map_or(0., |s| s.3));
+        ui.set_form_edit_h(selected.map_or(0., |s| s.4));
         let surfaces = self
             .forms
             .records
@@ -1285,7 +2864,12 @@ impl State {
             .flatten()
             .enumerate()
             .filter_map(|(i, f)| {
-                let p = self.viewport.layout.pages.get(f.spec.page)?;
+                let p = self
+                    .viewport
+                    .layout
+                    .pages
+                    .get(f.spec.page)
+                    .filter(|p| p.width > 0.0)?;
                 let r = f.spec.rect;
                 Some(FormSurface {
                     index: i as i32,
@@ -1296,14 +2880,7 @@ impl State {
                     label: f.spec.label.as_str().into(),
                     selected: Some(f.id) == self.forms.selected,
                     review: f.spec.review,
-                    kind: FieldKind::ALL
-                        .iter()
-                        .position(|k| *k == f.spec.kind)
-                        .unwrap_or(0) as i32,
-                    value: f.value.text().into(),
-                    checked: f.value.text() == f.export_value,
-                    editable: f.editable,
-                    password: f.password,
+                    kind: kind_index(f.spec.kind),
                 })
             })
             .collect::<Vec<_>>();
@@ -1339,6 +2916,17 @@ impl State {
         if pages.is_empty() || pages.len() > 100 {
             return;
         }
+        // Remember the scope and the fields we already know about. Detection
+        // never recreates existing fields, so a zero result with existing
+        // fields needs to say that instead of just "0 fields".
+        self.forms.detection_pages = pages.clone();
+        self.forms.detection_existing = pages
+            .iter()
+            .filter_map(|p| self.forms.records.get(p))
+            .map(Vec::len)
+            .sum();
+        self.forms.detection_existing_complete =
+            pages.iter().all(|p| self.forms.records.contains_key(p));
         if !ui.get_can_copy() || !ui.get_can_edit_forms() {
             self.form_error(
                 ui,
@@ -1356,12 +2944,63 @@ impl State {
             self.editor.revision,
             self.editor.operation,
             self.viewport.generation + 1,
-            pages,
+            pages.clone(),
         );
         if accepted {
             ui.set_file_busy(true);
             ui.set_form_detecting(true);
             self.form_error(ui,"Recognizing fields locally… Cancel before installation to leave the PDF unchanged.");
         }
+    }
+}
+
+#[cfg(test)]
+mod field_map_tests {
+    use super::*;
+
+    #[test]
+    fn saved_field_maps_keep_local_format_metadata() {
+        let field = FormField {
+            id: FieldRef {
+                field: 1,
+                widget: 1,
+                page: 0,
+            },
+            spec: FieldSpec {
+                page: 0,
+                name: "total".into(),
+                label: "Total".into(),
+                kind: FieldKind::Number,
+                rect: TextRect {
+                    left: 20.,
+                    top: 20.,
+                    right: 180.,
+                    bottom: 44.,
+                },
+                required: false,
+                read_only: false,
+                options: vec![],
+                group: String::new(),
+                review: false,
+                date_format: "DD.MM.YYYY".into(),
+                number_format: "1.234,56".into(),
+                currency: "EUR".into(),
+                decimals: 2,
+            },
+            value: FormValue::Text("1234.50".into()),
+            export_values: vec![],
+            export_value: "Yes".into(),
+            editable: true,
+            signable: false,
+            authorable: true,
+            reason: String::new(),
+            detection: None,
+            password: false,
+            multi_select: false,
+        };
+        let decoded = decode_field_map(&encode_field_map(&[field])).unwrap();
+        assert_eq!(decoded[0].date_format, "DD.MM.YYYY");
+        assert_eq!(decoded[0].number_format, "1.234,56");
+        assert_eq!(decoded[0].currency, "EUR");
     }
 }

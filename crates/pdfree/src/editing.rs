@@ -421,9 +421,26 @@ impl State {
                 ui.set_file_message("Enter to save and rename • Escape to cancel".into());
                 ui.invoke_focus_rename();
             }
-            "save" => self.save(ui),
-            "save-as" if ui.get_ready() => self.editor.save_dialog = true,
-            "print" if ui.get_ready() => self.print(ui),
+            // Save, save as, and print wait for the form completion check.
+            // A complete form, or a document without fields, runs the action
+            // when the check result arrives.
+            "save" => {
+                if !self.form_gate(ui, "save") {
+                    self.save(ui);
+                }
+            }
+            "save-as" if ui.get_ready() => {
+                if !self.form_gate(ui, "save-as") {
+                    self.editor.save_dialog = true;
+                }
+            }
+            "print" if ui.get_ready() => {
+                if !self.form_gate(ui, "print") {
+                    self.print(ui);
+                }
+            }
+            // Undo and redo keep the reader where it is. The engine reports
+            // no focus page for history steps.
             "undo" if ui.get_can_undo() => self.submit_edit(ui, EditCommand::Undo),
             "redo" if ui.get_can_redo() => self.submit_edit(ui, EditCommand::Redo),
             "page-tools" if ui.get_ready() => {
@@ -677,7 +694,11 @@ impl State {
                     self.viewport.zoom,
                     (ui.get_view_width() - 14.0).max(1.0),
                 );
-                self.navigate(ui, (*focus_page).min(info.pages - 1));
+                // A missing focus page means the edit keeps the current view:
+                // history steps and form edits.
+                if let Some(focus_page) = focus_page {
+                    self.navigate(ui, (*focus_page).min(info.pages - 1));
+                }
                 self.viewport.previous_view = None;
                 self.viewport.dirty = true;
                 self.render.render_error = None;

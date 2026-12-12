@@ -461,8 +461,16 @@ pub(crate) fn page(doc: &PdfDocument, index: usize) -> Result<Vec<FormField>> {
             },
             review: integer(&o, "PDFreeReview")? != 0,
             date_format: match string(&f, "PDFreeDate")? {
-                s if !s.is_empty() => s,
+                s if viewer_core::is_date_format(&s) => s,
                 _ => crate::constants::DEFAULT_DATE_FORMAT.into(),
+            },
+            number_format: match string(&f, "PDFreeNumberFormat")? {
+                s if viewer_core::is_number_format(&s) => s,
+                _ => crate::constants::DEFAULT_NUMBER_FORMAT.into(),
+            },
+            currency: match string(&f, "PDFreeCurrency")? {
+                s if viewer_core::is_currency(&s) || s.is_empty() => s,
+                _ => String::new(),
             },
             decimals: f
                 .get_dict("PDFreeDecimals")
@@ -555,6 +563,8 @@ pub(crate) fn metadata(doc: &PdfDocument, o: &mut PdfObject, s: &FieldSpec) -> R
     put_text(doc, o, "TU", &s.label)?;
     put_text(doc, o, "PDFreeType", s.kind.label())?;
     put_text(doc, o, "PDFreeDate", &s.date_format)?;
+    put_text(doc, o, "PDFreeNumberFormat", &s.number_format)?;
+    put_text(doc, o, "PDFreeCurrency", &s.currency)?;
     put_int(doc, o, "PDFreeDecimals", i32::from(s.decimals))?;
     put_int(doc, o, "PDFreeReview", i32::from(s.review))?;
     Ok(())
@@ -1134,6 +1144,23 @@ pub(crate) fn apply(doc: &mut PdfDocument, edit: &FormEdit) -> Result<usize> {
             Ok(specs[0].page)
         }
         FormEdit::SetValue { id, value } => set_value(doc, *id, value, true),
+        FormEdit::SetValues(values) => {
+            if values.is_empty() {
+                return Err("There are no values to apply.".into());
+            }
+            if values.len() > crate::constants::MAX_SHEET_FIELDS {
+                return Err(format!(
+                    "Apply at most {} values at a time.",
+                    crate::constants::MAX_SHEET_FIELDS
+                ));
+            }
+            // One command sets the whole file, so the import is one undo step.
+            let mut page = 0;
+            for value in values {
+                page = set_value(doc, value.id, &value.value, true)?;
+            }
+            Ok(page)
+        }
         FormEdit::Confirm(id) => {
             let f = locate(doc, *id)?;
             if !f.authorable {

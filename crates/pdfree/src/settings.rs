@@ -14,6 +14,8 @@ pub struct UiSettings {
     pub bookmarks_width: f32,
     pub form_width: f32,
     pub dark_mode: bool,
+    pub high_contrast: bool,
+    pub locale: String,
 }
 
 impl Default for UiSettings {
@@ -25,6 +27,8 @@ impl Default for UiSettings {
             bookmarks_width: 230.0,
             form_width: 300.0,
             dark_mode: false,
+            high_contrast: false,
+            locale: "en-US".into(),
         }
     }
 }
@@ -64,6 +68,17 @@ pub fn load() -> UiSettings {
         bookmarks_width: number("bookmarks_width", defaults.bookmarks_width).clamp(160.0, 420.0),
         form_width: number("form_width", defaults.form_width).clamp(240.0, 480.0),
         dark_mode: flag("dark_mode", defaults.dark_mode),
+        high_contrast: flag("high_contrast", defaults.high_contrast),
+        locale: value
+            .get("locale")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+            .filter(|locale| {
+                crate::i18n::UI_LOCALES
+                    .iter()
+                    .any(|candidate| candidate.code() == locale)
+            })
+            .unwrap_or(defaults.locale),
     }
 }
 
@@ -79,6 +94,8 @@ pub fn save(settings: &UiSettings) {
         "bookmarks_width": settings.bookmarks_width,
         "form_width": settings.form_width,
         "dark_mode": settings.dark_mode,
+        "high_contrast": settings.high_contrast,
+        "locale": settings.locale,
     });
     let _ = std::fs::write(&path, value.to_string());
 }
@@ -90,6 +107,18 @@ pub fn apply(ui: &AppWindow, settings: &UiSettings) {
     ui.set_bookmarks_width(settings.bookmarks_width);
     ui.set_form_width(settings.form_width);
     ui.set_dark_mode(settings.dark_mode);
+    ui.set_high_contrast(settings.high_contrast);
+    let locale = viewer_core::Locale::from_code(&settings.locale);
+    ui.set_form_locale(
+        crate::i18n::UI_LOCALES
+            .iter()
+            .position(|candidate| *candidate == locale)
+            .unwrap_or(0) as i32,
+    );
+    ui.set_form_number_format(locale.number_format().into());
+    ui.set_form_date(locale.date_format().into());
+    crate::i18n::apply(ui, locale);
+    ui.set_form_currency(crate::i18n::text(locale).currency_none);
 }
 
 pub fn snapshot(ui: &AppWindow) -> UiSettings {
@@ -100,5 +129,9 @@ pub fn snapshot(ui: &AppWindow) -> UiSettings {
         bookmarks_width: ui.get_bookmarks_width(),
         form_width: ui.get_form_width(),
         dark_mode: ui.get_dark_mode(),
+        high_contrast: ui.get_high_contrast(),
+        locale: crate::i18n::locale_for_index(ui.get_form_locale())
+            .code()
+            .into(),
     }
 }

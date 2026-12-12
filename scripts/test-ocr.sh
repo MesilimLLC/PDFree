@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# Install a private Tesseract with the pinned English model and run the OCR
+# tests. Supported on Linux x86_64/aarch64 and macOS x86_64/arm64.
+set -euo pipefail
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+ocr_dir=${PDFREE_OCR_DIR:-"$root/.tools/ocr"}
+# Symlinks need an absolute target even when the caller passes a relative
+# PDFREE_OCR_DIR.
+if [[ "$ocr_dir" != /* ]]; then
+    ocr_dir="$PWD/$ocr_dir"
+fi
+lock="$root/assets/forms-tools.lock.json"
+micromamba="$root/.tools/bin/micromamba"
+
+hash_file() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | cut -d' ' -f1
+    else
+        shasum -a 256 "$1" | cut -d' ' -f1
+    fi
+}
+
+if [[ ! -x "$ocr_dir/env/bin/tesseract" ]]; then
+    command -v curl >/dev/null || { echo 'curl is required.' >&2; exit 1; }
+    case "$(uname -s)-$(uname -m)" in
+        Linux-x86_64) platform=linux-64 ;;
+        Linux-aarch64 | Linux-arm64) platform=linux-aarch64 ;;
+        Darwin-x86_64) platform=osx-64 ;;
+        Darwin-arm64) platform=osx-arm64 ;;
+        *)
+            echo "Unsupported platform: $(uname -s) $(uname -m)" >&2
+            exit 1
+            ;;
+    esac
+    if [[ ! -x "$micromamba" ]]; then
+        echo "Downloading micromamba..."
+        mkdir -p "$root/.tools"
+        curl -Ls "https://micro.mamba.pm/api/micromamba/$platform/latest" |
+            tar -xj -C "$root/.tools" bin/micromamba
+    fi
+    "$micromamba" --version
+    echo "Installing Tesseract 5.5.0 into $ocr_dir..."
+    MAMBA_ROOT_PREFIX="$root/.tools/mamba" "$micromamba" create -y \
+        -p "$ocr_dir/env" -c conda-forge tesseract=5.5.0 >/dev/null
+fi
+
+mkdir -p "$ocr_dir/tessdata"
+if [[ -L "$ocr_dir/tesseract.exe" || ! -e "$ocr_dir/tesseract.exe" ]]; then
+    ln -sfn "$ocr_dir/env/bin/tesseract" "$ocr_dir/tesseract.exe"
+fi
+if [[ -L "$ocr_dir/tessdata/configs" ]]; then
+    ln -sfn "$ocr_dir/env/share/tessdata/configs" "$ocr_dir/tessdata/configs"
+elif [[ ! -d "$ocr_dir/tessdata/configs" ]]; then
+    ln -s "$ocr_dir/env/share/tessdata/configs" "$ocr_dir/tessdata/configs"
+fi
+
+command -v python3 >/dev/null || { echo 'python3 is required.' >&2; exit 1; }
+read -r model_url model_sha tsv_sha < <(python3 - "$lock" <<'PY'
+import json, sys
+lock = json.load(open(sys.argv[1]))
+print(
+    lock["english"]["url"],
+    lock["english"]["sha256"].lower(),
+    lock["runtime_files"]["tessdata/configs/tsv"].lower(),
+)
+PY
+)
+model="$ocr_dir/tessdata/eng.traineddata"
+have=
+if [[ -f "$model" ]]; then
+    have=$(hash_file "$model")
+fi
+if [[ "$have" != "$model_sha" ]]; then
+    echo "Downloading the pinned English OCR model..."
+    command -v curl >/dev/null || { echo 'curl is required.' >&2; exit 1; }
+    curl -LfsS "$model_url" -o "$model"
+    have=$(hash_file "$model")
+fi
+if [[ "$have" != "$model_sha" ]]; then
+    echo "English model checksum mismatch: $model" >&2
+    exit 1
+fi
+if [[ ! -f "$ocr_dir/tessdata/configs/tsv" ]]; then
+    echo "Missing the tsv config in $ocr_dir/tessdata/configs." >&2
+    exit 1
+fi
+if [[ "$(hash_file "$ocr_dir/tessdata/configs/tsv")" != "$tsv_sha" ]]; then
+    echo "tsv config checksum mismatch: $ocr_dir/tessdata/configs/tsv" >&2
+    exit 1
+fi
+
+"$ocr_dir/tesseract.exe" --version
+echo "OCR worker: $ocr_dir"
+cd "$root"
+PDFREE_OCR_DIR="$ocr_dir" cargo test -p pdf-engine --test detection --test detection_quality -- --test-threads=1

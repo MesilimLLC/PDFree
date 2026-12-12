@@ -4,6 +4,7 @@ mod app;
 #[cfg(test)]
 mod capture;
 mod features;
+mod i18n;
 mod settings;
 mod trace;
 
@@ -30,6 +31,16 @@ enum DialogResult {
         document: u64,
         kind: app::ToolDialog,
         paths: Vec<PathBuf>,
+    },
+    Values {
+        document: u64,
+        kind: app::ValuesDialog,
+        path: Option<PathBuf>,
+    },
+    FieldMap {
+        document: u64,
+        kind: app::FieldMapDialog,
+        path: Option<PathBuf>,
     },
 }
 
@@ -88,36 +99,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let Some(ui) = action_ui.upgrade() else {
             return;
         };
-        if action == "certificate-select" {
-            if action_state.borrow().dialog_open
-                || !action_state.borrow().certificate_can_import(&ui)
-            {
-                return;
-            }
-            let document = action_state.borrow().document.document;
-            action_state.borrow_mut().dialog_open = true;
-            let send = dialog_send.clone();
-            std::thread::spawn(move || {
-                let certificate = rfd::FileDialog::new()
-                    .set_title("Choose signing certificate")
-                    .add_filter("PKCS#12 certificate", &["pfx", "p12"])
-                    .pick_file();
-                let target = if certificate.is_some() {
-                    rfd::FileDialog::new()
-                        .set_title("Save signed PDF as a new file")
-                        .add_filter("PDF document", &["pdf"])
-                        .set_file_name("signed.pdf")
-                        .save_file()
-                } else {
-                    None
-                };
-                let _ = send.send(DialogResult::Certificate {
-                    document,
-                    certificate,
-                    target,
-                });
-            });
-        } else if action == "signature-import" {
+        if action == "signature-import" {
             if action_state.borrow().dialog_open
                 || ui.get_file_busy()
                 || !action_state.borrow().signature_can_import()
@@ -203,11 +185,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             form_state.borrow_mut().form_select(&ui, index);
         }
     });
+    let browser_state = state.clone();
+    let browser_ui = ui.as_weak();
+    ui.on_form_browser_select(move |page, name| {
+        if let Some(ui) = browser_ui.upgrade() {
+            browser_state
+                .borrow_mut()
+                .form_browser_select(&ui, page, name.as_str());
+        }
+    });
     let form_state = state.clone();
     let form_ui = ui.as_weak();
     ui.on_form_option(move |index, selected| {
         if let Some(ui) = form_ui.upgrade() {
             form_state.borrow_mut().form_option(&ui, index, selected);
+        }
+    });
+    let issue_state = state.clone();
+    let issue_ui = ui.as_weak();
+    ui.on_form_issue_select(move |index| {
+        if let Some(ui) = issue_ui.upgrade() {
+            issue_state.borrow_mut().form_issue_select(&ui, index);
         }
     });
     let form_state = state.clone();
@@ -372,9 +370,46 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     } => {
                         state.tool_dialog_result(&ui, document, kind, paths);
                     }
+                    DialogResult::Values {
+                        document,
+                        kind,
+                        path,
+                    } => state.values_dialog_result(&ui, document, kind, path),
+                    DialogResult::FieldMap {
+                        document,
+                        kind,
+                        path,
+                    } => state.field_map_dialog_result(&ui, document, kind, path),
                 }
             }
             state.tick(&ui);
+            // The form completion check runs before the certificate dialog.
+            if !state.dialog_open
+                && let Some(document) = state.take_certificate_request()
+            {
+                state.dialog_open = true;
+                let send = timer_dialog_send.clone();
+                std::thread::spawn(move || {
+                    let certificate = rfd::FileDialog::new()
+                        .set_title("Choose signing certificate")
+                        .add_filter("PKCS#12 certificate", &["pfx", "p12"])
+                        .pick_file();
+                    let target = if certificate.is_some() {
+                        rfd::FileDialog::new()
+                            .set_title("Save signed PDF as a new file")
+                            .add_filter("PDF document", &["pdf"])
+                            .set_file_name("signed.pdf")
+                            .save_file()
+                    } else {
+                        None
+                    };
+                    let _ = send.send(DialogResult::Certificate {
+                        document,
+                        certificate,
+                        target,
+                    });
+                });
+            }
             if !state.dialog_open
                 && let Some((document, suggested_path)) = state.take_save_dialog()
             {
@@ -436,6 +471,62 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         document,
                         kind,
                         paths,
+                    });
+                });
+            }
+            if !state.dialog_open
+                && let Some((document, kind, suggested)) = state.take_values_dialog()
+            {
+                state.dialog_open = true;
+                let send = timer_dialog_send.clone();
+                std::thread::spawn(move || {
+                    let mut dialog = rfd::FileDialog::new().add_filter("CSV values file", &["csv"]);
+                    if let Some(directory) = suggested.parent() {
+                        dialog = dialog.set_directory(directory);
+                    }
+                    let path = match kind {
+                        app::ValuesDialog::Export => dialog
+                            .set_title("Export form values")
+                            .set_file_name(
+                                suggested.file_name().unwrap_or_default().to_string_lossy(),
+                            )
+                            .save_file(),
+                        app::ValuesDialog::Import => {
+                            dialog.set_title("Import form values").pick_file()
+                        }
+                    };
+                    let _ = send.send(DialogResult::Values {
+                        document,
+                        kind,
+                        path,
+                    });
+                });
+            }
+            if !state.dialog_open
+                && let Some((document, kind, suggested)) = state.take_field_map_dialog()
+            {
+                state.dialog_open = true;
+                let send = timer_dialog_send.clone();
+                std::thread::spawn(move || {
+                    let mut dialog = rfd::FileDialog::new().add_filter("Field list", &["json"]);
+                    if let Some(directory) = suggested.parent() {
+                        dialog = dialog.set_directory(directory);
+                    }
+                    let path = match kind {
+                        app::FieldMapDialog::Save => dialog
+                            .set_title("Save form field list")
+                            .set_file_name(
+                                suggested.file_name().unwrap_or_default().to_string_lossy(),
+                            )
+                            .save_file(),
+                        app::FieldMapDialog::Load => {
+                            dialog.set_title("Apply a saved field list").pick_file()
+                        }
+                    };
+                    let _ = send.send(DialogResult::FieldMap {
+                        document,
+                        kind,
+                        path,
                     });
                 });
             }

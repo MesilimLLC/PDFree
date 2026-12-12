@@ -26,6 +26,9 @@ struct Completed {
     pixels: Option<Result<PixelTile, EngineError>>,
     elapsed: Duration,
 }
+type PageResults = HashMap<usize, Vec<viewer_core::DetectedField>>;
+type DetectionCache = HashMap<[u8; 32], PageResults>;
+type PendingDetectionCache = Option<(u64, [u8; 32], PageResults)>;
 
 fn emit(shared: &Shared, events: &Sender<Event>, mut event: Event) -> bool {
     loop {
@@ -45,14 +48,106 @@ fn emit(shared: &Shared, events: &Sender<Event>, mut event: Event) -> bool {
     }
 }
 
+// A check or values request that is no longer at the current revision is
+// answered with its old revision, so the UI can request it again. A silent
+// drop would leave its check or values action waiting.
+fn stale_issues(
+    shared: &Shared,
+    events: &Sender<Event>,
+    document: u64,
+    revision: u64,
+    scanned: usize,
+) {
+    emit(
+        shared,
+        events,
+        Event::FormIssues {
+            document,
+            revision,
+            issues: Vec::new(),
+            scanned,
+            complete: false,
+            truncated: false,
+        },
+    );
+}
+
+fn remember_pages(
+    cache: &mut DetectionCache,
+    order: &mut std::collections::VecDeque<[u8; 32]>,
+    digest: [u8; 32],
+    fresh: &PageResults,
+) {
+    if !cache.contains_key(&digest) {
+        while cache.len() >= crate::constants::DETECTION_CACHE_FILES {
+            let Some(old) = order.pop_front() else {
+                break;
+            };
+            cache.remove(&old);
+        }
+        order.push_back(digest);
+    }
+    let pages = cache.entry(digest).or_default();
+    for (page, fields) in fresh {
+        if !pages.contains_key(page)
+            && pages.len() >= crate::constants::DETECTION_CACHE_PAGES
+            && let Some(old) = pages.keys().next().copied()
+        {
+            pages.remove(&old);
+        }
+        pages.insert(*page, fields.clone());
+    }
+}
+
+fn stale_values(shared: &Shared, events: &Sender<Event>, document: u64, revision: u64) {
+    emit(
+        shared,
+        events,
+        Event::FormValues {
+            document,
+            revision,
+            fields: Vec::new(),
+            complete: false,
+            truncated: false,
+        },
+    );
+}
+
 // A full-document review count in progress, scanned one page per loop iteration.
 struct ReviewScan {
     document: u64,
     revision: u64,
     next_page: usize,
     count: usize,
-    // A page could not be read, so `count` is only a lower bound.
+    // Specs for the form-panel field browser.
+    catalog: Vec<viewer_core::FieldSpec>,
+    // A page could not be read, so `count` and `catalog` are only a lower bound.
     failed: bool,
+}
+
+// A full-document completion check in progress. It uses the same one-page
+// steps as the review count so a long document cannot block the event loop.
+struct CheckScan {
+    document: u64,
+    revision: u64,
+    next_page: usize,
+    issues: Vec<viewer_core::FormIssue>,
+    // A page could not be read, so problems may be missing.
+    failed: bool,
+    // The issue limit was reached before the last page.
+    truncated: bool,
+}
+
+// A whole-document field collection for the values file, one page per step.
+struct ValuesScan {
+    document: u64,
+    revision: u64,
+    next_page: usize,
+    fields: Vec<viewer_core::FormField>,
+    // A page could not be read, so fields may be missing.
+    failed: bool,
+    // The field limit was reached before the last page.
+    truncated: bool,
 }
 
 pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>, workers: usize) {
@@ -103,15 +198,22 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
     drop(job_rx);
     let mut document: Option<PdfDocument> = None;
     let mut detection: Option<crate::detection::Detection> = None;
-    let mut detection_done: Option<(u64, usize, Vec<usize>)> = None;
+    let mut detection_done: Option<(u64, usize, Vec<usize>, usize)> = None;
+    let mut detection_cache = DetectionCache::new();
+    let mut detection_cache_order = std::collections::VecDeque::new();
+    let mut pending_detection_cache: PendingDetectionCache = None;
     let mut can_copy = false;
     let mut journal: Option<viewer_core::SnapshotHistory> = None;
     let mut content: u64 = 0;
     let mut annotation_queue = std::collections::VecDeque::new();
     let mut form_queue = std::collections::VecDeque::new();
     let mut review_scan: Option<ReviewScan> = None;
+    let mut check_scan: Option<CheckScan> = None;
+    let mut values_scan: Option<ValuesScan> = None;
     // Kept across iterations so a command that ends an iteration early cannot lose it.
     let mut pending_review: Option<(u64, u64)> = None;
+    let mut pending_check: Option<(u64, u64)> = None;
+    let mut pending_values: Option<(u64, u64)> = None;
     let mut annotation_cache = HashMap::new();
     let mut source_path = std::path::PathBuf::new();
     let mut source_stamp: Option<crate::digital_signatures::SourceStamp> = None;
@@ -136,14 +238,25 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
         if desired.review_count.is_some() {
             pending_review = desired.review_count;
         }
+        if desired.form_check.is_some() {
+            pending_check = desired.form_check;
+        }
+        if desired.form_values.is_some() {
+            pending_values = desired.form_values;
+        }
         if let Some(open) = desired.open {
             if detection.take().is_some() {
                 shared.file_busy.store(false, Ordering::Release);
             }
             detection_done = None;
+            pending_detection_cache = None;
             form_queue.clear();
             review_scan = None;
+            check_scan = None;
+            values_scan = None;
             pending_review = None;
+            pending_check = None;
+            pending_values = None;
             journal = None;
             content = 0;
             shared.content.store(0, Ordering::Release);
@@ -325,12 +438,26 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                     if pages.iter().any(|p| *p >= count || !unique.insert(*p)) {
                         return Err("Invalid detection page range".into());
                     }
-                    crate::detection::Detection::new(
-                        command.document,
-                        *revision,
-                        command.operation,
-                        *generation,
-                        pages.clone(),
+                    // Cached results describe the source bytes. An edited
+                    // in-memory revision must always be scanned again.
+                    let cached = if *revision == 0 {
+                        source_stamp
+                            .as_ref()
+                            .and_then(|stamp| detection_cache.get(&stamp.digest()))
+                            .cloned()
+                            .unwrap_or_default()
+                    } else {
+                        HashMap::new()
+                    };
+                    Ok::<_, String>(
+                        crate::detection::Detection::new(
+                            command.document,
+                            *revision,
+                            command.operation,
+                            *generation,
+                            pages.clone(),
+                        )?
+                        .with_cache(cached),
                     )
                 })();
                 match result {
@@ -412,6 +539,20 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                         shared.file_busy.store(false, Ordering::Release);
                         let h = journal.as_ref().unwrap();
                         let detection_summary = detection_done.take();
+                        if let Some((operation, digest, fresh)) = pending_detection_cache.take()
+                            && detection_summary
+                                .as_ref()
+                                .is_some_and(|(summary_operation, ..)| {
+                                    *summary_operation == operation
+                                })
+                        {
+                            remember_pages(
+                                &mut detection_cache,
+                                &mut detection_cache_order,
+                                digest,
+                                &fresh,
+                            );
+                        }
                         emit(
                             &shared,
                             &events,
@@ -427,7 +568,9 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                                 focus_page: focus,
                             },
                         );
-                        if let Some((operation, count, review_pages)) = detection_summary {
+                        if let Some((operation, count, review_pages, cached_pages)) =
+                            detection_summary
+                        {
                             emit(
                                 &shared,
                                 &events,
@@ -436,12 +579,14 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                                     operation,
                                     count,
                                     review_pages,
+                                    cached_pages,
                                 },
                             );
                         }
                     }
                     Err(message) => {
                         detection_done = None;
+                        pending_detection_cache = None;
                         shared.file_busy.store(false, Ordering::Release);
                         emit(
                             &shared,
@@ -817,7 +962,23 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                     review_pages.sort_unstable();
                     review_pages.dedup();
                     let count = job.found.len();
+                    let cached_pages = job.cached_pages;
+                    let cache_pages = if job.revision == 0 {
+                        source_stamp
+                            .as_ref()
+                            .map(|stamp| (stamp.digest(), std::mem::take(&mut job.fresh)))
+                    } else {
+                        None
+                    };
                     if count == 0 {
+                        if let Some((digest, fresh)) = cache_pages {
+                            remember_pages(
+                                &mut detection_cache,
+                                &mut detection_cache_order,
+                                digest,
+                                &fresh,
+                            );
+                        }
                         shared.file_busy.store(false, Ordering::Release);
                         emit(
                             &shared,
@@ -827,10 +988,14 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                                 operation: job.operation,
                                 count,
                                 review_pages,
+                                cached_pages,
                             },
                         );
                     } else {
-                        detection_done = Some((job.operation, count, review_pages));
+                        if let Some((digest, fresh)) = cache_pages {
+                            pending_detection_cache = Some((job.operation, digest, fresh));
+                        }
+                        detection_done = Some((job.operation, count, review_pages, cached_pages));
                         shared.desired.lock().unwrap().file = Some(crate::FileCommand {
                             document: job.document,
                             operation: job.operation,
@@ -862,6 +1027,18 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                 }
                 Err(message) => {
                     let job = detection.take().unwrap();
+                    // Completed pages remain useful when a later page fails or
+                    // the user cancels. They are still only for revision 0.
+                    if job.revision == 0
+                        && let Some(stamp) = source_stamp.as_ref()
+                    {
+                        remember_pages(
+                            &mut detection_cache,
+                            &mut detection_cache_order,
+                            stamp.digest(),
+                            &job.fresh,
+                        );
+                    }
                     shared.file_busy.store(false, Ordering::Release);
                     emit(
                         &shared,
@@ -891,8 +1068,41 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                 revision: rev,
                 next_page: 0,
                 count: 0,
+                catalog: Vec::new(),
                 failed: false,
             });
+        }
+        if let Some((id, rev)) = pending_check.take()
+            && id == document_id
+        {
+            if rev == journal.as_ref().map_or(0, |h| h.revision()) {
+                check_scan = Some(CheckScan {
+                    document: id,
+                    revision: rev,
+                    next_page: 0,
+                    issues: Vec::new(),
+                    failed: false,
+                    truncated: false,
+                });
+            } else {
+                stale_issues(&shared, &events, id, rev, 0);
+            }
+        }
+        if let Some((id, rev)) = pending_values.take()
+            && id == document_id
+        {
+            if rev == journal.as_ref().map_or(0, |h| h.revision()) {
+                values_scan = Some(ValuesScan {
+                    document: id,
+                    revision: rev,
+                    next_page: 0,
+                    fields: Vec::new(),
+                    failed: false,
+                    truncated: false,
+                });
+            } else {
+                stale_values(&shared, &events, id, rev);
+            }
         }
         if let Some((id, rev)) = desired.outlines
             && id == document_id
@@ -1044,6 +1254,75 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                     }
                 }
             }
+            if let Some(mut scan) = values_scan.take() {
+                let current = journal.as_ref().map_or(0, |h| h.revision());
+                if scan.document != document_id || scan.revision != current {
+                    stale_values(&shared, &events, scan.document, scan.revision);
+                } else if scan.truncated || scan.next_page >= geometry.len() {
+                    emit(
+                        &shared,
+                        &events,
+                        Event::FormValues {
+                            document: scan.document,
+                            revision: scan.revision,
+                            fields: scan.fields,
+                            complete: !scan.failed,
+                            truncated: scan.truncated,
+                        },
+                    );
+                } else {
+                    let page = scan.next_page;
+                    scan.next_page += 1;
+                    match crate::forms::page(doc, page) {
+                        Ok(fields) => {
+                            scan.fields.extend(fields);
+                            scan.truncated =
+                                scan.fields.len() >= crate::constants::MAX_SHEET_FIELDS;
+                            scan.fields.truncate(crate::constants::MAX_SHEET_FIELDS);
+                        }
+                        // An unreadable page makes the list a lower bound; say so.
+                        Err(_) => scan.failed = true,
+                    }
+                    values_scan = Some(scan);
+                }
+            }
+            if let Some(mut scan) = check_scan.take() {
+                let current = journal.as_ref().map_or(0, |h| h.revision());
+                if scan.document != document_id || scan.revision != current {
+                    stale_issues(
+                        &shared,
+                        &events,
+                        scan.document,
+                        scan.revision,
+                        scan.next_page,
+                    );
+                } else if scan.truncated || scan.next_page >= geometry.len() {
+                    emit(
+                        &shared,
+                        &events,
+                        Event::FormIssues {
+                            document: scan.document,
+                            revision: scan.revision,
+                            issues: scan.issues,
+                            scanned: scan.next_page,
+                            complete: !scan.failed,
+                            truncated: scan.truncated,
+                        },
+                    );
+                } else {
+                    let page = scan.next_page;
+                    scan.next_page += 1;
+                    match crate::forms::page(doc, page) {
+                        Ok(fields) => {
+                            scan.issues.extend(viewer_core::page_issues(page, &fields));
+                            scan.truncated = scan.issues.len() >= crate::constants::MAX_FORM_ISSUES;
+                        }
+                        // An unreadable page makes the list a lower bound; report that.
+                        Err(_) => scan.failed = true,
+                    }
+                    check_scan = Some(scan);
+                }
+            }
             if let Some(mut scan) = review_scan.take() {
                 let current = journal.as_ref().map_or(0, |h| h.revision());
                 if scan.document != document_id || scan.revision != current {
@@ -1054,6 +1333,7 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                     match crate::forms::page(doc, page) {
                         Ok(fields) => {
                             scan.count += fields.iter().filter(|f| f.spec.review).count();
+                            scan.catalog.extend(fields.into_iter().map(|f| f.spec));
                         }
                         // An unreadable page (for example one over the widget limit) makes
                         // the total a lower bound; report that instead of an exact count.
@@ -1068,6 +1348,7 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                             document: scan.document,
                             revision: scan.revision,
                             count: scan.count,
+                            catalog: scan.catalog,
                             complete: !scan.failed,
                         },
                     );
@@ -1318,8 +1599,8 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                 cursor += 1;
             }
         }
-        // Keep scanning without sleeping while a review count is in progress.
-        if review_scan.is_none() {
+        // Keep scanning without sleeping while a page scan is in progress.
+        if review_scan.is_none() && check_scan.is_none() && values_scan.is_none() {
             let _ = wake.recv_timeout(Duration::from_millis(
                 crate::constants::WAKE_RECV_TIMEOUT_MILLIS,
             ));
