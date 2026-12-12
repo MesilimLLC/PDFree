@@ -379,12 +379,17 @@ fn coordinator_native_edits_history_save_and_exports() {
         unreachable!()
     };
     assert!(e.edit(1, revision, 3, 4, EditCommand::Blank { at: 1 }));
-    let Event::Changed { revision, info, .. } =
-        wait(&e, |x| matches!(x, Event::Changed { operation: 3, .. }))
+    let Event::Changed {
+        revision,
+        info,
+        focus_page,
+        ..
+    } = wait(&e, |x| matches!(x, Event::Changed { operation: 3, .. }))
     else {
         unreachable!()
     };
     assert_eq!(info.pages, 2);
+    assert_eq!(focus_page, Some(1), "page inserts focus the new page");
     assert!(e.edit(
         1,
         revision,
@@ -408,18 +413,26 @@ fn coordinator_native_edits_history_save_and_exports() {
     };
     assert!(e.edit(1, revision, 6, 7, EditCommand::Undo));
     let Event::Changed {
-        revision, can_redo, ..
+        revision,
+        can_redo,
+        focus_page,
+        ..
     } = wait(&e, |x| matches!(x, Event::Changed { operation: 6, .. }))
     else {
         unreachable!()
     };
     assert!(can_redo);
+    assert_eq!(focus_page, None, "undo must not focus a page");
     assert!(e.edit(1, revision, 7, 8, EditCommand::Redo));
-    let Event::Changed { revision, .. } =
-        wait(&e, |x| matches!(x, Event::Changed { operation: 7, .. }))
+    let Event::Changed {
+        revision,
+        focus_page,
+        ..
+    } = wait(&e, |x| matches!(x, Event::Changed { operation: 7, .. }))
     else {
         unreachable!()
     };
+    assert_eq!(focus_page, None, "redo must not focus a page");
     assert!(e.save(1, 8));
     assert!(matches!(
         wait(&e, |x| matches!(

@@ -23,7 +23,7 @@ pub(crate) fn perform(
     revision: u64,
     command: &EditCommand,
     current: impl Fn() -> bool,
-) -> Result<(PdfDocument, usize, u64), String> {
+) -> Result<(PdfDocument, Option<usize>, u64), String> {
     crate::forms::ensure_writable(doc)?;
     if revision != journal.as_ref().map_or(0, |h| h.revision()) {
         return Err("The document changed; select the annotation or page again".into());
@@ -46,7 +46,7 @@ pub(crate) fn perform(
         } else {
             h.redo();
         }
-        return Ok((next, 0, h.revision()));
+        return Ok((next, None, h.revision()));
     }
     let original = serialize(doc)?;
     let mut next = restore(&original, password)?;
@@ -66,7 +66,7 @@ pub(crate) fn perform(
         *journal = Some(h);
         revision
     };
-    Ok((next, focus, revision))
+    Ok((next, Some(focus), revision))
 }
 pub(crate) fn serialize(doc: &PdfDocument) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();

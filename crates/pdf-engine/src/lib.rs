@@ -220,7 +220,9 @@ pub enum Event {
         dirty: bool,
         can_undo: bool,
         can_redo: bool,
-        focus_page: usize,
+        /// Page to show after the change. None for undo and redo, which
+        /// keep the current view.
+        focus_page: Option<usize>,
     },
     Annotations {
         document: u64,
