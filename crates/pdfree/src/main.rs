@@ -35,6 +35,11 @@ enum DialogResult {
         kind: app::ToolDialog,
         paths: Vec<PathBuf>,
     },
+    Values {
+        document: u64,
+        kind: app::ValuesDialog,
+        path: Option<PathBuf>,
+    },
 }
 
 #[cfg(windows)]
@@ -433,6 +438,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             form_state.borrow_mut().form_option(&ui, index, selected);
         }
     });
+    let issue_state = state.clone();
+    let issue_ui = ui.as_weak();
+    ui.on_form_issue_select(move |index| {
+        if let Some(ui) = issue_ui.upgrade() {
+            issue_state.borrow_mut().form_issue_select(&ui, index);
+        }
+    });
     let form_state = state.clone();
     let form_ui = ui.as_weak();
     ui.on_form_drag(move |index, x, y, phase, resize| {
@@ -610,9 +622,41 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     } => {
                         state.tool_dialog_result(&ui, document, kind, paths);
                     }
+                    DialogResult::Values {
+                        document,
+                        kind,
+                        path,
+                    } => state.values_dialog_result(&ui, document, kind, path),
                 }
             }
             state.tick(&ui);
+            // The form completion check runs before the certificate dialog.
+            if !state.dialog_open
+                && let Some(document) = state.take_certificate_request()
+            {
+                state.dialog_open = true;
+                let send = timer_dialog_send.clone();
+                std::thread::spawn(move || {
+                    let certificate = rfd::FileDialog::new()
+                        .set_title("Choose signing certificate")
+                        .add_filter("PKCS#12 certificate", &["pfx", "p12"])
+                        .pick_file();
+                    let target = if certificate.is_some() {
+                        rfd::FileDialog::new()
+                            .set_title("Save signed PDF as a new file")
+                            .add_filter("PDF document", &["pdf"])
+                            .set_file_name("signed.pdf")
+                            .save_file()
+                    } else {
+                        None
+                    };
+                    let _ = send.send(DialogResult::Certificate {
+                        document,
+                        certificate,
+                        target,
+                    });
+                });
+            }
             if !state.dialog_open
                 && let Some((document, suggested_path)) = state.take_save_dialog()
             {
@@ -674,6 +718,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         document,
                         kind,
                         paths,
+                    });
+                });
+            }
+            if !state.dialog_open
+                && let Some((document, kind, suggested)) = state.take_values_dialog()
+            {
+                state.dialog_open = true;
+                let send = timer_dialog_send.clone();
+                std::thread::spawn(move || {
+                    let mut dialog = rfd::FileDialog::new().add_filter("CSV values file", &["csv"]);
+                    if let Some(directory) = suggested.parent() {
+                        dialog = dialog.set_directory(directory);
+                    }
+                    let path = match kind {
+                        app::ValuesDialog::Export => dialog
+                            .set_title("Export form values")
+                            .set_file_name(
+                                suggested.file_name().unwrap_or_default().to_string_lossy(),
+                            )
+                            .save_file(),
+                        app::ValuesDialog::Import => {
+                            dialog.set_title("Import form values").pick_file()
+                        }
+                    };
+                    let _ = send.send(DialogResult::Values {
+                        document,
+                        kind,
+                        path,
                     });
                 });
             }

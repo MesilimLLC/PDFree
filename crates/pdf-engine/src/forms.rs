@@ -1134,6 +1134,23 @@ pub(crate) fn apply(doc: &mut PdfDocument, edit: &FormEdit) -> Result<usize> {
             Ok(specs[0].page)
         }
         FormEdit::SetValue { id, value } => set_value(doc, *id, value, true),
+        FormEdit::SetValues(values) => {
+            if values.is_empty() {
+                return Err("There are no values to apply.".into());
+            }
+            if values.len() > crate::constants::MAX_SHEET_FIELDS {
+                return Err(format!(
+                    "Apply at most {} values at a time.",
+                    crate::constants::MAX_SHEET_FIELDS
+                ));
+            }
+            // One command sets the whole file, so the import is one undo step.
+            let mut page = 0;
+            for value in values {
+                page = set_value(doc, value.id, &value.value, true)?;
+            }
+            Ok(page)
+        }
         FormEdit::Confirm(id) => {
             let f = locate(doc, *id)?;
             if !f.authorable {

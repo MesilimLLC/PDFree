@@ -66,7 +66,9 @@ pub(crate) fn perform(
         *journal = Some(h);
         revision
     };
-    Ok((next, Some(focus), revision))
+    // Form edits keep the reader's view; the app restores the edited field.
+    let focus = (!matches!(command, EditCommand::Form(_))).then_some(focus);
+    Ok((next, focus, revision))
 }
 pub(crate) fn serialize(doc: &PdfDocument) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
