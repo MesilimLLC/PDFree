@@ -151,5 +151,25 @@
     "encrypted": true,
     "pages": 1,
     "embedded_fonts": false
+  },
+  {
+    "file": "operating-agreement.pdf",
+    "sha256": "c4938e4ac556344f15970bb96557aa168b08b5194b5508d6c61d61bb3f0d5216",
+    "bytes": 66997,
+    "provenance": "https://images.startupsole.com/articles/images/2021/04/Multi-Member-Operating-Agreement.pdf (Northwest Registered Agent multi-member operating agreement template, mirrored); public blank template, pages 1-7 match the attached document",
+    "license": "Retains upstream document copyright; compatibility fixture only",
+    "encrypted": false,
+    "pages": 7,
+    "embedded_fonts": true
+  },
+  {
+    "file": "operating-agreement-flat.pdf",
+    "sha256": "c07fe7fff61546f5c70e54712a2f8013f733a57c7a25d62e06d18ae8cfbdb0c6",
+    "bytes": 65114,
+    "provenance": "Flattened copy of operating-agreement.pdf made with PyMuPDF 2.2 Document.bake(annots=True, widgets=True), then save(garbage=3, deflate=True): widgets baked into page content; no form widgets",
+    "license": "Retains upstream document copyright; compatibility fixture only",
+    "encrypted": false,
+    "pages": 7,
+    "embedded_fonts": true
   }
 ]

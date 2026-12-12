@@ -608,7 +608,62 @@ fn deskew(input: &mut PageInput, cancel: &AtomicBool) -> Result<f32> {
     }
     Ok(angle)
 }
-fn label(words: &[Word], r: TextRect, checkbox: bool) -> Option<(String, f32)> {
+fn signature_caption(words: &[Word], r: TextRect) -> Option<(String, f32)> {
+    // A signature blank usually has its caption below it, while the line
+    // above may be an unrelated date sentence. Prefer the caption when it
+    // explicitly says "Signature".
+    let first = words
+        .iter()
+        .filter(|w| {
+            let gap = w.rect.top - r.bottom;
+            (0. ..=crate::constants::BELOW_LABEL_GAP).contains(&gap)
+                && w.rect.left <= r.left + crate::constants::BELOW_LABEL_LEFT
+                && w.rect.right >= r.left - 3.
+        })
+        .min_by(|a, b| {
+            a.rect
+                .top
+                .total_cmp(&b.rect.top)
+                .then(a.rect.left.total_cmp(&b.rect.left))
+        })?;
+    let line_y = first.rect.top;
+    let mut same = words
+        .iter()
+        .filter(|w| (w.rect.top - line_y).abs() < crate::constants::SAME_LINE_TOLERANCE)
+        .collect::<Vec<_>>();
+    same.sort_by(|a, b| a.rect.left.total_cmp(&b.rect.left));
+    let start = same
+        .iter()
+        .position(|w| w.rect.left >= first.rect.left - 1.)?;
+    let mut caption = vec![same[start]];
+    for word in &same[start + 1..] {
+        if word.rect.left - caption.last().unwrap().rect.right >= 12. {
+            break;
+        }
+        caption.push(word);
+    }
+    let text = caption
+        .iter()
+        .map(|w| w.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    text.to_ascii_lowercase()
+        .contains("signature")
+        .then_some((text, 1.))
+}
+/// A footer line must not label a field. It is a URL or a page number such
+/// as "Page 1 of 7", not a normal caption that happens to contain "page".
+fn footer_label(label: &str) -> bool {
+    label.contains("http")
+        || label.split("page ").skip(1).any(|rest| {
+            rest.chars().next().is_some_and(|c| c.is_ascii_digit()) && rest.contains(" of ")
+        })
+}
+fn label(words: &[Word], r: TextRect, checkbox: bool, line: bool) -> Option<(String, f32)> {
+    // A caption for an open line must reach down to it. Without this, a table
+    // header above the line ("Item") can be nearer than the real label.
+    let reaches_line =
+        |w: &Word| !line || w.rect.bottom >= r.bottom - crate::constants::OPEN_LINE_LABEL_OVERLAP;
     let mut near = words
         .iter()
         .filter_map(|w| {
@@ -623,11 +678,13 @@ fn label(words: &[Word], r: TextRect, checkbox: bool) -> Option<(String, f32)> {
                 right + vertical * 2.
             } else if (-3. ..=crate::constants::CHECKBOX_LEFT_MAX).contains(&left)
                 && vertical < crate::constants::CHECKBOX_ABOVE_MAX
+                && reaches_line(w)
             {
                 left + vertical * 2.
             } else if (-3. ..=crate::constants::CHECKBOX_ABOVE_MAX_ALT).contains(&above)
                 && w.rect.left < r.right
                 && w.rect.right > r.left - crate::constants::CHECKBOX_LEFT_MIN
+                && reaches_line(w)
             {
                 above * 2. + (w.rect.left - r.left).abs() * 0.2
             } else {
@@ -944,17 +1001,25 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
         blank: false,
     }));
     rects.extend(raster_shapes(input));
+    // Printed blanks are explicit field evidence, so test them before the
+    // vector and raster shapes that may be the same blank or its box.
     rects.sort_by(|a, b| {
-        a.rect
-            .top
-            .total_cmp(&b.rect.top)
+        b.blank
+            .cmp(&a.blank)
+            .then(a.rect.top.total_cmp(&b.rect.top))
             .then(a.rect.left.total_cmp(&b.rect.left))
     });
     let mut found: Vec<DetectedField> = vec![];
+    let page_height = input.height as f32 / input.scale;
     for shape in rects.iter().copied() {
         let r = shape.rect;
         let (w, h) = (r.right - r.left, r.bottom - r.top);
-        let check = (w - h).abs() < 5. && (5. ..=22.).contains(&w) && (5. ..=22.).contains(&h);
+        // A printed underscore blank is field evidence, even when it is
+        // small like the year in "20___." It is not a checkbox glyph.
+        let check = !shape.blank
+            && (w - h).abs() < 5.
+            && (5. ..=22.).contains(&w)
+            && (5. ..=22.).contains(&h);
         let sized = ((35. ..=500.).contains(&w) && (9. ..=65.).contains(&h))
             || (shape.blank && (18. ..=500.).contains(&w) && (9. ..=65.).contains(&h));
         if !check && !sized {
@@ -979,8 +1044,16 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
         }) {
             continue;
         }
-        let nearby = label(words, r, check);
-        let (label, ocr_conf) = nearby.clone().unwrap_or(("Field".into(), 0.4));
+        let nearby = label(words, r, check, !shape.closed && !shape.blank);
+        let caption = if shape.blank {
+            signature_caption(words, r)
+        } else {
+            None
+        };
+        let labeled = caption.is_some() || nearby.is_some();
+        let (label, ocr_conf) = caption
+            .or_else(|| nearby.clone())
+            .unwrap_or(("Field".into(), 0.4));
         if !check
             && !shape.blank
             && w < crate::constants::MIN_OPEN_SHAPE_WIDTH
@@ -989,6 +1062,11 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
             continue;
         }
         let lower = label.to_ascii_lowercase();
+        // A page footer can sit next to a blank line. Do not make it a field.
+        let footer = r.top > page_height - crate::constants::FOOTER_MARGIN;
+        if footer && footer_label(&lower) {
+            continue;
+        }
         let same_rows = rects
             .iter()
             .map(|s| s.rect)
@@ -1097,7 +1175,10 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
             FieldKind::Radio
         } else if check {
             FieldKind::Checkbox
-        } else if lower.contains("signature") || lower.contains("signed by") {
+        } else if lower.contains("signature")
+            || lower.contains("signed by")
+            || (shape.blank && lower.trim() == "x")
+        {
             FieldKind::VisualSignature
         } else if lower.contains("date")
             || tokens.contains(&"dob")
@@ -1114,7 +1195,7 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
         } else {
             FieldKind::Text
         };
-        let mut score = if nearby.is_some() {
+        let mut score = if labeled {
             crate::constants::SCORE_WITH_LABEL
                 + crate::constants::SCORE_OCR_WEIGHT * ocr_conf.max(0.)
         } else {
@@ -1473,6 +1554,98 @@ mod tests {
                 .any(|f| f.spec.kind == FieldKind::Text && f.spec.label.contains("Taken"))
         );
         assert!(found.iter().any(|f| f.spec.kind == FieldKind::Checkbox));
+    }
+    #[test]
+    fn footer_text_is_not_a_field_label() {
+        assert!(footer_label(
+            "multi-member-managed operating agreement – page 1 of 7"
+        ));
+        assert!(footer_label("https://example.com/form"));
+        assert!(!footer_label("number of pages"));
+        assert!(!footer_label("page of 7"));
+        assert!(!footer_label("page 1 of"));
+    }
+    #[test]
+    fn signature_caption_below_a_blank_names_it() {
+        let rect = |left, top, right, bottom| TextRect {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let word = |text: &str, left, top, right, bottom| Word {
+            text: text.into(),
+            rect: rect(left, top, right, bottom),
+            confidence: 1.,
+        };
+        // A date sentence sits above the blank; the signature caption is
+        // below it. The caption must win.
+        let input = PageInput {
+            page: 0,
+            width: 800,
+            height: 400,
+            gray: vec![255; 800 * 400],
+            scale: 2.,
+            words: vec![
+                word("Signed and Agreed this", 20., 164., 140., 178.),
+                word("Signature", 150., 204., 214., 218.),
+                word("of", 218., 204., 232., 218.),
+                word("Member", 236., 204., 288., 218.),
+            ],
+            vectors: vec![],
+            blanks: vec![rect(150., 200., 310., 202.)],
+            circles: vec![],
+            blocked: vec![],
+            name_prefix: "sig".into(),
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].spec.kind, FieldKind::VisualSignature);
+        assert_eq!(found[0].spec.label, "Signature of Member");
+        assert!(!found[0].spec.review);
+    }
+    #[test]
+    fn open_line_label_ignores_a_table_header_above_it() {
+        let rect = |left, top, right, bottom| TextRect {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let word = |text: &str, left, top, right, bottom| Word {
+            text: text.into(),
+            rect: rect(left, top, right, bottom),
+            confidence: 1.,
+        };
+        // A "Quantity" line with the table header word directly above it and
+        // the real caption on the line, as in the held-out quality forms.
+        let mut input = PageInput {
+            page: 0,
+            width: 800,
+            height: 500,
+            gray: vec![255; 800 * 500],
+            scale: 2.,
+            words: vec![
+                word("Item", 160., 262., 180., 276.),
+                word("Quantity:", 20., 288., 75., 302.),
+            ],
+            vectors: vec![rect(150., 300., 390., 300.)],
+            blanks: vec![],
+            circles: vec![],
+            blocked: vec![],
+            name_prefix: "line".into(),
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].spec.label, "Quantity");
+        assert_eq!(found[0].spec.kind, FieldKind::Number);
+
+        input.words.retain(|w| w.text != "Quantity:");
+        let found = candidates(&input, &input.words);
+        assert!(
+            found.is_empty(),
+            "a header alone must not label a line: {found:?}"
+        );
     }
     #[test]
     fn radio_groups_require_multiple_round_controls_and_explicit_grouping() {
