@@ -103,6 +103,16 @@ fn forms_drawing_filling_and_type_conversion_use_native_history() {
         !u.get_file_busy() && s.forms.records.values().flatten().count() == 1
     });
     assert!(ui.get_dirty_document());
+    // A newly drawn field must take the keyboard without another click.
+    assert!(ui.get_form_selected());
+    state.borrow_mut().tick(&ui);
+    window.draw_if_needed(|r| {
+        r.render(&mut buffer, 1770);
+    });
+    for c in "Drawn".chars() {
+        press_key(&ui, c.to_string().into());
+    }
+    assert_eq!(ui.get_form_value(), "Drawn");
     ui.invoke_form_select(0);
     ui.set_form_value("2028-02-29".into());
     ui.invoke_action("form-commit".into());
@@ -184,7 +194,22 @@ fn forms_drawing_filling_and_type_conversion_use_native_history() {
     });
     ui.invoke_action("form-fill".into());
     ui.invoke_form_select(0);
-    ui.set_form_value("Typed through fill mode".into());
+    state.borrow_mut().tick(&ui);
+    window.draw_if_needed(|r| {
+        r.render(&mut buffer, 1770);
+    });
+    for _ in 0..8 {
+        press_key(&ui, Key::Backspace.into());
+    }
+    assert_eq!(ui.get_form_value(), "", "backspace must clear the draft");
+    for c in "Typed through fill mode".chars() {
+        press_key(&ui, c.to_string().into());
+    }
+    assert_eq!(
+        ui.get_form_value(),
+        "Typed through fill mode",
+        "keystrokes must reach the inline editor"
+    );
     ui.invoke_focus_document();
     press_key(&ui, Key::Tab.into());
     wait(&mut state.borrow_mut(), &ui, |s, u| {
@@ -375,6 +400,248 @@ fn invalid_form_drafts_do_not_resume_failed_close_or_open_requests() {
     });
     assert_eq!(state.document.document, document);
     assert!(!ui.get_pending_open());
+
+    // Closing and reopening the panel must keep the page the reader moved
+    // to. It must not select the old field again or pull the view back.
+    state.open(&ui, fixture("office.pdf"));
+    wait(&mut state, &ui, |_, u| u.get_ready());
+    state.action(&ui, "form-prepare");
+    state.submit_edit(
+        &ui,
+        pdf_engine::EditCommand::Form(viewer_core::FormEdit::Create(vec![
+            viewer_core::FieldSpec {
+                page: 0,
+                name: "page_one".into(),
+                label: "Page one".into(),
+                kind: viewer_core::FieldKind::Text,
+                rect: viewer_core::TextRect {
+                    left: 40.,
+                    top: 40.,
+                    right: 240.,
+                    bottom: 66.,
+                },
+                required: false,
+                read_only: false,
+                options: vec![],
+                group: String::new(),
+                review: false,
+                date_format: "YYYY-MM-DD".into(),
+                decimals: 2,
+            },
+        ])),
+    );
+    wait(&mut state, &ui, |s, u| {
+        !u.get_file_busy() && s.forms.records.values().flatten().count() == 1
+    });
+    state.form_select(&ui, 0);
+    assert!(ui.get_form_selected());
+    state.action(&ui, "form-close");
+    state.navigate(&ui, 4);
+    state.tick(&ui);
+    assert_eq!(state.viewport.current_page, 4);
+    state.action(&ui, "form-fill");
+    state.tick(&ui);
+    assert!(
+        !ui.get_form_selected(),
+        "reopening Form selected the old field"
+    );
+    assert_eq!(
+        state.viewport.current_page, 4,
+        "reopening Form moved the reader away from the current page"
+    );
+}
+
+#[test]
+fn focused_form_field_does_not_pull_the_view_back_after_scrolling() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window: window.clone(),
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180., 850.));
+    ui.show().unwrap();
+    let state = Rc::new(RefCell::new(State::new(
+        Trace::new(Instant::now(), None).unwrap(),
+        false,
+    )));
+    state.borrow_mut().open(&ui, fixture("office.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |_, u| u.get_ready());
+    state.borrow_mut().action(&ui, "form-prepare");
+    state.borrow_mut().submit_edit(
+        &ui,
+        pdf_engine::EditCommand::Form(viewer_core::FormEdit::Create(vec![
+            viewer_core::FieldSpec {
+                page: 0,
+                name: "scroll_draft".into(),
+                label: "Scroll draft".into(),
+                kind: viewer_core::FieldKind::Text,
+                rect: viewer_core::TextRect {
+                    left: 40.,
+                    top: 40.,
+                    right: 240.,
+                    bottom: 66.,
+                },
+                required: false,
+                read_only: false,
+                options: vec![],
+                group: String::new(),
+                review: false,
+                date_format: "YYYY-MM-DD".into(),
+                decimals: 2,
+            },
+        ])),
+    );
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy() && s.forms.records.values().flatten().count() == 1
+    });
+    state.borrow_mut().action(&ui, "form-fill");
+    state.borrow_mut().form_select(&ui, 0);
+    state.borrow_mut().tick(&ui);
+    let mut buffer = vec![slint::Rgb8Pixel::default(); 1180 * 850];
+    window.draw_if_needed(|r| {
+        r.render(&mut buffer, 1180);
+    });
+    for c in "Scroll draft".chars() {
+        press_key(&ui, c.to_string().into());
+    }
+    assert_eq!(
+        ui.get_form_value(),
+        "Scroll draft",
+        "the field editor must have keyboard focus"
+    );
+
+    let start = ui.get_scroll_y();
+    let position = slint::LogicalPosition::new(
+        1180. - ui.get_view_width() / 2.,
+        850. - 32. - ui.get_view_height() / 2.,
+    );
+    ui.window().dispatch_event(WindowEvent::PointerScrolled {
+        position,
+        delta_x: 0.,
+        delta_y: -2600.,
+    });
+    state.borrow_mut().tick(&ui);
+    window.draw_if_needed(|r| {
+        r.render(&mut buffer, 1180);
+    });
+    let scrolled = ui.get_scroll_y();
+    assert!(
+        scrolled < start - 1000.,
+        "the wheel must scroll the document: {start} -> {scrolled}"
+    );
+    // The wheel can commit and blur the field when its page leaves the view.
+    // Focus is proven above by the exact draft value; this test checks the scroll.
+    // Losing the editor focus commits the draft. The old inline editor then
+    // took focus again after a model rebuild and scrolled back to its page.
+    ui.invoke_focus_document();
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy()
+            && s.forms
+                .records
+                .values()
+                .flatten()
+                .any(|f| f.value.text() == "Scroll draft")
+    });
+    settle_view(&state, &ui, &window, &mut buffer);
+    let settled = ui.get_scroll_y();
+    assert!(
+        (settled - scrolled).abs() < 1.,
+        "the view jumped after the form editor lost focus: {scrolled} -> {settled}"
+    );
+    eprintln!(
+        "scroll position: start {start}px, after wheel {scrolled}px, after commit {settled}px"
+    );
+}
+
+#[test]
+fn switching_text_fields_commits_the_old_draft_to_the_old_field() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window: window.clone(),
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180., 850.));
+    ui.show().unwrap();
+    let state = Rc::new(RefCell::new(State::new(
+        Trace::new(Instant::now(), None).unwrap(),
+        false,
+    )));
+    state.borrow_mut().open(&ui, fixture("office.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |_, u| u.get_ready());
+    state.borrow_mut().action(&ui, "form-prepare");
+    state.borrow_mut().submit_edit(
+        &ui,
+        pdf_engine::EditCommand::Form(viewer_core::FormEdit::Create(vec![
+            viewer_core::FieldSpec {
+                page: 0,
+                name: "first".into(),
+                label: "First".into(),
+                kind: viewer_core::FieldKind::Text,
+                rect: viewer_core::TextRect {
+                    left: 40.,
+                    top: 40.,
+                    right: 240.,
+                    bottom: 66.,
+                },
+                required: false,
+                read_only: false,
+                options: vec![],
+                group: String::new(),
+                review: false,
+                date_format: "YYYY-MM-DD".into(),
+                decimals: 2,
+            },
+            viewer_core::FieldSpec {
+                page: 0,
+                name: "second".into(),
+                label: "Second".into(),
+                kind: viewer_core::FieldKind::Text,
+                rect: viewer_core::TextRect {
+                    left: 40.,
+                    top: 80.,
+                    right: 240.,
+                    bottom: 106.,
+                },
+                required: false,
+                read_only: false,
+                options: vec![],
+                group: String::new(),
+                review: false,
+                date_format: "YYYY-MM-DD".into(),
+                decimals: 2,
+            },
+        ])),
+    );
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy() && s.forms.records.values().flatten().count() == 2
+    });
+    state.borrow_mut().action(&ui, "form-fill");
+    state.borrow_mut().form_select(&ui, 0);
+    state.borrow_mut().tick(&ui);
+    let mut buffer = vec![slint::Rgb8Pixel::default(); 1180 * 850];
+    window.draw_if_needed(|r| {
+        r.render(&mut buffer, 1180);
+    });
+    for c in "First".chars() {
+        press_key(&ui, c.to_string().into());
+    }
+    assert_eq!(ui.get_form_value(), "First");
+    // Switching while the draft is still open must commit it to the old
+    // field, not to the field that receives focus next.
+    state.borrow_mut().form_select(&ui, 1);
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        !u.get_file_busy() && u.get_form_name().as_str() == "second"
+    });
+    let state = state.borrow();
+    let fields = state.forms.records.values().flatten().collect::<Vec<_>>();
+    let first = fields.iter().find(|f| f.spec.name == "first").unwrap();
+    let second = fields.iter().find(|f| f.spec.name == "second").unwrap();
+    assert_eq!(first.value.text(), "First");
+    assert_eq!(second.value.text(), "");
 }
 
 #[test]
@@ -697,6 +964,439 @@ fn detect_fields_on_flat_printed_form_are_shown_and_fillable() {
     assert_ne!(second, first, "print copies must not reuse leftover names");
     let _ = std::fs::remove_file(first);
     let _ = std::fs::remove_file(second);
+}
+
+#[test]
+fn detect_fields_on_operating_agreement_selected_pages_are_shown() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window: window.clone(),
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180., 850.));
+    ui.show().unwrap();
+    let state = Rc::new(RefCell::new(State::new(
+        Trace::new(Instant::now(), None).unwrap(),
+        false,
+    )));
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_action(move |a| {
+        callback
+            .borrow_mut()
+            .action(&weak.upgrade().unwrap(), a.as_str())
+    });
+    state
+        .borrow_mut()
+        .open(&ui, fixture("operating-agreement.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_ready() && u.get_page_count() == 7
+    });
+    // Open the field panel the way a user does, then select pages 1-7 in the
+    // Detect fields scope. The document already has 51 widgets.
+    ui.invoke_action("form-fill".into());
+    wait(&mut state.borrow_mut(), &ui, |_, u| u.get_form_mode() == 1);
+    ui.set_form_scan_scope(1);
+    // Page 3 has no printed blanks, so this run proves the selected-page
+    // scope reaches the engine instead of scanning the whole document.
+    ui.set_form_scan_pages("3".into());
+    ui.invoke_action("form-detect".into());
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        !u.get_file_busy()
+            && !u.get_form_detecting()
+            && u.get_form_status().starts_with("No new fields found")
+    });
+    // Now select all seven pages and detect the printed blanks.
+    ui.set_form_scan_pages("1-7".into());
+    ui.invoke_action("form-detect".into());
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        !u.get_file_busy() && !u.get_form_detecting() && u.get_form_status().starts_with("Created ")
+    });
+    assert!(
+        ui.get_form_status().starts_with("Created 14 fields"),
+        "the selected page range must add the printed blanks: {}",
+        ui.get_form_status()
+    );
+    assert_eq!(ui.get_form_scan_scope(), 1);
+    assert_eq!(ui.get_form_scan_pages().as_str(), "1-7");
+
+    // Visit every selected page and collect the fields the app shows. This
+    // also proves the new fields reached all seven pages.
+    let mut per_page = vec![0usize; 7];
+    let mut labels = vec![];
+    let mut signatures = 0;
+    for (page, count) in per_page.iter_mut().enumerate() {
+        state.borrow_mut().navigate(&ui, page);
+        wait(&mut state.borrow_mut(), &ui, |s, _| {
+            s.forms.records.contains_key(&page)
+        });
+        let state = state.borrow();
+        let fields = state.forms.records.get(&page).unwrap();
+        *count = fields.len();
+        for field in fields {
+            labels.push(field.spec.label.clone());
+            if field.spec.kind == viewer_core::FieldKind::VisualSignature {
+                signatures += 1;
+            }
+        }
+    }
+    assert_eq!(per_page.iter().sum::<usize>(), 65, "{per_page:?}");
+    assert!(
+        per_page[4..].iter().all(|&count| count > 0),
+        "pages 5-7 hold the printed blanks: {per_page:?}"
+    );
+    // The document's 51 widgets are plain text fields. The 14 new fields
+    // are the printed X and signature blanks detected on the selected pages.
+    assert!(
+        labels.iter().any(|l| l == "X"),
+        "missing an X signature blank: {labels:?}"
+    );
+    assert!(
+        labels.iter().any(|l| l == "Signature of Member"),
+        "missing a signature caption: {labels:?}"
+    );
+    assert_eq!(signatures, 13, "signature blanks: {labels:?}");
+}
+
+#[test]
+fn undo_and_redo_of_a_form_value_keep_the_scrolled_view() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window: window.clone(),
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180.0, 850.0));
+    ui.show().unwrap();
+    let state = Rc::new(RefCell::new(State::new(
+        Trace::new(Instant::now(), None).unwrap(),
+        false,
+    )));
+    state.borrow_mut().open(&ui, fixture("office.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |_, u| u.get_ready());
+    state.borrow_mut().action(&ui, "form-prepare");
+    state.borrow_mut().submit_edit(
+        &ui,
+        pdf_engine::EditCommand::Form(viewer_core::FormEdit::Create(vec![
+            viewer_core::FieldSpec {
+                page: 0,
+                name: "scroll_keep".into(),
+                label: "Scroll keep".into(),
+                kind: viewer_core::FieldKind::Text,
+                rect: viewer_core::TextRect {
+                    left: 40.,
+                    top: 40.,
+                    right: 240.,
+                    bottom: 66.,
+                },
+                required: false,
+                read_only: false,
+                options: vec![],
+                group: String::new(),
+                review: false,
+                date_format: "YYYY-MM-DD".into(),
+                decimals: 2,
+            },
+        ])),
+    );
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy() && s.forms.records.values().flatten().count() == 1
+    });
+    state.borrow_mut().form_select(&ui, 0);
+    ui.set_form_value("undo keeps the view".into());
+    state.borrow_mut().action(&ui, "form-commit");
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy()
+            && s.forms
+                .records
+                .values()
+                .flatten()
+                .any(|f| f.value.text() == "undo keeps the view")
+    });
+
+    // Scroll away from the field's page. Undo and redo of its value must not
+    // pull the reader back to the field.
+    state.borrow_mut().navigate(&ui, 10);
+    state.borrow_mut().tick(&ui);
+    assert_eq!(state.borrow().viewport.current_page, 10);
+    let before = ui.get_scroll_y();
+    state.borrow_mut().action(&ui, "undo");
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy()
+            && s.forms
+                .records
+                .values()
+                .flatten()
+                .any(|f| f.value.text().is_empty())
+    });
+    assert_eq!(
+        state.borrow().viewport.current_page,
+        10,
+        "undo of a form value must keep the scrolled view"
+    );
+    assert!(
+        (ui.get_scroll_y() - before).abs() < 1.0,
+        "undo moved the scroll position"
+    );
+    state.borrow_mut().action(&ui, "redo");
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy()
+            && s.forms
+                .records
+                .values()
+                .flatten()
+                .any(|f| f.value.text() == "undo keeps the view")
+    });
+    assert_eq!(
+        state.borrow().viewport.current_page,
+        10,
+        "redo of a form value must keep the scrolled view"
+    );
+    assert!(
+        (ui.get_scroll_y() - before).abs() < 1.0,
+        "redo moved the scroll position"
+    );
+}
+
+#[test]
+fn page_insert_and_delete_navigate_to_their_focus_page() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window: window.clone(),
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180.0, 850.0));
+    ui.show().unwrap();
+    let state = Rc::new(RefCell::new(State::new(
+        Trace::new(Instant::now(), None).unwrap(),
+        false,
+    )));
+    state.borrow_mut().open(&ui, fixture("office.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_ready() && u.get_page_count() == 20
+    });
+
+    // Inserting another PDF after the current page focuses the insertion.
+    // The form preserve-view rule must not suppress page navigation.
+    state.borrow_mut().navigate(&ui, 4);
+    state.borrow_mut().tick(&ui);
+    state.borrow_mut().action(&ui, "insert-pdf");
+    let (document, kind, _) = state.borrow_mut().take_tool_dialog().unwrap();
+    state
+        .borrow_mut()
+        .tool_dialog_result(&ui, document, kind, vec![fixture("blank.pdf")]);
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        !u.get_file_busy() && u.get_page_count() == 21
+    });
+    assert_eq!(
+        state.borrow().viewport.current_page,
+        5,
+        "PDF insert must navigate to its focus page"
+    );
+    assert_eq!(ui.get_page_entry(), "6");
+
+    // A blank page inserted after the current page is focused too.
+    state.borrow_mut().navigate(&ui, 6);
+    state.borrow_mut().tick(&ui);
+    edit_action(&state, &ui, "blank-page");
+    assert_eq!(ui.get_page_count(), 22);
+    assert_eq!(
+        state.borrow().viewport.current_page,
+        7,
+        "blank page insert must navigate to its focus page"
+    );
+    assert_eq!(ui.get_page_entry(), "8");
+
+    // Delete a page while the reader is far away. The view must move to the
+    // first page after the removed range, not stay on the visible page.
+    state.borrow_mut().navigate(&ui, 15);
+    state.borrow_mut().tick(&ui);
+    assert_eq!(state.borrow().viewport.current_page, 15);
+    ui.set_page_range("3".into());
+    edit_action(&state, &ui, "delete-pages");
+    assert_eq!(ui.get_page_count(), 21);
+    assert_eq!(
+        state.borrow().viewport.current_page,
+        2,
+        "page delete must navigate to its focus page"
+    );
+    assert_eq!(ui.get_page_entry(), "3");
+}
+
+#[test]
+fn undoing_a_page_inserted_at_the_end_keeps_the_view_valid() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window: window.clone(),
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180.0, 850.0));
+    ui.show().unwrap();
+    let state = Rc::new(RefCell::new(State::new(
+        Trace::new(Instant::now(), None).unwrap(),
+        false,
+    )));
+    state.borrow_mut().open(&ui, fixture("office.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_ready() && u.get_page_count() == 20
+    });
+    state.borrow_mut().navigate(&ui, 19);
+    state.borrow_mut().tick(&ui);
+    assert_eq!(state.borrow().viewport.current_page, 19);
+
+    edit_action(&state, &ui, "blank-page");
+    assert_eq!(ui.get_page_count(), 21);
+    assert_eq!(state.borrow().viewport.current_page, 20);
+
+    // The undo removes the page the reader stands on. Keep the view at the
+    // last remaining page instead of jumping to page 1.
+    edit_action(&state, &ui, "undo");
+    assert_eq!(ui.get_page_count(), 20);
+    assert_eq!(
+        state.borrow().viewport.current_page,
+        19,
+        "undo of an appended page must keep a valid view"
+    );
+    assert_eq!(ui.get_page_entry(), "20");
+
+    // Redo restores the page without pulling the view to it.
+    edit_action(&state, &ui, "redo");
+    assert_eq!(ui.get_page_count(), 21);
+    assert_eq!(state.borrow().viewport.current_page, 19);
+    assert_eq!(ui.get_page_entry(), "20");
+}
+
+#[test]
+fn undo_and_redo_of_page_changes_keep_the_scrolled_view() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window: window.clone(),
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180.0, 850.0));
+    ui.show().unwrap();
+    let state = Rc::new(RefCell::new(State::new(
+        Trace::new(Instant::now(), None).unwrap(),
+        false,
+    )));
+    let mut buffer = vec![slint::Rgb8Pixel::default(); 1180 * 850];
+    state.borrow_mut().open(&ui, fixture("office.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_ready() && u.get_page_count() == 20
+    });
+    let position = slint::LogicalPosition::new(
+        1180. - ui.get_view_width() / 2.,
+        850. - 32. - ui.get_view_height() / 2.,
+    );
+
+    // Insert a page after the last page, then move away from it. The change
+    // is below the view, so undo and redo must keep the exact scroll.
+    state.borrow_mut().navigate(&ui, 19);
+    state.borrow_mut().tick(&ui);
+    edit_action(&state, &ui, "blank-page");
+    assert_eq!(ui.get_page_count(), 21);
+    state.borrow_mut().navigate(&ui, 10);
+    state.borrow_mut().tick(&ui);
+    let insert_top = ui.get_scroll_y();
+    ui.window().dispatch_event(WindowEvent::PointerScrolled {
+        position,
+        delta_x: 0.,
+        delta_y: -180.,
+    });
+    settle_view(&state, &ui, &window, &mut buffer);
+    let insert_scroll = ui.get_scroll_y();
+    assert!(
+        insert_scroll < insert_top - 100.0,
+        "the wheel must scroll the view before undo: {insert_top} -> {insert_scroll}"
+    );
+    assert_eq!(state.borrow().viewport.current_page, 10);
+    assert_eq!(ui.get_page_entry(), "11");
+
+    // Undo and redo of the insert must not move this view.
+    edit_action(&state, &ui, "undo");
+    assert_eq!(ui.get_page_count(), 20);
+    settle_view(&state, &ui, &window, &mut buffer);
+    assert_eq!(
+        state.borrow().viewport.current_page,
+        10,
+        "undo of a page insert must not move the view"
+    );
+    assert!(
+        (ui.get_scroll_y() - insert_scroll).abs() < 1.0,
+        "undo of a page insert moved the scroll position"
+    );
+    assert_eq!(ui.get_page_entry(), "11");
+    edit_action(&state, &ui, "redo");
+    assert_eq!(ui.get_page_count(), 21);
+    settle_view(&state, &ui, &window, &mut buffer);
+    assert_eq!(
+        state.borrow().viewport.current_page,
+        10,
+        "redo of a page insert must not move the view"
+    );
+    assert!(
+        (ui.get_scroll_y() - insert_scroll).abs() < 1.0,
+        "redo of a page insert moved the scroll position"
+    );
+    assert_eq!(ui.get_page_entry(), "11");
+
+    // Delete the added page, then return to the same view.
+    ui.set_page_range("21".into());
+    edit_action(&state, &ui, "delete-pages");
+    assert_eq!(ui.get_page_count(), 20);
+    state.borrow_mut().navigate(&ui, 10);
+    state.borrow_mut().tick(&ui);
+    let delete_top = ui.get_scroll_y();
+    ui.window().dispatch_event(WindowEvent::PointerScrolled {
+        position,
+        delta_x: 0.,
+        delta_y: -180.,
+    });
+    settle_view(&state, &ui, &window, &mut buffer);
+    let delete_scroll = ui.get_scroll_y();
+    assert!(
+        delete_scroll < delete_top - 100.0,
+        "the wheel must scroll the view before undo: {delete_top} -> {delete_scroll}"
+    );
+    assert_eq!(state.borrow().viewport.current_page, 10);
+    assert_eq!(ui.get_page_entry(), "11");
+
+    // Undo and redo of the delete must not move this view either.
+    edit_action(&state, &ui, "undo");
+    assert_eq!(ui.get_page_count(), 21);
+    settle_view(&state, &ui, &window, &mut buffer);
+    assert_eq!(
+        state.borrow().viewport.current_page,
+        10,
+        "undo of a page delete must not move the view"
+    );
+    assert!(
+        (ui.get_scroll_y() - delete_scroll).abs() < 1.0,
+        "undo of a page delete moved the scroll position"
+    );
+    assert_eq!(ui.get_page_entry(), "11");
+    edit_action(&state, &ui, "redo");
+    assert_eq!(ui.get_page_count(), 20);
+    settle_view(&state, &ui, &window, &mut buffer);
+    assert_eq!(
+        state.borrow().viewport.current_page,
+        10,
+        "redo of a page delete must not move the view"
+    );
+    assert!(
+        (ui.get_scroll_y() - delete_scroll).abs() < 1.0,
+        "redo of a page delete moved the scroll position"
+    );
+    assert_eq!(ui.get_page_entry(), "11");
 }
 
 struct TestPlatform {
@@ -1141,6 +1841,20 @@ fn edit_action(state: &Rc<RefCell<State>>, ui: &AppWindow, action: &str) {
     wait(&mut state.borrow_mut(), ui, |state, ui| {
         !ui.get_file_busy() && state.editor.revision != revision
     });
+}
+
+fn settle_view(
+    state: &Rc<RefCell<State>>,
+    ui: &AppWindow,
+    window: &MinimalSoftwareWindow,
+    buffer: &mut [slint::Rgb8Pixel],
+) {
+    for _ in 0..4 {
+        state.borrow_mut().tick(ui);
+        window.draw_if_needed(|renderer| {
+            renderer.render(buffer, 1180);
+        });
+    }
 }
 
 fn press_key(ui: &AppWindow, text: slint::SharedString) {

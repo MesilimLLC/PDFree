@@ -424,6 +424,8 @@ impl State {
             "save" => self.save(ui),
             "save-as" if ui.get_ready() => self.editor.save_dialog = true,
             "print" if ui.get_ready() => self.print(ui),
+            // Undo and redo keep the reader where it is. The engine reports
+            // no focus page for history steps.
             "undo" if ui.get_can_undo() => self.submit_edit(ui, EditCommand::Undo),
             "redo" if ui.get_can_redo() => self.submit_edit(ui, EditCommand::Redo),
             "page-tools" if ui.get_ready() => {
@@ -677,7 +679,15 @@ impl State {
                     self.viewport.zoom,
                     (ui.get_view_width() - 14.0).max(1.0),
                 );
-                self.navigate(ui, (*focus_page).min(info.pages - 1));
+                // A missing focus page means a history step. Form edits also
+                // keep the reader where it is while their operation is
+                // pending, and form_event restores the field without a reveal.
+                // Direct page operations still focus their page.
+                if !self.form_take_preserve_view(*operation)
+                    && let Some(focus_page) = focus_page
+                {
+                    self.navigate(ui, (*focus_page).min(info.pages - 1));
+                }
                 self.viewport.previous_view = None;
                 self.viewport.dirty = true;
                 self.render.render_error = None;

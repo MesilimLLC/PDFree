@@ -8,7 +8,7 @@ export struct ThumbnailSurface { number: int, pixels: image }
 export struct AnnotationSurface { x: float, y: float, w: float, h: float, kind: int, label: string, index: int }
 export struct BookmarkItem { index: int, title: string }
 export struct AnnotationItem { index: int, label: string, editable: bool }
-export struct FormSurface { index: int, x: float, y: float, w: float, h: float, label: string, selected: bool, review: bool, kind: int, value: string, checked: bool, editable: bool, password: bool }
+export struct FormSurface { index: int, x: float, y: float, w: float, h: float, label: string, selected: bool, review: bool, kind: int }
 export struct FormOption { label: string, selected: bool }
 
 
@@ -258,6 +258,14 @@ export component AppWindow inherits Window {
     in-out property <float> form-draft-y;
     in-out property <float> form-draft-w;
     in-out property <float> form-draft-h;
+    // Selected field editor geometry, in document coordinates. The editor is
+    // outside the repeated overlay model so loading pages cannot recreate it.
+    in-out property <int> form-edit-index: -1;
+    in-out property <float> form-edit-x;
+    in-out property <float> form-edit-y;
+    in-out property <float> form-edit-w;
+    in-out property <float> form-edit-h;
+    in-out property <bool> form-edit-focus-pending: false;
     in-out property <string> form-label;
     in-out property <string> form-name;
     in-out property <string> form-value;
@@ -635,10 +643,7 @@ export component AppWindow inherits Window {
                         }
                         if root.form-selected: VerticalLayout {
                             Text { text: root.form-label=="" ? "Selected field" : root.form-label; wrap: word-wrap; font-weight: 600; color: Theme.text-primary; }
-                            form-value-edit := LineEdit {
-                                property <int> focus-sequence: root.form-focus;
-                                // In Fill mode the on-page editor owns focus.
-                                changed focus-sequence => { if root.form-selected && root.form-value-kind<=3 && root.form-mode!=1 {self.focus();} }
+                            LineEdit {
                                 visible: root.form-value-kind<=3 && (root.form-value-kind!=1 || root.form-password);
                                 input-type: root.form-password ? InputType.password : InputType.text;
                                 text <=> root.form-value; enabled: root.form-editable && !root.file-busy;
@@ -773,59 +778,76 @@ export component AppWindow inherits Window {
                             } }
                             moved => {if self.pressed {root.form-drag(field.index,self.mouse-x / 1px+field.x,self.mouse-y / 1px+field.y,1,false);} }
                         }
-                        // Only the selected field gets an editor. Its opaque
-                        // background covers the rendered appearance beneath,
-                        // so the value is drawn once, never doubled. Enter,
-                        // Tab, or clicking away commits the draft.
-                        if field.selected && field.editable && (field.kind==0 || field.kind==2 || field.kind==3): LineEdit {
-                            width: 100%; height: max(parent.height, 22px);
-                            // Selection rebuilds the overlay model mid-click;
-                            // a freshly created selected editor must claim focus.
-                            init => { self.focus(); }
-                            property <int> focus-sequence: root.form-focus;
-                            changed focus-sequence => { self.focus(); }
-                            input-type: field.password ? InputType.password : InputType.text;
-                            // Mirror the shared draft so a rebuilt overlay keeps typed text.
-                            text: root.form-value;
-                            enabled: !root.file-busy;
-                            edited => { root.form-value = self.text; }
-                            accepted => { root.form-value = self.text; root.action("form-commit"); }
-                            changed has-focus => { if !self.has-focus { root.form-value = self.text; root.form-blur += 1; } }
-                            key-pressed(event) => { if event.text==Key.Tab { root.form-value = self.text; root.action(event.modifiers.shift ? "form-previous" : "form-next"); return accept; } return reject; }
+                    }
+                    // The selected field's editor is a stable sibling of the
+                    // repeated overlay model. Loading or evicting pages
+                    // replaces that model, and an editor inside it would be
+                    // recreated. Slint scrolls a newly focused item into
+                    // view, which pulled the document back to the field the
+                    // user had just left. Enter, Tab, or clicking away
+                    // commits the draft.
+                    if root.form-mode>0 && root.form-selected && root.form-editable && (root.form-kind==0 || root.form-kind==2 || root.form-kind==3): LineEdit {
+                        x: root.form-edit-x * 1px;
+                        y: root.form-edit-y * 1px;
+                        width: root.form-edit-w * 1px;
+                        height: max(root.form-edit-h * 1px, 22px);
+                        init => { if root.form-edit-focus-pending { root.form-edit-focus-pending = false; self.focus(); } }
+                        property <int> focus-sequence: root.form-focus;
+                        // A recreated editor can receive the current sequence
+                        // as its initial value. Focus only for a new request.
+                        changed focus-sequence => { if root.form-edit-focus-pending { root.form-edit-focus-pending = false; self.focus(); } }
+                        input-type: root.form-password ? InputType.password : InputType.text;
+                        // Mirror the shared draft so the editor and the panel
+                        // always show the same value.
+                        text: root.form-value;
+                        enabled: !root.file-busy;
+                        edited => { root.form-value = self.text; }
+                        accepted => { root.form-value = self.text; root.action("form-commit"); }
+                        changed has-focus => { if !self.has-focus { root.form-value = self.text; root.form-blur += 1; } }
+                        key-pressed(event) => { if event.text==Key.Tab { root.form-value = self.text; root.action(event.modifiers.shift ? "form-previous" : "form-next"); return accept; } return reject; }
+                    }
+                    if root.form-mode>0 && root.form-selected && root.form-editable && root.form-kind==1: TextEdit {
+                        x: root.form-edit-x * 1px;
+                        y: root.form-edit-y * 1px;
+                        width: root.form-edit-w * 1px;
+                        height: max(root.form-edit-h * 1px, 22px);
+                        init => { if root.form-edit-focus-pending { root.form-edit-focus-pending = false; self.focus(); } }
+                        property <int> focus-sequence: root.form-focus;
+                        // A recreated editor can receive the current sequence
+                        // as its initial value. Focus only for a new request.
+                        changed focus-sequence => { if root.form-edit-focus-pending { root.form-edit-focus-pending = false; self.focus(); } }
+                        text: root.form-value;
+                        enabled: !root.file-busy;
+                        edited => { root.form-value = self.text; }
+                        changed has-focus => { if !self.has-focus { root.form-value = self.text; root.form-blur += 1; } }
+                    }
+                    if root.form-mode>0 && root.form-selected && root.form-editable && root.form-kind==6: ComboBox {
+                        x: root.form-edit-x * 1px;
+                        y: root.form-edit-y * 1px;
+                        width: root.form-edit-w * 1px;
+                        height: root.form-edit-h * 1px;
+                        model: root.form-choice-labels; current-index <=> root.form-choice;
+                        enabled: !root.file-busy;
+                        selected(value) => { root.action("form-choice"); }
+                    }
+                    // The move and resize handles follow the editor, so they
+                    // stay above it and remain clickable.
+                    if root.form-mode>0 && root.form-selected && root.form-authorable: Rectangle {
+                        x: root.form-edit-x * 1px - 7px; y: root.form-edit-y * 1px - 7px;
+                        width: 14px; height: 14px; background: Theme.accent; border-width: 1px; border-color: white;
+                        TouchArea { mouse-cursor: move;
+                            accessible-role: AccessibleRole.button; accessible-label: "Move field";
+                            pointer-event(event) => {if event.button==PointerEventButton.left {if event.kind==PointerEventKind.down {root.form-drag(root.form-edit-index,self.mouse-x / 1px+root.form-edit-x - 7,self.mouse-y / 1px+root.form-edit-y - 7,0,false);} if event.kind==PointerEventKind.up {root.form-drag(root.form-edit-index,self.mouse-x / 1px+root.form-edit-x - 7,self.mouse-y / 1px+root.form-edit-y - 7,2,false);}}}
+                            moved => {if self.pressed {root.form-drag(root.form-edit-index,self.mouse-x / 1px+root.form-edit-x - 7,self.mouse-y / 1px+root.form-edit-y - 7,1,false);}}
                         }
-                        if field.selected && field.editable && field.kind==1: TextEdit {
-                            width: 100%; height: max(parent.height, 22px);
-                            init => { self.focus(); }
-                            property <int> focus-sequence: root.form-focus;
-                            changed focus-sequence => { self.focus(); }
-                            text: root.form-value;
-                            enabled: !root.file-busy;
-                            edited => { root.form-value = self.text; }
-                            changed has-focus => { if !self.has-focus { root.form-value = self.text; root.form-blur += 1; } }
-                        }
-                        if field.selected && field.editable && field.kind==6: ComboBox {
-                            width: 100%; height: 100%;
-                            model: root.form-choice-labels; current-index <=> root.form-choice;
-                            enabled: !root.file-busy;
-                            selected(value) => { root.action("form-choice"); }
-                        }
-                        // Explicit move grip: dragging the field body edits
-                        // text, so moving uses this handle (and the corner
-                        // square below resizes).
-                        if field.selected && field.editable: Rectangle {
-                            x: -7px; y: -7px; width: 14px; height: 14px; background: Theme.accent; border-width: 1px; border-color: white;
-                            TouchArea { mouse-cursor: move;
-                                accessible-role: AccessibleRole.button; accessible-label: "Move field";
-                                pointer-event(event) => {if event.button==PointerEventButton.left {if event.kind==PointerEventKind.down {root.form-drag(field.index,self.mouse-x / 1px+field.x,self.mouse-y / 1px+field.y,0,false);} if event.kind==PointerEventKind.up {root.form-drag(field.index,self.mouse-x / 1px+field.x,self.mouse-y / 1px+field.y,2,false);}}}
-                                moved => {if self.pressed {root.form-drag(field.index,self.mouse-x / 1px+field.x,self.mouse-y / 1px+field.y,1,false);}}
-                            }
-                        }
-                        if field.selected: Rectangle {
-                            x: parent.width - 9px; y: parent.height - 9px; width: 9px; height: 9px; background: Theme.accent;
-                            TouchArea { mouse-cursor: nwse-resize;
-                                pointer-event(event) => {if event.button==PointerEventButton.left {if event.kind==PointerEventKind.down {root.form-drag(field.index,self.mouse-x / 1px+field.x+field.w - 9,self.mouse-y / 1px+field.y+field.h - 9,0,true);} if event.kind==PointerEventKind.up {root.form-drag(field.index,self.mouse-x / 1px+field.x+field.w - 9,self.mouse-y / 1px+field.y+field.h - 9,2,true);}}}
-                                moved => {if self.pressed {root.form-drag(field.index,self.mouse-x / 1px+field.x+field.w - 9,self.mouse-y / 1px+field.y+field.h - 9,1,true);}}
-                            }
+                    }
+                    if root.form-mode>0 && root.form-selected && root.form-authorable: Rectangle {
+                        x: root.form-edit-x * 1px + root.form-edit-w * 1px - 9px;
+                        y: root.form-edit-y * 1px + root.form-edit-h * 1px - 9px;
+                        width: 9px; height: 9px; background: Theme.accent;
+                        TouchArea { mouse-cursor: nwse-resize;
+                            pointer-event(event) => {if event.button==PointerEventButton.left {if event.kind==PointerEventKind.down {root.form-drag(root.form-edit-index,self.mouse-x / 1px+root.form-edit-x+root.form-edit-w - 9,self.mouse-y / 1px+root.form-edit-y+root.form-edit-h - 9,0,true);} if event.kind==PointerEventKind.up {root.form-drag(root.form-edit-index,self.mouse-x / 1px+root.form-edit-x+root.form-edit-w - 9,self.mouse-y / 1px+root.form-edit-y+root.form-edit-h - 9,2,true);}}}
+                            moved => {if self.pressed {root.form-drag(root.form-edit-index,self.mouse-x / 1px+root.form-edit-x+root.form-edit-w - 9,self.mouse-y / 1px+root.form-edit-y+root.form-edit-h - 9,1,true);}}
                         }
                     }
                     Rectangle { visible: root.form-draft-visible; x:root.form-draft-x*1px; y:root.form-draft-y*1px; width:root.form-draft-w*1px; height:root.form-draft-h*1px; border-width:2px; border-color:Theme.accent; background:#469ef325; }
