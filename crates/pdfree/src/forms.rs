@@ -20,7 +20,7 @@ pub(crate) struct Forms {
     // (previous, page, pages remaining, review-only)
     navigation: Option<(bool, usize, usize, bool)>,
     blur: i32,
-    close_after_commit: bool,
+    close_after_commit: Option<bool>,
     open_after_commit: Option<std::path::PathBuf>,
     review_pages: std::collections::VecDeque<usize>,
     // (document, revision) of the last full-document review count requested.
@@ -108,13 +108,13 @@ impl State {
             self.form_commit(ui);
         }
     }
-    pub(super) fn form_before_close(&mut self, ui: &AppWindow) -> bool {
+    pub(super) fn form_before_close_kind(&mut self, ui: &AppWindow, unload: bool) -> bool {
         if ui.get_file_busy() {
             return true;
         }
         if self.form_commit(ui) {
             if ui.get_file_busy() {
-                self.forms.close_after_commit = true;
+                self.forms.close_after_commit = Some(unload);
             }
             true
         } else {
@@ -307,10 +307,7 @@ impl State {
                     );
                 }
                 self.forms.wanted.clear();
-                self.form_error(
-                    ui,
-                    "Click a field on the page to type in it, or use Field tools to add fields.",
-                );
+                ui.set_form_status("".into());
             }
             "form-close" => {
                 if self.form_commit(ui) {
@@ -1205,9 +1202,11 @@ impl State {
                     self.form_submit(ui, FormEdit::Update { id: f.id, spec });
                     return true;
                 }
-                if self.forms.pending.is_none() && self.forms.close_after_commit {
-                    self.forms.close_after_commit = false;
-                    self.request_close(ui);
+                if self.forms.pending.is_none()
+                    && let Some(unload) = self.forms.close_after_commit.take()
+                    && self.request_close_kind(ui, unload)
+                {
+                    self.resume_window_close();
                 }
                 if self.forms.pending.is_none()
                     && let Some(path) = self.forms.open_after_commit.take()
@@ -1235,7 +1234,7 @@ impl State {
                 self.forms.pending_action = None;
                 self.forms.pending = None;
                 self.forms.pending_properties = None;
-                self.forms.close_after_commit = false;
+                self.forms.close_after_commit = None;
                 self.forms.open_after_commit = None;
                 self.forms.navigation = None;
                 // Restore controls after a rejected toggle or choice operation.

@@ -8,6 +8,7 @@ mod settings;
 mod trace;
 
 use slint::ComponentHandle;
+use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
 use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
 slint::include_modules!();
 
@@ -31,6 +32,32 @@ enum DialogResult {
         kind: app::ToolDialog,
         paths: Vec<PathBuf>,
     },
+}
+
+#[cfg(windows)]
+fn reduced_motion() -> bool {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn SystemParametersInfoW(action: u32, param: u32, value: *mut i32, flags: u32) -> i32;
+    }
+    const SPI_GETCLIENTAREAANIMATION: u32 = 0x1042;
+    let mut enabled = 0;
+    // This SPI reads one Windows BOOL into the local output parameter.
+    let ok = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut enabled, 0) };
+    ok == 0 || enabled == 0
+}
+
+#[cfg(not(windows))]
+fn reduced_motion() -> bool {
+    true
+}
+
+fn sync_motion(ui: &AppWindow, trace: &trace::Trace, initial: bool) {
+    let reduced = reduced_motion();
+    if initial || ui.get_reduced_motion() != reduced {
+        ui.set_reduced_motion(reduced);
+        trace.event("motion_preference", serde_json::json!({"reduced": reduced}));
+    }
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -80,6 +107,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         serde_json::json!({"available":notifier.is_ok()}),
     );
     let state = Rc::new(RefCell::new(app::State::new(trace.clone(), benchmark)));
+    sync_motion(&ui, &trace, true);
+    // Winit emits one event per path. Collect the drop batch before opening
+    // anything so dropping multiple files cannot replace the active document.
+    let drops = Rc::new(RefCell::new(Vec::<PathBuf>::new()));
+    let drop_paths = drops.clone();
+    ui.window().on_winit_window_event(move |_, event| {
+        if let WindowEvent::DroppedFile(path) = event {
+            let mut batch = drop_paths.borrow_mut();
+            if batch.len() < 2 {
+                batch.push(path.clone());
+            }
+            return EventResult::PreventDefault;
+        }
+        EventResult::Propagate
+    });
     let (dialog_send, dialog_receive) = std::sync::mpsc::sync_channel(1);
     let timer_dialog_send = dialog_send.clone();
     let action_state = state.clone();
@@ -157,6 +199,54 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             });
         } else {
             action_state.borrow_mut().action(&ui, action.as_str());
+        }
+    });
+    let w = ui.as_weak();
+    let st = state.clone();
+    ui.on_go_to_page(move |value| {
+        w.upgrade()
+            .is_some_and(|ui| st.borrow_mut().go_to_page(&ui, value.as_str()))
+    });
+    let w = ui.as_weak();
+    let st = state.clone();
+    ui.on_deck_update(move |value| {
+        if let Some(ui) = w.upgrade() {
+            st.borrow_mut().update_deck(&ui, value.as_str());
+        }
+    });
+    let w = ui.as_weak();
+    let st = state.clone();
+    ui.on_deck_step(move |direction| {
+        if let Some(ui) = w.upgrade() {
+            st.borrow().step_deck(&ui, direction);
+        }
+    });
+    let w = ui.as_weak();
+    let st = state.clone();
+    ui.on_deck_accept(move |index| {
+        if let Some(ui) = w.upgrade()
+            && let Ok(index) = usize::try_from(index)
+        {
+            let action = st.borrow_mut().accept_deck(&ui, index);
+            if let Some(action) = action {
+                ui.invoke_action(action.into());
+            }
+        }
+    });
+    let w = ui.as_weak();
+    let st = state.clone();
+    ui.on_recent_accept(move |index| {
+        if let Some(ui) = w.upgrade()
+            && let Ok(index) = usize::try_from(index)
+        {
+            st.borrow_mut().open_recent(&ui, index);
+        }
+    });
+    let w = ui.as_weak();
+    let st = state.clone();
+    ui.on_zoom_at(move |zoom_in, x, y| {
+        if let Some(ui) = w.upgrade() {
+            st.borrow_mut().zoom_at(&ui, zoom_in, x, y);
         }
     });
     let navigate_state = state.clone();
@@ -332,6 +422,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let timer_state = state.clone();
     let timer_settings = saved_settings.clone();
     let timer_settings_at = settings_saved_at.clone();
+    let motion_trace = trace.clone();
+    let motion_checked = std::cell::Cell::new(std::time::Instant::now());
     timer.start(
         slint::TimerMode::Repeated,
         Duration::from_millis(16),
@@ -342,13 +434,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // Persist sidebar/theme changes, throttled while a handle drags.
             let current_settings = settings::snapshot(&ui);
             if current_settings != *timer_settings.borrow()
-                && timer_settings_at.borrow().elapsed() >= Duration::from_millis(400)
+                && (current_settings.recents_enabled != timer_settings.borrow().recents_enabled
+                    || current_settings.recent_paths.len()
+                        < timer_settings.borrow().recent_paths.len()
+                    || timer_settings_at.borrow().elapsed() >= Duration::from_millis(400))
             {
                 settings::save(&current_settings);
                 *timer_settings.borrow_mut() = current_settings;
                 *timer_settings_at.borrow_mut() = std::time::Instant::now();
             }
+            if motion_checked.get().elapsed() >= Duration::from_secs(1) {
+                motion_checked.set(std::time::Instant::now());
+                sync_motion(&ui, &motion_trace, false);
+            }
             let mut state = timer_state.borrow_mut();
+            let batch = std::mem::take(&mut *drops.borrow_mut());
+            if let [path] = batch.as_slice() {
+                state.request_drop(&ui, path.clone());
+            } else if batch.len() > 1 {
+                ui.set_file_message("Drop one PDF at a time.".into());
+            }
             if let Ok(result) = dialog_receive.try_recv() {
                 state.dialog_open = false;
                 match result {
@@ -449,9 +554,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     trace.event("window_show_requested", serde_json::json!({}));
     if let Some(path) = path {
         state.borrow_mut().request_open(&ui, path);
+        let opened = state.borrow().open_started_at();
+        trace.event(
+            "benchmark_open_marker",
+            serde_json::json!({"open_ms": opened.elapsed().as_secs_f64() * 1000.0}),
+        );
     }
     slint::run_event_loop()?;
     timer.stop();
+    let current_settings = settings::snapshot(&ui);
+    if current_settings != *saved_settings.borrow() {
+        settings::save(&current_settings);
+    }
     trace.event("event_loop_finished", serde_json::json!({}));
     Ok(())
 }

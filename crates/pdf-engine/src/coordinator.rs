@@ -156,14 +156,15 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
             geometry.clear();
             queue.replace(Vec::new());
             document_id = open.document;
-            source_path = open.path.clone();
+            source_path = open.path.clone().unwrap_or_default();
             source_stamp = crate::digital_signatures::SourceStamp::read(&source_path).ok();
             session_password = open.password.clone();
             notes_queue.clear();
             notes_cache.clear();
+            let Some(path) = open.path else { continue };
             let started = Instant::now();
             let load = || -> Result<(PdfDocument, DocumentInfo), EngineError> {
-                let path = open.path.to_str().ok_or_else(|| {
+                let path = path.to_str().ok_or_else(|| {
                     EngineError::InvalidDocument("Path is not valid Unicode".into())
                 })?;
                 let mut doc = Document::open(path)

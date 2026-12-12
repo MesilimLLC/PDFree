@@ -76,8 +76,8 @@ fn forms_drawing_filling_and_type_conversion_use_native_history() {
     });
     let p = state.borrow().viewport.layout.pages[0];
     let scale = state.borrow().viewport.zoom * 96. / 72.;
-    let offset_x = 1180. - ui.get_view_width();
-    let offset_y = 850. - ui.get_view_height() - 32.;
+    let offset_x = ui.get_view_x();
+    let offset_y = ui.get_view_y();
     let point = |x: f32, y: f32| {
         slint::LogicalPosition::new(
             offset_x + p.x + x * scale + ui.get_scroll_x(),
@@ -359,7 +359,7 @@ fn invalid_form_drafts_do_not_resume_failed_close_or_open_requests() {
     state.form_select(&ui, 0);
     let document = state.document.document;
     ui.set_form_value("invalid date".into());
-    assert!(state.form_before_close(&ui));
+    assert!(state.form_before_close_kind(&ui, false));
     assert!(state.form_before_open(&ui, &fixture("office.pdf")));
     assert!(!ui.get_file_busy());
     ui.set_form_value("2030-01-01".into());
@@ -472,8 +472,8 @@ fn detect_fields_on_flat_printed_form_are_shown_and_fillable() {
         });
         let surface = ui.get_form_surfaces().row_data(index).unwrap();
         let position = slint::LogicalPosition::new(
-            1180. - ui.get_view_width() + surface.x + surface.w / 2. + ui.get_scroll_x(),
-            850. - ui.get_view_height() - 32. + surface.y + surface.h / 2. + ui.get_scroll_y(),
+            ui.get_view_x() + surface.x + surface.w / 2. + ui.get_scroll_x(),
+            ui.get_view_y() + surface.y + surface.h / 2. + ui.get_scroll_y(),
         );
         ui.window().dispatch_event(WindowEvent::PointerPressed {
             position,
@@ -557,8 +557,8 @@ fn detect_fields_on_flat_printed_form_are_shown_and_fillable() {
         });
         let surface = ui.get_form_surfaces().row_data(other_index).unwrap();
         let position = slint::LogicalPosition::new(
-            1180. - ui.get_view_width() + surface.x + surface.w / 2. + ui.get_scroll_x(),
-            850. - ui.get_view_height() - 32. + surface.y + surface.h / 2. + ui.get_scroll_y(),
+            ui.get_view_x() + surface.x + surface.w / 2. + ui.get_scroll_x(),
+            ui.get_view_y() + surface.y + surface.h / 2. + ui.get_scroll_y(),
         );
         ui.window().dispatch_event(WindowEvent::PointerPressed {
             position,
@@ -860,7 +860,7 @@ fn reader_flows_use_real_native_text_pointer_events_and_a_mock_clipboard() {
     let scale = state.borrow().viewport.zoom * 96.0 / 72.0;
     let glyph0 = text.glyphs[0].bounds;
     let glyph5 = text.glyphs[5].bounds;
-    let offset_y = 850.0 - ui.get_view_height() - 32.0;
+    let offset_y = ui.get_view_y();
     let position = |rect: viewer_core::TextRect| {
         slint::LogicalPosition::new(
             page.x + (rect.left + rect.right) / 2.0 * scale + ui.get_scroll_x(),
@@ -1477,8 +1477,24 @@ fn editing_flows(state: &Rc<RefCell<State>>, ui: &AppWindow, window: &Rc<Minimal
     edit_action(state, ui, "move-page");
     assert_eq!(ui.get_page_entry(), "3");
     state.borrow_mut().action(ui, "page-tools");
-    ui.set_page_range("3".into());
-    edit_action(state, ui, "delete-pages");
+    ui.set_page_range("0".into());
+    state.borrow_mut().action(ui, "delete-pages");
+    assert!(ui.get_delete_pages_preview().is_empty());
+    ui.set_page_range("1-21".into());
+    state.borrow_mut().action(ui, "delete-pages");
+    assert!(ui.get_file_message().contains("Keep at least one page"));
+    ui.set_page_range("3,3".into());
+    state.borrow_mut().action(ui, "delete-pages");
+    assert_eq!(ui.get_delete_pages_preview(), "3");
+    assert_eq!(ui.get_delete_pages_count(), 1);
+    assert_eq!(ui.get_page_count(), 21);
+    press_key(ui, Key::Escape.into());
+    assert_eq!(ui.get_page_count(), 21);
+    assert!(ui.get_delete_pages_preview().is_empty());
+    state.borrow_mut().action(ui, "delete-pages");
+    // A changed field must not alter the stored scope.
+    ui.set_page_range("1-21".into());
+    edit_action(state, ui, "confirm-delete-pages");
     assert_eq!(ui.get_page_count(), 20);
     edit_action(state, ui, "undo");
     assert_eq!(ui.get_page_count(), 21);
@@ -1529,4 +1545,219 @@ fn editing_flows(state: &Rc<RefCell<State>>, ui: &AppWindow, window: &Rc<Minimal
         .open(ui, split_directory.join("pages-part-2.pdf"));
     wait(&mut state.borrow_mut(), ui, |_, ui| ui.get_ready());
     assert_eq!(ui.get_page_count(), 19);
+}
+
+#[test]
+fn workbench_accessible_text_and_runnable_deck_selection() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window,
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.show().unwrap();
+    let mut state = State::new(Trace::new(Instant::now(), None).unwrap(), false);
+    state.action(&ui, "command-deck");
+    state.update_deck(&ui, "Read page text");
+    assert_eq!(ui.get_deck_index(), -1);
+    assert!(!ui.get_deck_rows().row_data(0).unwrap().available);
+    state.step_deck(&ui, 1);
+    assert_eq!(ui.get_deck_index(), -1);
+    state.update_deck(&ui, "");
+    state.step_deck(&ui, 1);
+    let next = ui.get_deck_index();
+    assert!(
+        next > 1
+            && ui
+                .get_deck_rows()
+                .row_data(next as usize)
+                .unwrap()
+                .available
+    );
+    state.step_deck(&ui, -1);
+    assert_eq!(ui.get_deck_index(), 0);
+    ui.invoke_dismiss_deck();
+
+    state.open(&ui, fixture("navigation.pdf"));
+    wait(&mut state, &ui, |_, u| u.get_ready());
+    state.action(&ui, "read-page-text");
+    wait(&mut state, &ui, |_, u| !u.get_page_text_body().is_empty());
+    assert!(ui.get_page_text_body().contains("PDFree navigation page 1"));
+    state.action(&ui, "page-text-next");
+    assert_eq!(ui.get_page_text_number(), 2);
+    let stale = Event::Text {
+        document: state.document.document,
+        page: 0,
+        text: std::sync::Arc::new(viewer_core::PageText::default()),
+    };
+    let before = ui.get_page_text_status();
+    state.tools.event(&ui, state.document.document, &stale);
+    assert_eq!(ui.get_page_text_status(), before);
+    wait(&mut state, &ui, |_, u| {
+        u.get_page_text_body().contains("PDFree navigation page 2")
+    });
+    let failed = Event::ReaderError {
+        document: state.document.document,
+        operation: "text",
+        page: Some(1),
+        message: "fixture error".into(),
+    };
+    state.tools.event(&ui, state.document.document, &failed);
+    assert!(ui.get_page_text_status().starts_with("Could not read text"));
+    assert!(ui.get_page_text_body().is_empty());
+    state.action(&ui, "close-page-text");
+    assert!(!ui.get_page_text_visible() && ui.get_page_text_body().is_empty());
+
+    // The raster benchmark's scan.pdf also has a selectable text heading.
+    // Build a genuinely image-only page with a one-pixel raster XObject.
+    let content = "q 72 0 0 72 0 0 cm /Im0 Do Q\n";
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>".to_owned(),
+        "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\nX\nendstream".to_owned(),
+        format!("<< /Length {} >>\nstream\n{content}endstream", content.len()),
+    ];
+    let mut pdf = "%PDF-1.7\n".to_owned();
+    let mut xref = "xref\n0 6\n0000000000 65535 f \n".to_owned();
+    for (i, object) in objects.iter().enumerate() {
+        use std::fmt::Write as _;
+        writeln!(xref, "{:010} 00000 n ", pdf.len()).unwrap();
+        writeln!(pdf, "{} 0 obj\n{object}\nendobj", i + 1).unwrap();
+    }
+    let offset = pdf.len();
+    pdf.push_str(&format!(
+        "{xref}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{offset}\n%%EOF\n"
+    ));
+    let image_only =
+        std::env::temp_dir().join(format!("pdfree-page-text-{}.pdf", std::process::id()));
+    std::fs::write(&image_only, pdf).unwrap();
+    state.open(&ui, image_only.clone());
+    wait(&mut state, &ui, |_, u| u.get_ready());
+    state.action(&ui, "read-page-text");
+    wait(&mut state, &ui, |_, u| {
+        u.get_page_text_status().starts_with("No readable text")
+    });
+    state.open(&ui, fixture("restricted-copy.pdf"));
+    wait(&mut state, &ui, |_, u| u.get_password_required());
+    state.password(&ui, "pdfree-test".into());
+    wait(&mut state, &ui, |_, u| u.get_ready());
+    state.action(&ui, "read-page-text");
+    assert!(ui.get_page_text_status().contains("does not permit"));
+    assert!(ui.get_page_text_body().is_empty());
+    // The restricted fixture cannot assemble pages, so use the navigation fixture
+    // for the compact and deletion-preview checks.
+    state.open(&ui, fixture("navigation.pdf"));
+    wait(&mut state, &ui, |_, u| u.get_ready());
+    ui.window().dispatch_event(WindowEvent::Resized {
+        size: slint::LogicalSize::new(680., 480.),
+    });
+    slint::platform::update_timers_and_animations();
+    assert!(ui.get_compact_layout());
+    ui.window().dispatch_event(WindowEvent::Resized {
+        size: slint::LogicalSize::new(820., 720.),
+    });
+    slint::platform::update_timers_and_animations();
+    assert!(ui.get_compact_layout());
+    ui.invoke_show_page_picker();
+    assert!(ui.get_page_menu_visible());
+    ui.set_page_menu_visible(false);
+    assert!(!ui.get_page_menu_visible());
+    assert!(!ui.get_page_text_visible());
+    state.action(&ui, "page-tools");
+    state.action(&ui, "delete-pages");
+    assert_eq!(ui.get_delete_pages_preview(), "1");
+    assert_eq!(ui.get_delete_pages_count(), 1);
+    state.action(&ui, "cancel-delete-pages");
+    assert!(ui.get_delete_pages_preview().is_empty());
+    assert!(ui.get_page_tools_visible());
+    state.action(&ui, "close-page-tools");
+    ui.window().dispatch_event(WindowEvent::Resized {
+        size: slint::LogicalSize::new(1180., 850.),
+    });
+    slint::platform::update_timers_and_animations();
+    assert!(!ui.get_compact_layout());
+    drop(state);
+    std::fs::remove_file(image_only).unwrap();
+}
+
+#[test]
+fn workbench_routes_large_document_navigation_guarded_close_and_local_recents() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window,
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180., 850.));
+    ui.show().unwrap();
+    let mut state = State::new(Trace::new(Instant::now(), None).unwrap(), false);
+    assert!(!ui.get_recents_enabled());
+    state.request_drop(&ui, fixture("manifest.json"));
+    assert!(!ui.get_loading());
+    state.request_drop(&ui, fixture("thousand.pdf"));
+    wait(&mut state, &ui, |_, u| u.get_page_count() == 1000);
+    assert_eq!(ui.get_recent_paths().row_count(), 0);
+    ui.invoke_show_page_picker();
+    assert!(ui.get_page_menu_visible());
+    press_key(&ui, Key::Escape.into());
+    assert!(!ui.get_page_menu_visible());
+    assert!(!state.go_to_page(&ui, "1001"));
+    assert!(ui.get_page_error().contains("1000"));
+    assert_eq!(ui.get_current_page_number(), 1);
+    state.action(&ui, "command-deck");
+    ui.set_deck_query("743".into());
+    state.update_deck(&ui, "743");
+    assert_eq!(
+        ui.get_deck_rows().row_data(0).unwrap().label,
+        "Go to page 743"
+    );
+    crate::capture::snapshot(&ui, "workbench-command-deck").unwrap();
+    assert!(state.accept_deck(&ui, 0).is_none());
+    wait(&mut state, &ui, |_, u| u.get_current_page_number() == 743);
+    assert!(!ui.get_deck_visible());
+
+    state.action(&ui, "toggle-recents");
+    state.request_drop(&ui, fixture("office.pdf"));
+    wait(&mut state, &ui, |_, u| u.get_page_count() == 20);
+    assert_eq!(ui.get_recent_paths().row_count(), 1);
+    assert_eq!(crate::settings::snapshot(&ui).recent_paths.len(), 1);
+    ui.set_search_query("PDFREE FIXTURE".into());
+    state.search(&ui, "PDFREE FIXTURE".into());
+    wait(&mut state, &ui, |_, u| {
+        u.get_map_ticks().iter().any(|tick| tick.search)
+    });
+    state.action(&ui, "command-deck");
+    state.update_deck(&ui, "find");
+    assert!(
+        ui.get_deck_rows()
+            .iter()
+            .any(|row| row.label.starts_with("Find match"))
+    );
+    ui.invoke_dismiss_deck();
+    state.action(&ui, "toggle-recents");
+    assert!(crate::settings::snapshot(&ui).recent_paths.is_empty());
+    state.action(&ui, "blank-page");
+    wait(&mut state, &ui, |_, u| {
+        u.get_dirty_document() && !u.get_file_busy()
+    });
+    state.action(&ui, "close-document");
+    assert!(ui.get_pending_open() && ui.get_pending_unload());
+    state.action(&ui, "pending-cancel");
+    assert!(ui.get_ready() && ui.get_dirty_document() && !ui.get_pending_unload());
+    state.request_drop(&ui, fixture("thousand.pdf"));
+    assert!(ui.get_pending_open() && !ui.get_pending_unload());
+    state.action(&ui, "pending-cancel");
+    state.action(&ui, "close-document");
+    state.action(&ui, "pending-discard");
+    assert!(state.document.path.is_none());
+    for _ in 0..16 {
+        state.tick(&ui);
+    }
+    assert!(!ui.get_ready() && !ui.get_loading() && !ui.get_dirty_document());
+    assert_eq!(ui.get_map_ticks().row_count(), 0);
+    assert_eq!(ui.get_pages().row_count(), 0);
+    assert!(!state.take_close_request());
 }
