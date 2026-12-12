@@ -313,6 +313,19 @@ pub const SAME_LINE_TOLERANCE: f32 = 5.0;
 /// Direct label vertical tolerance in PDF points.
 pub const DIRECT_LABEL_VERTICAL_TOLERANCE: f32 = 12.0;
 
+/// Maximum gap below a blank for a caption that names it.
+pub const BELOW_LABEL_GAP: f32 = 24.0;
+
+/// A label for an open line must reach down to the line. A word that ends
+/// higher than this sits above the blank, often in a table header.
+pub const OPEN_LINE_LABEL_OVERLAP: f32 = 6.0;
+
+/// Horizontal start tolerance for a caption below a blank.
+pub const BELOW_LABEL_LEFT: f32 = 20.0;
+
+/// Bottom margin that can contain page footer text.
+pub const FOOTER_MARGIN: f32 = 80.0;
+
 /// Direct label left maximum in PDF points.
 pub const DIRECT_LABEL_LEFT_MAX: f32 = 300.0;
 
