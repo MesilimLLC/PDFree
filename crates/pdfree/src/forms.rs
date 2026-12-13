@@ -373,6 +373,9 @@ struct PendingSelection {
     page: usize,
     name: String,
     widget: Option<i32>,
+    // A browser target has a full identity, so radio members with the same
+    // group name stay distinct after their page loads.
+    id: Option<FieldRef>,
     // True when the selection came from the user (click, draw, duplicate)
     // and should take focus. False for edit restores.
     reveal: bool,
@@ -446,7 +449,7 @@ pub(crate) struct Forms {
     browser_partial: bool,
     // A browser target chosen while a draft was being saved. The edit clears
     // page records, so apply this target after the new revision arrives.
-    browser_pending: Option<(usize, String, TextRect)>,
+    browser_pending: Option<(FieldRef, String, TextRect)>,
 }
 impl State {
     pub(super) fn reset_forms(&mut self, ui: &AppWindow) {
@@ -717,9 +720,7 @@ impl State {
         for (_, field) in &shown {
             *group_counts.entry(key_of(&field.spec)).or_default() += 1;
         }
-        let selected = self
-            .selected_form()
-            .map(|field| (field.spec.page, field.spec.name));
+        let selected = self.forms.selected;
         let mut rows = Vec::new();
         let mut last_group: Option<String> = None;
         for (_, field) in &shown {
@@ -740,6 +741,8 @@ impl State {
                 rows.push(FormBrowserRow {
                     kind: 0,
                     page: -1,
+                    field: -1,
+                    widget: -1,
                     name: "".into(),
                     title: format!("{title} · {count} {}", field_word(&copy, count)).into(),
                     detail: "".into(),
@@ -771,14 +774,14 @@ impl State {
             rows.push(FormBrowserRow {
                 kind: 1,
                 page: spec.page as i32,
+                field: field.id.field,
+                widget: field.id.widget,
                 name: spec.name.clone().into(),
                 title: label.into(),
                 detail: details.join(" · ").into(),
                 value: value.into(),
                 blank,
-                selected: selected
-                    .as_ref()
-                    .is_some_and(|(page, name)| *page == spec.page && name == &spec.name),
+                selected: selected == Some(field.id),
                 review: spec.review,
             });
         }
@@ -815,7 +818,7 @@ impl State {
     }
     /// Select a field from the browser and make it fill the viewport. A field
     /// on a page that is not loaded yet is selected when its page arrives.
-    pub fn form_browser_select(&mut self, ui: &AppWindow, page: i32, name: &str) {
+    pub fn form_browser_select(&mut self, ui: &AppWindow, page: i32, field: i32, widget: i32) {
         if page < 0 {
             return;
         }
@@ -823,10 +826,15 @@ impl State {
             self.form_error(ui, "Wait for the current file action to finish.");
             return;
         }
+        let id = FieldRef {
+            field,
+            widget,
+            page: page as usize,
+        };
         let Some(spec) = self
             .browser_source()
             .into_iter()
-            .find(|field| field.spec.page == page as usize && field.spec.name == name)
+            .find(|field| field.id == id)
             .map(|field| field.spec)
         else {
             return;
@@ -837,13 +845,13 @@ impl State {
             .values()
             .flatten()
             .enumerate()
-            .find(|(_, f)| f.spec.page == spec.page && f.spec.name == spec.name);
+            .find(|(_, f)| f.id == id);
         if let Some((record_index, _)) = loaded {
             self.form_select(ui, record_index as i32);
         } else {
             if self.form_commit(ui) {
                 if ui.get_file_busy() {
-                    self.forms.browser_pending = Some((spec.page, spec.name.clone(), spec.rect));
+                    self.forms.browser_pending = Some((id, spec.name.clone(), spec.rect));
                 }
                 self.rebuild_browser(ui);
                 return;
@@ -851,7 +859,8 @@ impl State {
             self.forms.pending = Some(PendingSelection {
                 page: spec.page,
                 name: spec.name.clone(),
-                widget: None,
+                widget: Some(id.widget),
+                id: Some(id),
                 reveal: true,
             });
             let copy = crate::i18n::text(crate::i18n::locale_for_index(ui.get_form_locale()));
@@ -974,6 +983,7 @@ impl State {
             page: issue.page,
             name: issue.name.clone(),
             widget: None,
+            id: None,
             reveal: true,
         });
         self.navigate(ui, issue.page);
@@ -1205,6 +1215,7 @@ impl State {
             page,
             name,
             widget,
+            id: None,
             reveal,
         });
     }
@@ -2661,15 +2672,16 @@ impl State {
                 self.rebuild_browser(ui);
                 self.forms.last_surfaces.borrow_mut().clear();
                 ui.set_form_surfaces(ModelRc::default());
-                if let Some((page, name, rect)) = browser_target {
+                if let Some((id, name, rect)) = browser_target {
                     self.forms.pending = Some(PendingSelection {
-                        page,
+                        page: id.page,
                         name,
-                        widget: None,
+                        widget: Some(id.widget),
+                        id: Some(id),
                         reveal: true,
                     });
                     self.forms.wanted.clear();
-                    self.form_zoom_to(ui, page, rect);
+                    self.form_zoom_to(ui, id.page, rect);
                     self.rebuild_browser(ui);
                 }
                 if self.forms.issues_shown {
@@ -2959,23 +2971,30 @@ impl State {
                     && !ui.get_file_busy()
                     && *page == pending.page
                 {
-                    let index = self
-                        .forms
-                        .records
-                        .values()
-                        .flatten()
-                        .position(|f| {
-                            f.spec.page == pending.page
-                                && pending.widget.is_some_and(|id| f.id.widget == id)
-                        })
-                        .or_else(|| {
-                            self.forms.records.values().flatten().position(|f| {
+                    let index = if let Some(id) = pending.id {
+                        self.forms
+                            .records
+                            .values()
+                            .flatten()
+                            .position(|f| f.id == id)
+                    } else {
+                        self.forms
+                            .records
+                            .values()
+                            .flatten()
+                            .position(|f| {
                                 f.spec.page == pending.page
-                                    && (f.spec.name == pending.name
-                                        || (f.spec.kind == FieldKind::Radio
-                                            && f.export_value == pending.name))
+                                    && pending.widget.is_some_and(|id| f.id.widget == id)
                             })
-                        });
+                            .or_else(|| {
+                                self.forms.records.values().flatten().position(|f| {
+                                    f.spec.page == pending.page
+                                        && (f.spec.name == pending.name
+                                            || (f.spec.kind == FieldKind::Radio
+                                                && f.export_value == pending.name))
+                                })
+                            })
+                    };
                     // The target page is loaded. If the field is gone, do
                     // not keep a pending selection that blocks later actions.
                     self.forms.pending = None;

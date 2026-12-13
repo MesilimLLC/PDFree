@@ -5040,6 +5040,140 @@ fn empty_filter_hides_unchosen_members_of_an_answered_radio_group() {
 }
 
 #[test]
+fn form_browser_radio_rows_use_field_identity() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window: window.clone(),
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = new_window().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180., 850.));
+    ui.show().unwrap();
+    let state = Rc::new(RefCell::new(State::new(
+        Trace::new(Instant::now(), None).unwrap(),
+        false,
+    )));
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_action(move |a| {
+        callback
+            .borrow_mut()
+            .action(&weak.upgrade().unwrap(), a.as_str())
+    });
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_form_browser_select(move |page, field, widget| {
+        callback
+            .borrow_mut()
+            .form_browser_select(&weak.upgrade().unwrap(), page, field, widget)
+    });
+    state.borrow_mut().open(&ui, fixture("blank.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |_, u| u.get_ready());
+    state.borrow_mut().action(&ui, "form-prepare");
+
+    let radio = |name: &str, label: &str, top: f32| viewer_core::FieldSpec {
+        page: 0,
+        name: name.into(),
+        label: label.into(),
+        kind: viewer_core::FieldKind::Radio,
+        rect: viewer_core::TextRect {
+            left: 40.,
+            top,
+            right: 56.,
+            bottom: top + 16.,
+        },
+        required: false,
+        read_only: false,
+        options: vec![],
+        group: "choice".into(),
+        review: false,
+        date_format: "YYYY-MM-DD".into(),
+        number_format: "1,234.56".into(),
+        currency: String::new(),
+        decimals: 2,
+    };
+    state.borrow_mut().submit_edit(
+        &ui,
+        pdf_engine::EditCommand::Form(viewer_core::FormEdit::Create(vec![
+            radio("option_standard", "Standard", 120.),
+            radio("option_express", "Express", 160.),
+        ])),
+    );
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy()
+            && s.forms
+                .records
+                .values()
+                .flatten()
+                .filter(|f| f.spec.kind == viewer_core::FieldKind::Radio)
+                .count()
+                == 2
+    });
+    state.borrow_mut().action(&ui, "form-browser-refresh");
+
+    let radio_rows = || {
+        (0..ui.get_form_browser_rows().row_count())
+            .filter_map(|i| ui.get_form_browser_rows().row_data(i))
+            .filter(|row| row.kind == 1 && row.detail.contains("Radio button"))
+            .collect::<Vec<_>>()
+    };
+    wait(&mut state.borrow_mut(), &ui, |_, _| radio_rows().len() == 2);
+    let rows = radio_rows();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        rows[0].name, rows[1].name,
+        "radio members share their group name"
+    );
+    assert_ne!(
+        (rows[0].field, rows[0].widget),
+        (rows[1].field, rows[1].widget),
+        "radio members must keep different identities"
+    );
+    let first = rows
+        .iter()
+        .find(|row| row.title == "Standard")
+        .expect("the first radio option");
+    ui.invoke_form_browser_select(first.page, first.field, first.widget);
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_form_selected()
+            && u.get_form_label() == "Standard"
+            && (0..u.get_form_browser_rows().row_count())
+                .filter_map(|i| u.get_form_browser_rows().row_data(i))
+                .filter(|row| row.kind == 1 && row.selected)
+                .count()
+                == 1
+    });
+    let selected = (0..ui.get_form_browser_rows().row_count())
+        .filter_map(|i| ui.get_form_browser_rows().row_data(i))
+        .filter(|row| row.kind == 1 && row.selected)
+        .collect::<Vec<_>>();
+    assert_eq!(selected.len(), 1, "only the first row must be selected");
+    assert_eq!(selected[0].title, "Standard");
+
+    let second = rows
+        .iter()
+        .find(|row| row.title == "Express")
+        .expect("the second radio option");
+    ui.invoke_form_browser_select(second.page, second.field, second.widget);
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_form_selected()
+            && u.get_form_label() == "Express"
+            && (0..u.get_form_browser_rows().row_count())
+                .filter_map(|i| u.get_form_browser_rows().row_data(i))
+                .filter(|row| row.kind == 1 && row.selected)
+                .count()
+                == 1
+    });
+    let selected = (0..ui.get_form_browser_rows().row_count())
+        .filter_map(|i| ui.get_form_browser_rows().row_data(i))
+        .filter(|row| row.kind == 1 && row.selected)
+        .collect::<Vec<_>>();
+    assert_eq!(selected.len(), 1, "only the second row must be selected");
+    assert_eq!(selected[0].title, "Express");
+}
+
+#[test]
 fn values_file_round_trip_reports_unmatched_fields() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -5410,10 +5544,10 @@ fn field_browser_searches_filters_groups_and_zooms_to_a_field() {
     });
     let callback = state.clone();
     let weak = ui.as_weak();
-    ui.on_form_browser_select(move |page, name| {
+    ui.on_form_browser_select(move |page, field, widget| {
         callback
             .borrow_mut()
-            .form_browser_select(&weak.upgrade().unwrap(), page, name.as_str())
+            .form_browser_select(&weak.upgrade().unwrap(), page, field, widget)
     });
     let rows = || {
         let model = ui.get_form_browser_rows();
@@ -5581,7 +5715,7 @@ fn field_browser_searches_filters_groups_and_zooms_to_a_field() {
     assert_eq!(state.borrow_mut().viewport.current_page, 0);
 
     // Selecting the row loads its page, selects the field, and zooms in.
-    ui.invoke_form_browser_select(row.page, row.name.clone());
+    ui.invoke_form_browser_select(row.page, row.field, row.widget);
     wait(&mut state.borrow_mut(), &ui, |_, u| {
         u.get_form_selected() && u.get_form_name() == "member_phone"
     });
@@ -5644,7 +5778,7 @@ fn field_browser_searches_filters_groups_and_zooms_to_a_field() {
         .find(|row| row.name == "full_name")
         .expect("the catalog must keep the first page field");
     ui.set_form_value("Changed phone".into());
-    ui.invoke_form_browser_select(full_name.page, full_name.name.clone());
+    ui.invoke_form_browser_select(full_name.page, full_name.field, full_name.widget);
     wait(&mut state.borrow_mut(), &ui, |_, u| {
         u.get_form_selected() && u.get_form_name() == "full_name"
     });
@@ -5786,7 +5920,11 @@ fn field_browser_searches_filters_groups_and_zooms_to_a_field() {
     );
 
     // The filtered row opens the visual signature action before signing.
-    ui.invoke_form_browser_select(signature_rows[0].page, signature_rows[0].name.clone());
+    ui.invoke_form_browser_select(
+        signature_rows[0].page,
+        signature_rows[0].field,
+        signature_rows[0].widget,
+    );
     wait(&mut state.borrow_mut(), &ui, |_, u| {
         u.get_form_selected() && u.get_form_name() == "signature"
     });
@@ -5899,10 +6037,10 @@ fn form_browser_handles_the_operating_agreement_at_a_narrow_size() {
     });
     let callback = state.clone();
     let weak = ui.as_weak();
-    ui.on_form_browser_select(move |page, name| {
+    ui.on_form_browser_select(move |page, field, widget| {
         callback
             .borrow_mut()
-            .form_browser_select(&weak.upgrade().unwrap(), page, name.as_str())
+            .form_browser_select(&weak.upgrade().unwrap(), page, field, widget)
     });
 
     state
@@ -5957,7 +6095,7 @@ fn form_browser_handles_the_operating_agreement_at_a_narrow_size() {
     );
     ui.set_form_browser_query("".into());
     state.borrow_mut().action(&ui, "form-browser-refresh");
-    ui.invoke_form_browser_select(target.page, target.name.clone());
+    ui.invoke_form_browser_select(target.page, target.field, target.widget);
     wait(&mut state.borrow_mut(), &ui, |_, u| {
         u.get_form_selected() && u.get_form_name() == target.name
     });
