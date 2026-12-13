@@ -148,9 +148,7 @@ pub fn set_recents(ui: &AppWindow, mut paths: Vec<SharedString>) {
     if !ui.get_recents_enabled() {
         paths.clear();
     }
-    paths.retain(|path| {
-        !path.as_str().starts_with(r"\") && std::path::Path::new(path.as_str()).is_absolute()
-    });
+    paths.retain(|path| is_local_recent(path.as_str()));
     paths.truncate(RECENT_LIMIT);
     let rows: Vec<_> = paths
         .iter()
@@ -169,6 +167,23 @@ pub fn set_recents(ui: &AppWindow, mut paths: Vec<SharedString>) {
     ui.set_recent_rows(ModelRc::new(VecModel::from(rows)));
 }
 
+fn is_local_recent(path: &str) -> bool {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Path, Prefix};
+        // Normalize separators before classifying Windows UNC and device prefixes.
+        let normalized = path.replace('/', "\\");
+        let path = Path::new(&normalized);
+        path.is_absolute()
+            && matches!(path.components().next(), Some(Component::Prefix(prefix))
+                if matches!(prefix.kind(), Prefix::Disk(_)))
+    }
+    #[cfg(not(windows))]
+    {
+        std::path::Path::new(path).is_absolute()
+    }
+}
+
 pub fn remember(ui: &AppWindow, path: &std::path::Path) {
     if !ui.get_recents_enabled() {
         return;
@@ -179,7 +194,7 @@ pub fn remember(ui: &AppWindow, path: &std::path::Path) {
     let Some(path) = path.to_str() else {
         return;
     };
-    if path.starts_with(r"\") {
+    if !is_local_recent(path) {
         return;
     }
     let paths = std::iter::once(SharedString::from(path))
@@ -191,4 +206,24 @@ pub fn remember(ui: &AppWindow, path: &std::path::Path) {
         .take(RECENT_LIMIT)
         .collect();
     set_recents(ui, paths);
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::is_local_recent;
+
+    #[test]
+    fn recents_accept_drive_paths_but_not_unc_or_device_paths() {
+        assert!(is_local_recent(r"C:\docs\file.pdf"));
+        assert!(is_local_recent("C:/docs/file.pdf"));
+        for path in [
+            r"C:relative.pdf",
+            r"\\server\share\file.pdf",
+            "//server/share/file.pdf",
+            "//?/C:/file.pdf",
+            "//./C:/file.pdf",
+        ] {
+            assert!(!is_local_recent(path), "{path}");
+        }
+    }
 }

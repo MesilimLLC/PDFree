@@ -1263,7 +1263,18 @@ impl State {
             self.forms.review_requested = Some(request);
             self.engine.review_count(request.0, request.1);
         }
-        let wanted = pages.iter().copied().take(16).collect::<Vec<_>>();
+        // A commit's follow-up must survive a viewport move so deferred actions can resume.
+        let pending_page = self.forms.pending.as_ref().map(|(page, _, _)| *page);
+        let wanted = pending_page
+            .into_iter()
+            .chain(
+                pages
+                    .iter()
+                    .copied()
+                    .filter(|page| Some(*page) != pending_page),
+            )
+            .take(16)
+            .collect::<Vec<_>>();
         if wanted != self.forms.wanted {
             let selected_page = self.forms.selected.map(|id| id.page);
             self.forms

@@ -33,15 +33,7 @@ impl ReaderTools {
             Self::publish_page_text(ui, text);
         } else {
             ui.set_page_text_status("Loading page text…".into());
-            let mut wanted = vec![page];
-            wanted.extend(
-                self.resident
-                    .iter()
-                    .copied()
-                    .filter(|p| *p != page)
-                    .take(15),
-            );
-            engine.text_pages(document, wanted);
+            engine.reading_text(document, page);
         }
     }
 
@@ -131,6 +123,10 @@ impl ReaderTools {
             ui.set_search_status(if query.is_empty() { "" } else { "Searching…" }.into());
             engine.search(document, self.search_id, query);
         }
+    }
+
+    pub fn search_id(&self) -> u64 {
+        self.search_id
     }
 
     pub fn hits(&self) -> &[SearchHit] {
@@ -346,14 +342,6 @@ impl ReaderTools {
         } else {
             Vec::new()
         };
-        if let Some((id, page)) = self.reading
-            && id == document
-            && ui.get_can_copy()
-        {
-            wanted.retain(|p| *p != page);
-            wanted.insert(0, page);
-            wanted.truncate(16);
-        }
         for page in resident.iter().copied() {
             if wanted.len() == 16 {
                 break;

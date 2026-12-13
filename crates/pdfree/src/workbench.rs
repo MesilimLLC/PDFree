@@ -1,17 +1,18 @@
 //! Local command routing and coarse document markers. No independent PDF index.
 use super::State;
 use crate::{AppWindow, DeckRow, MapTick, settings};
-use slint::{Model, ModelRc, VecModel};
+use slint::{Model, ModelRc, SharedString, VecModel};
 use std::{
-    collections::BTreeSet,
+    collections::BTreeMap,
     path::{Path, PathBuf},
 };
 
 pub(super) enum Command {
     Action(&'static str),
     Page(usize),
-    Hit(usize),
-    Recent(usize),
+    Hit { search: u64, index: usize },
+    Recent(SharedString),
+    Disabled,
 }
 
 // Keep these actions on the same dispatch path as their toolbar equivalents.
@@ -172,19 +173,19 @@ impl State {
             }
             "clear-recents" => settings::set_recents(ui, Vec::new()),
             "remove-missing-recent" => {
+                // Recents may have been reordered while this help panel stayed open.
+                // Remove the unavailable path itself rather than a stale position.
                 let missing = ui.get_missing_recent();
-                if missing >= 0 {
+                if !missing.is_empty() && !Path::new(missing.as_str()).is_file() {
                     settings::set_recents(
                         ui,
                         ui.get_recent_paths()
                             .iter()
-                            .enumerate()
-                            .filter(|(i, _)| *i != missing as usize)
-                            .map(|(_, path)| path)
+                            .filter(|path| path != &missing)
                             .collect(),
                     );
                 }
-                ui.set_missing_recent(-1);
+                ui.set_missing_recent("".into());
                 ui.set_help_title("".into());
                 ui.invoke_focus_document();
             }
@@ -242,6 +243,13 @@ impl State {
         let Some(path) = ui.get_recent_paths().row_data(index) else {
             return;
         };
+        self.open_recent_path(ui, path);
+    }
+
+    fn open_recent_path(&mut self, ui: &AppWindow, path: SharedString) {
+        if !ui.get_recents_enabled() {
+            return;
+        }
         if Path::new(path.as_str()).is_file() {
             self.request_open(ui, PathBuf::from(path.as_str()));
         } else {
@@ -250,7 +258,7 @@ impl State {
             ui.set_help_body(
                 "The file may have moved. Use Remove from recents to forget this path.".into(),
             );
-            ui.set_missing_recent(index as i32);
+            ui.set_missing_recent(path);
             ui.invoke_focus_help();
         }
     }
@@ -285,7 +293,7 @@ impl State {
                     "Page out of range".into(),
                     format!("1–{count}"),
                     false,
-                    Command::Page(0),
+                    Command::Disabled,
                 );
             }
         }
@@ -301,7 +309,7 @@ impl State {
                 );
             }
         }
-        for (i, path) in ui.get_recent_paths().iter().enumerate() {
+        for path in ui.get_recent_paths().iter() {
             let name = Path::new(path.as_str())
                 .file_name()
                 .unwrap_or_default()
@@ -312,14 +320,14 @@ impl State {
                     name.into_owned(),
                     "Recent file".into(),
                     true,
-                    Command::Recent(i),
+                    Command::Recent(path),
                 );
             }
         }
         let find_query = ui.get_search_query().to_lowercase();
         if ui.get_ready() && !find_query.is_empty() {
             // Bound the row model and stop at the first batch of matching hits.
-            for (i, hit) in self
+            for (display_n, (i, hit)) in self
                 .tools
                 .hits()
                 .iter()
@@ -331,13 +339,17 @@ impl State {
                         || rank(&format!("page {}", hit.page + 1), &query).is_some()
                 })
                 .take(48)
+                .enumerate()
             {
                 add(
                     if query.is_empty() { 2 } else { 1 },
-                    format!("Find match {} · page {}", i + 1, hit.page + 1),
+                    format!("Find match {} · page {}", display_n + 1, hit.page + 1),
                     "Current search".into(),
                     true,
-                    Command::Hit(i),
+                    Command::Hit {
+                        search: self.tools.search_id(),
+                        index: i,
+                    },
                 );
             }
         }
@@ -388,26 +400,26 @@ impl State {
         {
             return None;
         }
-        match *self.deck.get(index)? {
+        match self.deck.get(index)? {
             Command::Action(action) if self.command_reason(ui, action).is_empty() => {
                 ui.invoke_dismiss_deck();
-                Some(action)
+                Some(*action)
             }
             Command::Page(page) => {
                 ui.invoke_dismiss_deck();
                 self.go_to_page(ui, &page.to_string());
                 None
             }
-            Command::Hit(index) => {
+            Command::Hit { search, index } if *search == self.tools.search_id() => {
                 ui.invoke_dismiss_deck();
-                if let Some((page, top)) = self.tools.select_hit(index) {
+                if let Some((page, top)) = self.tools.select_hit(*index) {
                     self.go_to_hit(ui, page, top);
                 }
                 None
             }
-            Command::Recent(index) => {
+            Command::Recent(path) => {
                 ui.invoke_dismiss_deck();
-                self.open_recent(ui, index);
+                self.open_recent_path(ui, path.clone());
                 None
             }
             _ => None,
@@ -434,15 +446,18 @@ impl State {
                     Box::new(self.editor.annotation_pages.iter().copied()),
                 ),
             ] {
-                let buckets: BTreeSet<_> = sources
-                    .by_ref()
-                    .filter(|&p| p < pages as usize)
-                    .map(|p| p * (height as usize - 1) / pages as usize)
-                    .collect();
-                ticks.extend(buckets.into_iter().map(|bucket| MapTick {
-                    search,
-                    position: bucket as f32 / (height - 1) as f32,
-                }));
+                let mut buckets = BTreeMap::new();
+                for page in sources.by_ref().filter(|&p| p < pages as usize) {
+                    let position = (page as f32 + 0.5) / pages as f32;
+                    buckets
+                        .entry((position * height as f32) as usize)
+                        .or_insert(position);
+                }
+                ticks.extend(
+                    buckets
+                        .into_values()
+                        .map(|position| MapTick { search, position }),
+                );
             }
         }
         ui.set_map_ticks(ModelRc::new(VecModel::from(ticks)));

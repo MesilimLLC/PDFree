@@ -120,6 +120,11 @@ impl State {
         ui.set_page_count(0);
         ui.set_current_page_number(1);
         ui.set_zoom_percent(100);
+        ui.set_fit_page(false);
+        if !ui.get_missing_recent().is_empty() {
+            ui.set_missing_recent("".into());
+            ui.set_help_title("".into());
+        }
         ui.set_scroll_x(0.0);
         ui.set_scroll_y(0.0);
     }
@@ -313,11 +318,15 @@ impl State {
         }
         let current = self.viewport.layout.page_at(-ui.get_scroll_y() + 30.0);
         if let Some(new_zoom) = self.viewport.compute_zoom(ui, action) {
+            let fit_width = action == "fit-width";
             if action == "fit-page" || action == "fit-width" {
                 ui.set_fit_page(action == "fit-page");
-                self.viewport.fit_width = action == "fit-width";
             }
             self.prepare_zoom(new_zoom);
+            self.viewport.fit_width = fit_width;
+            if fit_width {
+                self.viewport.last_view_width = ui.get_view_width();
+            }
             self.viewport.apply_zoom(
                 ui,
                 new_zoom,
@@ -460,6 +469,7 @@ impl State {
                 }
                 Event::Error { document, error } if document == self.document.document => {
                     self.render.handle_error(&error);
+                    changed |= matches!(error, EngineError::Render(_));
                     ui.set_loading(false);
                     if !matches!(error, EngineError::Render(_)) {
                         ui.set_ready(false);
@@ -550,7 +560,6 @@ impl State {
             {
                 self.viewport
                     .apply_zoom(ui, zoom, view_width / 2.0, ui.get_view_height() / 2.0);
-                ui.set_fit_page(false);
             }
         } else if self.viewport.fit_width
             && !self.viewport.sizes.is_empty()

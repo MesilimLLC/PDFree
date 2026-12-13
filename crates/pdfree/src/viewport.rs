@@ -231,6 +231,7 @@ impl ViewportManager {
         }
         if moved || self.dirty {
             let anchor = self.layout.anchor(view.scroll_y);
+            let old_anchor_y = self.layout.resolve_anchor(anchor);
             let refined = self.dirty && !self.layout.pages.is_empty();
             if moved {
                 self.generation += 1;
@@ -245,11 +246,16 @@ impl ViewportManager {
             );
             ui.set_document_width(self.layout.width);
             ui.set_document_height(self.layout.height);
-            if refined {
-                let new_scroll_y = self
-                    .layout
-                    .resolve_anchor(anchor)
-                    .clamp(0.0, (self.layout.height - view.height).max(0.0));
+            // Zoom already positioned the viewport. Only re-anchor if the
+            // refined geometry moved its anchor, or if the scroll must clamp.
+            let new_anchor_y = self.layout.resolve_anchor(anchor);
+            let max_scroll_y = (self.layout.height - view.height).max(0.0);
+            if refined && (new_anchor_y != old_anchor_y || view.scroll_y > max_scroll_y) {
+                let new_scroll_y = if new_anchor_y != old_anchor_y {
+                    new_anchor_y.clamp(0.0, max_scroll_y)
+                } else {
+                    max_scroll_y
+                };
                 ui.set_scroll_y(-new_scroll_y);
                 self.previous_view = Some([
                     view.width,
