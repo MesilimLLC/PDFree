@@ -1190,9 +1190,17 @@ impl State {
                             )
                     })
                 {
-                    let still_on_pending_page = self.viewport.current_page == *p;
+                    let view = viewer_core::Viewport {
+                        width: (ui.get_view_width() - 14.).max(1.),
+                        height: ui.get_view_height().max(1.),
+                        scroll_x: (-ui.get_scroll_x()).max(0.),
+                        scroll_y: (-ui.get_scroll_y()).max(0.),
+                        zoom: self.viewport.zoom,
+                        dpi: 1.0,
+                    };
+                    let pending_page_visible = self.viewport.layout.visible_pages(view).contains(p);
                     self.forms.pending = None;
-                    if still_on_pending_page {
+                    if pending_page_visible {
                         self.form_select(ui, index as i32);
                     }
                 }
