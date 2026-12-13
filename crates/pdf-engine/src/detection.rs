@@ -1469,6 +1469,8 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
             group: group.unwrap_or_default(),
             review: weak || score < crate::constants::REVIEW_THRESHOLD,
             date_format: crate::constants::DEFAULT_DATE_FORMAT.into(),
+            number_format: "1,234.56".into(),
+            currency: String::new(),
             decimals: crate::constants::DEFAULT_DECIMALS,
         };
         if spec.validate().is_ok() {

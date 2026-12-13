@@ -1,0 +1,561 @@
+//! Local date, number and currency formats for form values.
+//!
+//! A form keeps canonical values: dates in the field's chosen date pattern and
+//! numbers with `.` as the decimal separator. These helpers accept what a
+//! person types with their local separators and render values for display.
+use std::fmt::Write as _;
+
+/// A display locale. The language name is used in the form panel; the
+/// separators and currency placement follow common local conventions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Locale {
+    #[default]
+    EnUs,
+    EnGb,
+    DeDe,
+    FrFr,
+    EsEs,
+}
+
+impl Locale {
+    pub const ALL: [Self; 5] = [Self::EnUs, Self::EnGb, Self::DeDe, Self::FrFr, Self::EsEs];
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::EnUs => "en-US",
+            Self::EnGb => "en-GB",
+            Self::DeDe => "de-DE",
+            Self::FrFr => "fr-FR",
+            Self::EsEs => "es-ES",
+        }
+    }
+
+    /// Name written in the language itself.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::EnUs => "English (United States)",
+            Self::EnGb => "English (United Kingdom)",
+            Self::DeDe => "Deutsch",
+            Self::FrFr => "Français",
+            Self::EsEs => "Español",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|locale| locale.code().eq_ignore_ascii_case(code.trim()))
+            .unwrap_or_default()
+    }
+
+    /// Local date order. Values use this pattern when a new date field starts.
+    pub fn date_format(self) -> &'static str {
+        match self {
+            Self::EnUs => "MM/DD/YYYY",
+            Self::EnGb | Self::FrFr | Self::EsEs => "DD/MM/YYYY",
+            Self::DeDe => "DD.MM.YYYY",
+        }
+    }
+
+    /// Separators used for plain numbers in this locale.
+    pub fn number_format(self) -> &'static str {
+        match self {
+            Self::EnUs | Self::EnGb => "1,234.56",
+            Self::DeDe | Self::EsEs => "1.234,56",
+            Self::FrFr => "1 234,56",
+        }
+    }
+
+    pub fn currency(self) -> &'static str {
+        match self {
+            Self::EnUs => "USD",
+            Self::EnGb => "GBP",
+            Self::DeDe | Self::FrFr | Self::EsEs => "EUR",
+        }
+    }
+
+    pub fn decimal_separator(self) -> char {
+        if matches!(self, Self::DeDe | Self::FrFr | Self::EsEs) {
+            ','
+        } else {
+            '.'
+        }
+    }
+
+    fn currency_after(self) -> bool {
+        matches!(self, Self::DeDe | Self::FrFr | Self::EsEs)
+    }
+}
+
+/// Date patterns offered for a date field. ISO stays first because it sorts.
+pub const DATE_FORMATS: [&str; 4] = ["YYYY-MM-DD", "MM/DD/YYYY", "DD/MM/YYYY", "DD.MM.YYYY"];
+/// Number patterns offered in field properties.
+pub const NUMBER_FORMATS: [&str; 5] = ["1234.56", "1,234.56", "1.234,56", "1 234,56", "1'234.56"];
+pub const CURRENCIES: [&str; 5] = ["", "USD", "EUR", "GBP", "JPY"];
+
+pub fn is_date_format(format: &str) -> bool {
+    DATE_FORMATS.contains(&format)
+}
+
+pub fn is_number_format(format: &str) -> bool {
+    NUMBER_FORMATS.contains(&format)
+}
+
+pub fn is_currency(currency: &str) -> bool {
+    CURRENCIES.contains(&currency)
+}
+
+fn separators(format: &str) -> (char, char) {
+    match format {
+        "1.234,56" | "1 234,56" => (',', if format == "1 234,56" { ' ' } else { '.' }),
+        "1'234.56" => ('.', '\''),
+        _ => ('.', ','),
+    }
+}
+
+fn currency_symbol(currency: &str) -> &str {
+    match currency {
+        "USD" => "$",
+        "EUR" => "€",
+        "GBP" => "£",
+        "JPY" => "¥",
+        other => other,
+    }
+}
+
+/// Convert typed text to the canonical number stored in the document.
+///
+/// Accepts the field's configured separators, the other common decimal
+/// convention, spaces/apostrophes as grouping, a leading sign, and a currency
+/// symbol or ISO code before or after the number. Rejects more fractional
+/// digits than the field allows. Values are kept exact as digits, so money
+/// never passes through binary floating point.
+pub fn normalize_number(input: &str, format: &str, decimals: u8) -> Result<String, String> {
+    let error = || {
+        format!(
+            "Enter a number with at most {} decimal places; use {} as the decimal separator.",
+            decimals,
+            separators(format).0
+        )
+    };
+    let mut text = input.trim().replace(['\u{2212}', '\u{2013}'], "-");
+    if text.is_empty() {
+        return Ok(String::new());
+    }
+    // Remove a currency code or symbol around the number. Codes may be lower
+    // case. Symbols are unambiguous here because only digits and separators
+    // can remain.
+    for code in ["USD", "EUR", "GBP", "JPY"] {
+        text = text.replace(code, "");
+        text = text.replace(&code.to_ascii_lowercase(), "");
+    }
+    for symbol in ['$', '€', '£', '¥'] {
+        text = text.replace(symbol, "");
+    }
+    text.retain(|c| !c.is_whitespace() || c == ' ');
+    let trimmed = text.trim();
+    let (negative, text) = if let Some(rest) = trimmed.strip_prefix('-') {
+        (true, rest)
+    } else if let Some(rest) = trimmed.strip_prefix('+') {
+        (false, rest)
+    } else {
+        (false, trimmed)
+    };
+    // A sign can occur only once, at the start. Reject "--12" and "12-".
+    if text.is_empty()
+        || text.contains(['-', '+'])
+        || text
+            .chars()
+            .any(|c| !c.is_ascii_digit() && !matches!(c, '.' | ',' | '\'' | ' '))
+    {
+        return Err(error());
+    }
+
+    let (decimal, group) = separators(format);
+    let dots = text.matches('.').count();
+    let commas = text.matches(',').count();
+    let decimal_at = if dots > 0 && commas > 0 {
+        // The right-most separator is the decimal marker.
+        match (text.rfind('.'), text.rfind(',')) {
+            (Some(dot), Some(comma)) if dot > comma => Some(('.', dot)),
+            (Some(_), Some(comma)) => Some((',', comma)),
+            _ => None,
+        }
+    } else if decimal == '.' && dots == 1 && commas == 0 {
+        Some(('.', text.rfind('.').unwrap_or(0)))
+    } else if decimal == ',' && commas == 1 && dots == 0 {
+        Some((',', text.rfind(',').unwrap_or(0)))
+    } else if decimal == '.' && commas == 1 && dots == 0 {
+        // A comma can be a local decimal marker when one or two digits follow.
+        let after = text.len() - text.rfind(',').unwrap_or(0) - 1;
+        (after > 0 && after <= decimals as usize && after != 3)
+            .then(|| (',', text.rfind(',').unwrap_or(0)))
+    } else if decimal == ',' && dots == 1 && commas == 0 {
+        let after = text.len() - text.rfind('.').unwrap_or(0) - 1;
+        (after > 0 && after <= decimals as usize && after != 3)
+            .then(|| ('.', text.rfind('.').unwrap_or(0)))
+    } else {
+        None
+    };
+
+    let mut whole = String::new();
+    let mut fraction = String::new();
+    let mut in_fraction = false;
+    let mut seen_decimal = false;
+    for (index, c) in text.char_indices() {
+        if Some((c, index)) == decimal_at {
+            if seen_decimal {
+                return Err(error());
+            }
+            seen_decimal = true;
+            in_fraction = true;
+            continue;
+        }
+        if c.is_ascii_digit() {
+            if in_fraction {
+                fraction.push(c);
+            } else {
+                whole.push(c);
+            }
+            continue;
+        }
+        if matches!(c, '.' | ',' | '\'' | ' ') {
+            // The configured decimal marker may be the one chosen above.
+            if Some(c) == decimal_at.map(|(c, _)| c) && !in_fraction {
+                in_fraction = true;
+                seen_decimal = true;
+                continue;
+            }
+            if c == group || c == ' ' || c == '\'' || c == '.' || c == ',' {
+                continue;
+            }
+        }
+        return Err(error());
+    }
+    if whole.is_empty() && fraction.is_empty() {
+        return Err(error());
+    }
+    if fraction.len() > decimals as usize {
+        return Err(error());
+    }
+    while whole.len() > 1 && whole.starts_with('0') {
+        whole.remove(0);
+    }
+    if whole.is_empty() {
+        whole.push('0');
+    }
+    let mut out = String::new();
+    if negative {
+        out.push('-');
+    }
+    out.push_str(&whole);
+    if !fraction.is_empty() {
+        out.push('.');
+        out.push_str(&fraction);
+    }
+    Ok(out)
+}
+
+/// Render a canonical value with the field's number pattern. If `currency` is
+/// set, add its symbol in the position used by `locale`.
+pub fn format_number(value: &str, format: &str, currency: &str, locale: Locale) -> String {
+    let text = value.trim();
+    if text.is_empty() {
+        return String::new();
+    }
+    let negative = text.starts_with('-');
+    let unsigned = text.trim_start_matches(['-', '+']);
+    let mut parts = unsigned.split('.');
+    let whole = parts.next().unwrap_or("").trim_start_matches('0');
+    let whole = if whole.is_empty() { "0" } else { whole };
+    let fraction = parts.next().unwrap_or("");
+    let (decimal, group) = separators(format);
+
+    let mut grouped = String::new();
+    for (index, c) in whole.chars().enumerate() {
+        if index > 0 && (whole.len() - index) % 3 == 0 {
+            grouped.push(group);
+        }
+        grouped.push(c);
+    }
+    if !fraction.is_empty() {
+        grouped.push(decimal);
+        grouped.push_str(fraction);
+    }
+    if negative {
+        grouped.insert(0, '-');
+    }
+    if currency.is_empty() {
+        return grouped;
+    }
+    let symbol = currency_symbol(currency);
+    if locale.currency_after() {
+        format!("{grouped}\u{a0}{symbol}")
+    } else if let Some(value) = grouped.strip_prefix('-') {
+        // The sign belongs to the amount, before the symbol: -$1.50.
+        format!("-{symbol}{value}")
+    } else {
+        format!("{symbol}{grouped}")
+    }
+}
+
+/// Render cents as a local currency amount. The input is an exact decimal
+/// string (for example `1234.5`), not a floating-point value.
+pub fn format_currency(value: &str, currency: &str, locale: Locale) -> String {
+    format_currency_in(value, currency, locale.number_format(), locale)
+}
+
+/// Currency amount using the field's stored number pattern and the locale's
+/// symbol placement.
+pub fn format_currency_in(value: &str, currency: &str, format: &str, locale: Locale) -> String {
+    let decimals = if currency == "JPY" { 0 } else { 2 };
+    let Ok(canonical) = normalize_number(value, format, 12) else {
+        return String::new();
+    };
+    let mut parts = canonical.split('.');
+    let whole = parts.next().unwrap_or("0");
+    let fraction = parts.next().unwrap_or("");
+    let fraction = format!("{fraction:0<width$}", width = decimals as usize);
+    let fraction = &fraction[..decimals as usize];
+    let value = if decimals == 0 {
+        whole.to_string()
+    } else {
+        format!("{whole}.{fraction}")
+    };
+    format_number(&value, format, currency, locale)
+}
+
+/// Parse a local date and render it in `format`.
+pub fn normalize_date(input: &str, format: &str) -> Option<String> {
+    let text = input.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let tokens: Vec<&str> = text
+        .split(|c: char| matches!(c, '-' | '/' | '.' | ',') || c.is_whitespace())
+        .filter(|t| !t.is_empty())
+        .collect();
+    let full_year = |token: &str, value: u32| -> u32 {
+        if token.len() == 2 {
+            if value <= 69 {
+                2000 + value
+            } else {
+                1900 + value
+            }
+        } else {
+            value
+        }
+    };
+    let numeric = |token: &str| -> Option<u32> {
+        token
+            .bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| token.parse().ok())
+            .flatten()
+    };
+    let (year, month, day) = if tokens.len() == 1 {
+        let t = tokens[0];
+        if t.len() != 8 || !t.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let (a, b, c) = (
+            t[..2].parse::<u32>().ok()?,
+            t[2..4].parse::<u32>().ok()?,
+            t[4..].parse::<u32>().ok()?,
+        );
+        if (1900..=2099).contains(&(a * 100 + b)) {
+            (a * 100 + b, c / 100, c % 100)
+        } else if (1900..=2099).contains(&c) {
+            (c, a, b)
+        } else {
+            return None;
+        }
+    } else if tokens.len() == 3 {
+        let alpha: Vec<usize> = tokens
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.bytes().all(|b| b.is_ascii_alphabetic()))
+            .map(|(i, _)| i)
+            .collect();
+        if alpha.len() == 1 {
+            let name = tokens[alpha[0]].to_ascii_lowercase();
+            const MONTHS: [&str; 12] = [
+                "january",
+                "february",
+                "march",
+                "april",
+                "may",
+                "june",
+                "july",
+                "august",
+                "september",
+                "october",
+                "november",
+                "december",
+            ];
+            let month = MONTHS
+                .iter()
+                .position(|m| *m == name || (*m).starts_with(&name[..3.min(name.len())]))
+                .filter(|_| name.len() >= 3)? as u32
+                + 1;
+            let rest: Vec<&str> = tokens
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != alpha[0])
+                .map(|(_, t)| *t)
+                .collect();
+            let (a, b) = (numeric(rest[0])?, numeric(rest[1])?);
+            let (day, year) = if rest[1].len() == 4 || b > 31 {
+                (a, full_year(rest[1], b))
+            } else if rest[0].len() == 4 || a > 31 {
+                (b, full_year(rest[0], a))
+            } else {
+                (a, full_year(rest[1], b))
+            };
+            (year, month, day)
+        } else if alpha.is_empty() {
+            let p: Vec<u32> = tokens.iter().map(|t| numeric(t)).collect::<Option<_>>()?;
+            let year_at = if tokens[0].len() == 4 {
+                0
+            } else if tokens[2].len() == 4 || tokens[2].len() == 2 {
+                2
+            } else {
+                return None;
+            };
+            if year_at == 0 {
+                (full_year(tokens[0], p[0]), p[1], p[2])
+            } else {
+                let (month, day) = if p[0] > 12 {
+                    (p[1], p[0])
+                } else if p[1] > 12 {
+                    (p[0], p[1])
+                } else if matches!(format, "DD/MM/YYYY" | "DD.MM.YYYY") {
+                    (p[1], p[0])
+                } else {
+                    (p[0], p[1])
+                };
+                (full_year(tokens[2], p[2]), month, day)
+            }
+        } else {
+            return None;
+        }
+    } else {
+        return None;
+    };
+    if !valid_calendar_date(year, month, day) {
+        return None;
+    }
+    let mut out = String::new();
+    match format {
+        "MM/DD/YYYY" => write!(out, "{month:02}/{day:02}/{year:04}").ok()?,
+        "DD/MM/YYYY" => write!(out, "{day:02}/{month:02}/{year:04}").ok()?,
+        "DD.MM.YYYY" => write!(out, "{day:02}.{month:02}.{year:04}").ok()?,
+        "YYYY-MM-DD" => write!(out, "{year:04}-{month:02}-{day:02}").ok()?,
+        _ => return None,
+    }
+    Some(out)
+}
+
+fn valid_calendar_date(year: u32, month: u32, day: u32) -> bool {
+    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+    let days = match month {
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if leap {
+                29
+            } else {
+                28
+            }
+        }
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        _ => 0,
+    };
+    year >= 1 && day >= 1 && day <= days
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_numbers_become_canonical() {
+        assert_eq!(
+            normalize_number("1,234.56", "1,234.56", 2).unwrap(),
+            "1234.56"
+        );
+        assert_eq!(
+            normalize_number("1.234,56", "1.234,56", 2).unwrap(),
+            "1234.56"
+        );
+        assert_eq!(
+            normalize_number("1 234,56 €", "1 234,56", 2).unwrap(),
+            "1234.56"
+        );
+        assert_eq!(
+            normalize_number("-$1,234.50", "1,234.56", 2).unwrap(),
+            "-1234.50"
+        );
+        assert_eq!(normalize_number("1234,5", "1,234.56", 2).unwrap(), "1234.5");
+        assert_eq!(normalize_number("1,234", "1,234.56", 2).unwrap(), "1234");
+        assert_eq!(normalize_number("-12", "1.234,56", 2).unwrap(), "-12");
+        assert!(normalize_number("1.2345", "1,234.56", 2).is_err());
+        assert!(normalize_number("twelve", "1,234.56", 2).is_err());
+        assert!(normalize_number("--12", "1,234.56", 2).is_err());
+        assert!(normalize_number("12-", "1,234.56", 2).is_err());
+        assert!(normalize_number("+", "1,234.56", 2).is_err());
+    }
+
+    #[test]
+    fn local_numbers_render_with_grouping_and_currency() {
+        assert_eq!(
+            format_number("1234.5", "1,234.56", "", Locale::EnUs),
+            "1,234.5"
+        );
+        assert_eq!(
+            format_number("1234.5", "1.234,56", "EUR", Locale::DeDe),
+            "1.234,5\u{a0}€"
+        );
+        assert_eq!(
+            format_number("1234.5", "1 234,56", "EUR", Locale::FrFr),
+            "1 234,5\u{a0}€"
+        );
+        assert_eq!(
+            format_number("1234.5", "1,234.56", "USD", Locale::EnUs),
+            "$1,234.5"
+        );
+        assert_eq!(format_currency("1234.5", "USD", Locale::EnUs), "$1,234.50");
+        assert_eq!(
+            format_currency("-1234.5", "USD", Locale::EnUs),
+            "-$1,234.50"
+        );
+        assert_eq!(
+            format_currency("-1234.5", "EUR", Locale::DeDe),
+            "-1.234,50\u{a0}€"
+        );
+        assert_eq!(
+            format_currency("1234.5", "EUR", Locale::DeDe),
+            "1.234,50\u{a0}€"
+        );
+    }
+
+    #[test]
+    fn local_dates_normalize_to_the_field_pattern() {
+        assert_eq!(
+            normalize_date("24.11.1997", "DD.MM.YYYY").as_deref(),
+            Some("24.11.1997")
+        );
+        assert_eq!(
+            normalize_date("24/11/1997", "DD.MM.YYYY").as_deref(),
+            Some("24.11.1997")
+        );
+        assert_eq!(
+            normalize_date("24.11.1997", "MM/DD/YYYY").as_deref(),
+            Some("11/24/1997")
+        );
+        assert_eq!(
+            normalize_date("1997-11-24", "DD.MM.YYYY").as_deref(),
+            Some("24.11.1997")
+        );
+        assert_eq!(normalize_date("31.02.2026", "DD.MM.YYYY"), None);
+    }
+}
