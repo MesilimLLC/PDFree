@@ -33,6 +33,8 @@ pub const NATIVE_STORE_LIMIT_MIB: usize = 256;
 #[derive(Clone, Debug)]
 pub struct DocumentInfo {
     pub can_form: bool,
+    /// The catalog has an AcroForm, even if its field tree is damaged.
+    pub has_form: bool,
     pub can_edit: bool,
     pub signed: bool,
     pub pages: usize,

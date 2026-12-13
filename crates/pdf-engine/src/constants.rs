@@ -223,6 +223,9 @@ pub const MULTILINE_MIN_HEIGHT: f32 = 28.0;
 /// belongs to the page body, so the area is not an empty answer box.
 pub const MULTILINE_CONTENT_INSET: f32 = 18.0;
 
+/// A row label must sit near a tall cell's vertical center to name it.
+pub const TABLE_ROW_LABEL_CENTER_TOLERANCE: f32 = 12.0;
+
 /// Maximum shape height in PDF points.
 pub const MAX_SHAPE_HEIGHT: f32 = MAX_FIELD_HEIGHT;
 
@@ -324,6 +327,13 @@ pub const CHECKBOX_OCR_NOISE_CONFIDENCE: f32 = 0.99;
 /// A short OCR token must also be no wider than this multiple of the box.
 /// A wider token is a word in a heading that happens to overlap the box.
 pub const CHECKBOX_OCR_WIDTH_FACTOR: f32 = 1.5;
+
+/// How far above the first table row to look for a lead-in line such as
+/// "as follows".
+pub const TABLE_LEAD_IN_MAX_GAP: f32 = 60.0;
+
+/// How far above the "as follows" line the lead-in sentence may start.
+pub const TABLE_LEAD_IN_LINE_REACH: f32 = 32.0;
 
 /// Minimum gap between a table cell and the column header above it.
 pub const TABLE_HEADER_MIN_GAP: f32 = 2.0;
@@ -465,6 +475,17 @@ pub const OPEN_LINE_LABEL_OVERLAP: f32 = 6.0;
 /// neighbouring field on the line below. Allow a small offset.
 pub const BELOW_CAPTION_START_TOLERANCE: f32 = 8.0;
 
+/// Maximum gap between a printed blank and a short caption on its right.
+/// "________ Address" names the blank; a farther word belongs elsewhere.
+pub const RIGHT_CAPTION_MAX_GAP: f32 = 12.0;
+
+/// Maximum words taken from a right-side caption.
+pub const RIGHT_CAPTION_MAX_WORDS: usize = 3;
+
+/// Maximum vertical step between the tops of two stacked blank lines that
+/// belong to one answer block, such as a three-line address.
+pub const STACKED_LINE_MAX_STEP: f32 = 18.0;
+
 /// Maximum width of a caption below a printed blank that names it. A full
 /// prose line under a blank is body text, not a caption.
 pub const BELOW_CAPTION_MAX_WIDTH: f32 = 160.0;
@@ -474,6 +495,9 @@ pub const FOOTER_MARGIN: f32 = 80.0;
 
 /// Direct label left maximum in PDF points.
 pub const DIRECT_LABEL_LEFT_MAX: f32 = 300.0;
+
+/// Maximum gap between a currency mark and the printed blank it starts.
+pub const CURRENCY_MARK_MAX_GAP: f32 = 8.0;
 
 /// Radio group top maximum in PDF points.
 pub const RADIO_GROUP_TOP_MAX: f32 = 180.0;

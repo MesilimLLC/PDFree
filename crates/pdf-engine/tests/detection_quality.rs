@@ -29,7 +29,10 @@ fn transform(r: TextRect, angle: f32, cx: f32, cy: f32) -> TextRect {
 }
 fn fixture(index: usize) -> (PathBuf, Vec<(TextRect, FieldKind)>) {
     let category = index % 6;
-    let shift = (index / 6) as f32 * 5.;
+    // Keep the authored layout on the page for every index. The reserved
+    // indices use four repeated vertical positions, not one that pushes the
+    // notes box off the page.
+    let shift = (index / 6) as f32 % 4. * 5.;
     let height = 620.;
     let width = 440.;
     let mut pdf = PdfDocument::new();
@@ -44,11 +47,13 @@ fn fixture(index: usize) -> (PathBuf, Vec<(TextRect, FieldKind)>) {
     resources.dict_put("Font", fonts).unwrap();
     let mut text = "0.8 w ".to_string();
     let mut truth = vec![];
+    // Detection does not type a field from its caption. These word-labelled
+    // boxes must stay Text; only shapes and currency marks set a type.
     for (i, (label, kind)) in [
         ("Name", FieldKind::Text),
-        ("Date", FieldKind::Date),
-        ("Amount", FieldKind::Number),
-        ("Signature", FieldKind::VisualSignature),
+        ("Date", FieldKind::Text),
+        ("Amount ($)", FieldKind::Number),
+        ("Signature", FieldKind::Text),
     ]
     .into_iter()
     .enumerate()
@@ -89,24 +94,26 @@ fn fixture(index: usize) -> (PathBuf, Vec<(TextRect, FieldKind)>) {
     let notes_left = 150. + shift;
     let notes_top = 500. + shift;
     let notes_bottom = notes_top + 70.;
-    if notes_bottom <= height {
-        truth.push((
-            TextRect {
-                left: notes_left,
-                top: notes_top,
-                right: 390.,
-                bottom: notes_bottom,
-            },
-            FieldKind::Multiline,
-        ));
-        text.push_str(&format!(
-            "BT /F1 11 Tf 20 {} Td (Notes:) Tj ET {} {} {} 70 re S ",
-            height - notes_top - 16.,
-            notes_left,
-            height - notes_bottom,
-            390. - notes_left
-        ));
-    }
+    assert!(
+        notes_bottom <= height,
+        "fixture layout must keep the notes box on the page"
+    );
+    truth.push((
+        TextRect {
+            left: notes_left,
+            top: notes_top,
+            right: 390.,
+            bottom: notes_bottom,
+        },
+        FieldKind::Multiline,
+    ));
+    text.push_str(&format!(
+        "BT /F1 11 Tf 20 {} Td (Notes:) Tj ET {} {} {} 70 re S ",
+        height - notes_top - 16.,
+        notes_left,
+        height - notes_bottom,
+        390. - notes_left
+    ));
     let line = 333. + shift;
     truth.push((
         TextRect {
@@ -115,7 +122,7 @@ fn fixture(index: usize) -> (PathBuf, Vec<(TextRect, FieldKind)>) {
             right: 390.,
             bottom: line - 1.,
         },
-        FieldKind::Number,
+        FieldKind::Text,
     ));
     text.push_str(&format!(
         "{left} {} m 390 {} l S BT /F1 11 Tf 20 {} Td (Quantity:) Tj ET ",
@@ -239,6 +246,260 @@ fn iou(a: TextRect, b: TextRect) -> f32 {
     i / ((a.right - a.left) * (a.bottom - a.top) + (b.right - b.left) * (b.bottom - b.top) - i)
         .max(1.)
 }
+
+/// A separate layout for the tall-cell and body-text cases. The tables have
+/// unequal row heights, and one tall cell stands alone with a centered row
+/// label. The body-text frame must stay empty.
+fn layout_variant(
+    scanned: bool,
+) -> (
+    PathBuf,
+    Vec<(TextRect, FieldKind)>,
+    TextRect,
+    TextRect,
+    TextRect,
+) {
+    let (width, height) = (600., 700.);
+    let mut pdf = PdfDocument::new();
+    pdf.new_page((width, height)).unwrap();
+    let font = pdf
+        .new_object_from_str("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+        .unwrap();
+    let font = pdf.add_object(&font).unwrap();
+    let mut fonts = pdf.new_dict().unwrap();
+    fonts.dict_put("F1", font).unwrap();
+    let mut resources = pdf.new_dict().unwrap();
+    resources.dict_put("Font", fonts).unwrap();
+    let mut text = "0.8 w ".to_string();
+    let mut truth = vec![];
+    let write_text = |text: &mut String, value: &str, x: f32, top: f32| {
+        text.push_str(&format!(
+            "BT /F1 11 Tf {x} {} Td ({value}) Tj ET ",
+            height - top - 11.
+        ));
+    };
+    let write_box = |text: &mut String, r: TextRect| {
+        text.push_str(&format!(
+            "{} {} {} {} re S ",
+            r.left,
+            height - r.bottom,
+            r.right - r.left,
+            r.bottom - r.top
+        ));
+    };
+
+    // A two-column table with rows of 34, 48, and 62 points. The row labels
+    // sit at each row's vertical center.
+    write_text(&mut text, "Item", 190., 32.);
+    write_text(&mut text, "Notes", 350., 32.);
+    let columns = [(160., 280.), (300., 420.)];
+    let rows = [(60., 34.), (94., 48.), (142., 62.)];
+    for (index, (top, row_height)) in rows.iter().copied().enumerate() {
+        write_text(
+            &mut text,
+            &format!("Member {}", index + 1),
+            20.,
+            top + (row_height - 14.) / 2.,
+        );
+        for (left, right) in columns {
+            let r = TextRect {
+                left,
+                top,
+                right,
+                bottom: top + row_height,
+            };
+            write_box(&mut text, r);
+            truth.push((r, FieldKind::Multiline));
+        }
+    }
+
+    // A large labelled frame with body text inside is a page section, not an
+    // answer area. It has no ground-truth field.
+    write_text(&mut text, "Notes", 20., 230.);
+    let body = TextRect {
+        left: 160.,
+        top: 250.,
+        right: 420.,
+        bottom: 350.,
+    };
+    write_box(&mut text, body);
+    write_text(&mut text, "Body text is not an answer area.", 180., 275.);
+
+    // One tall cell with a column header and a centered row label.
+    write_text(&mut text, "Description", 210., 390.);
+    let single = TextRect {
+        left: 160.,
+        top: 410.,
+        right: 420.,
+        bottom: 490.,
+    };
+    write_box(&mut text, single);
+    write_text(&mut text, "Member 1", 20., 442.);
+    truth.push((single, FieldKind::Multiline));
+
+    // A tall notes box outside a table.
+    write_text(&mut text, "Notes", 20., 520.);
+    let notes = TextRect {
+        left: 160.,
+        top: 540.,
+        right: 420.,
+        bottom: 620.,
+    };
+    write_box(&mut text, notes);
+    truth.push((notes, FieldKind::Multiline));
+
+    let stream = pdf
+        .add_stream(&Buffer::from_bytes(text.as_bytes()).unwrap(), None, false)
+        .unwrap();
+    let mut page = pdf.find_page(0).unwrap();
+    page.dict_put("Resources", resources).unwrap();
+    page.dict_put("Contents", stream).unwrap();
+    if scanned {
+        let pix = pdf
+            .load_page(0)
+            .unwrap()
+            .to_pixmap(
+                &Matrix::new_scale(3., 3.),
+                &Colorspace::device_rgb(),
+                false,
+                false,
+            )
+            .unwrap();
+        let image = Image::from_pixmap(&pix).unwrap();
+        let mut scan = PdfDocument::new();
+        scan.new_page((width, height)).unwrap();
+        let image = scan.add_image(&image).unwrap();
+        let mut x = scan.new_dict().unwrap();
+        x.dict_put("Scan", image).unwrap();
+        let mut scan_resources = scan.new_dict().unwrap();
+        scan_resources.dict_put("XObject", x).unwrap();
+        let content = format!("q {width} 0 0 {height} 0 0 cm /Scan Do Q ");
+        let stream = scan
+            .add_stream(
+                &Buffer::from_bytes(content.as_bytes()).unwrap(),
+                None,
+                false,
+            )
+            .unwrap();
+        let mut page = scan.find_page(0).unwrap();
+        page.dict_put("Resources", scan_resources).unwrap();
+        page.dict_put("Contents", stream).unwrap();
+        pdf = scan;
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!(
+        "pdfree-held-out-layout-{}-{stamp}.pdf",
+        std::process::id()
+    ));
+    assert!(!path.exists());
+    pdf.save(path.to_str().unwrap()).unwrap();
+    (path, truth, body, single, notes)
+}
+
+#[test]
+fn held_out_tall_cells_and_body_text_are_classified() {
+    for scanned in [false, true] {
+        assert_layout_variant(scanned);
+    }
+}
+
+fn assert_layout_variant(scanned: bool) {
+    let (path, truth, body, single, notes) = layout_variant(scanned);
+    let e = Engine::spawn(1);
+    e.open(1, 1, path.clone());
+    loop {
+        if matches!(
+            e.events.recv_timeout(Duration::from_secs(30)).unwrap(),
+            Event::Opened { .. }
+        ) {
+            break;
+        }
+    }
+    assert!(e.detect_fields(1, 0, 1, 2, vec![0]));
+    let mut revision = 0;
+    loop {
+        match e.events.recv_timeout(Duration::from_secs(90)).unwrap() {
+            Event::Changed { revision: r, .. } => revision = r,
+            Event::DetectionDone { .. } => break,
+            Event::FileError { message, .. } => panic!("{message}"),
+            _ => {}
+        }
+    }
+    e.form_pages(1, revision, vec![0]);
+    let fields = loop {
+        if let Event::Forms { fields, .. } = e.events.recv_timeout(Duration::from_secs(30)).unwrap()
+        {
+            break fields;
+        }
+    };
+    assert_eq!(
+        fields.len(),
+        truth.len(),
+        "extra or missing fields (scanned={scanned}): {fields:#?}"
+    );
+    let field_at = |r: TextRect| {
+        fields
+            .iter()
+            .find(|field| iou(field.spec.rect, r) >= 0.5)
+            .unwrap_or_else(|| panic!("missing {r:?} (scanned={scanned}): {fields:#?}"))
+    };
+    for row in 0..3 {
+        let member = format!("Member {}", row + 1);
+        let left = field_at(truth[row * 2].0);
+        let right = field_at(truth[row * 2 + 1].0);
+        assert!(
+            left.spec.label.contains(&member),
+            "the left table cell lost its row label (scanned={scanned}): {left:#?}"
+        );
+        assert!(
+            right.spec.label.contains(&member) && right.spec.label.contains("Notes"),
+            "the right table cell lost its row or column label (scanned={scanned}): {right:#?}"
+        );
+    }
+    let mut used = std::collections::HashSet::new();
+    for (r, kind) in &truth {
+        let best = fields
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !used.contains(index))
+            .map(|(index, field)| (index, iou(field.spec.rect, *r)))
+            .max_by(|a, b| a.1.total_cmp(&b.1));
+        let (index, score) = best.expect("a detected field");
+        assert!(score >= 0.5, "missing {r:?}: {fields:#?}");
+        used.insert(index);
+        assert_eq!(
+            fields[index].spec.kind, *kind,
+            "wrong type for {r:?} (scanned={scanned}): {fields:#?}"
+        );
+    }
+    let single_field = fields
+        .iter()
+        .find(|field| iou(field.spec.rect, single) >= 0.5)
+        .expect("the single tall cell");
+    let single_label = single_field.spec.label.to_ascii_lowercase();
+    assert!(
+        single_label.contains("member") && single_label.contains("description"),
+        "the centered row label and column header must name the single cell (scanned={scanned}): {single_field:#?}"
+    );
+    let notes_field = fields
+        .iter()
+        .find(|field| iou(field.spec.rect, notes) >= 0.5)
+        .expect("the tall notes box");
+    assert_eq!(
+        notes_field.spec.label, "Notes",
+        "the tall notes box must keep its label (scanned={scanned}): {notes_field:#?}"
+    );
+    assert!(
+        !fields.iter().any(|field| iou(field.spec.rect, body) >= 0.5),
+        "the body-text frame became a field (scanned={scanned}): {fields:#?}"
+    );
+    drop(e);
+    std::fs::remove_file(path).unwrap();
+}
+
 #[test]
 fn held_out_english_forms_meet_detection_precision_and_recall_gate() {
     let mut true_positive = 0;
@@ -330,6 +591,21 @@ fn held_out_english_forms_meet_detection_precision_and_recall_gate() {
                 }
             }
         }
+        let notes_index = truth
+            .iter()
+            .position(|(_, kind)| *kind == FieldKind::Multiline)
+            .expect("the tall notes box");
+        let notes_field = fields
+            .iter()
+            .find(|field| iou(field.spec.rect, truth[notes_index].0) >= 0.5)
+            .unwrap_or_else(|| {
+                panic!("case {index}: the tall notes box was not detected: {fields:#?}")
+            });
+        assert_eq!(
+            notes_field.spec.kind,
+            FieldKind::Multiline,
+            "case {index}: the tall notes box lost its type: {fields:#?}"
+        );
         true_positive += matched;
         correct_types += typed;
         predicted += fields.len();

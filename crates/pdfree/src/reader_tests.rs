@@ -1491,8 +1491,7 @@ fn detect_fields_on_flat_printed_form_are_shown_and_fillable() {
         ],
         "Tab must follow reading order"
     );
-    // A date typed in US format is corrected to the field's ISO format
-    // when the field is committed (blur/Tab path).
+    // Detection leaves the field Text, so the typed date is stored exactly.
     let dob_index = state
         .borrow()
         .forms
@@ -1510,15 +1509,14 @@ fn detect_fields_on_flat_printed_form_are_shown_and_fillable() {
                 .records
                 .values()
                 .flatten()
-                .any(|f| f.spec.label == "DOB" && f.value.text() == "1997-11-24")
+                .any(|f| f.spec.label == "DOB" && f.value.text() == "11/24/1997")
     });
-    // A variant of the stored date is not a change: it must not add an
-    // undo step, and the draft shows the field's own format.
+    // The same text is not a change: it must not add an undo step.
     let revision = state.borrow().editor.revision;
     ui.set_form_value("11/24/1997".into());
     ui.invoke_action("form-commit".into());
     assert!(!ui.get_file_busy());
-    assert_eq!(ui.get_form_value(), "1997-11-24");
+    assert_eq!(ui.get_form_value(), "11/24/1997");
     assert_eq!(
         state.borrow().editor.revision,
         revision,
@@ -1651,7 +1649,8 @@ fn detect_fields_on_operating_agreement_selected_pages_are_shown() {
         *count = fields.len();
         for field in fields {
             labels.push(field.spec.label.clone());
-            if field.spec.kind == viewer_core::FieldKind::VisualSignature {
+            if field.spec.label == "X" || field.spec.label.contains("Signature") {
+                assert_eq!(field.spec.kind, viewer_core::FieldKind::Text);
                 signatures += 1;
             }
         }
@@ -3589,6 +3588,205 @@ fn save_waits_for_the_completion_check_and_shows_the_count() {
 }
 
 #[test]
+fn unreadable_page_holds_save_print_and_sign() {
+    let dir = std::env::temp_dir().join(format!(
+        "pdfree-unreadable-page-gate-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = unreadable_page_sign_form(&dir);
+    let original = std::fs::read(&path).unwrap();
+
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window,
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180., 850.));
+    ui.show().unwrap();
+    let mut state = State::new(Trace::new(Instant::now(), None).unwrap(), false);
+
+    // Signing is held by the unreadable page, not by a missing field.
+    let signature = open_saved_sign_form(&mut state, &ui, path.clone(), 1);
+    state.form_select(&ui, signature as i32);
+    assert!(ui.get_form_signable());
+    state.action(&ui, "certificate-select");
+    assert!(
+        ui.get_file_busy(),
+        "the sign gate must start its completion check"
+    );
+    assert_eq!(ui.get_form_check_action(), "Sign");
+    wait(&mut state, &ui, |_, u| {
+        !u.get_form_checking() && !u.get_file_busy()
+    });
+    assert_eq!(ui.get_form_check_action(), "Sign");
+    assert!(
+        ui.get_form_check_summary()
+            .contains("could not read every page"),
+        "{}",
+        ui.get_form_check_summary()
+    );
+    assert!(
+        state.take_certificate_request().is_none(),
+        "the unreadable page must hold the certificate dialog"
+    );
+    assert!(!ui.get_digital_visible());
+    state.action(&ui, "form-check-cancel");
+
+    // Saving is held after a real edit. The file must stay untouched.
+    state.action(&ui, "form-prepare");
+    state.submit_edit(
+        &ui,
+        pdf_engine::EditCommand::Form(viewer_core::FormEdit::Create(vec![
+            viewer_core::FieldSpec {
+                page: 0,
+                name: "draft_field".into(),
+                label: "Draft field".into(),
+                kind: viewer_core::FieldKind::Text,
+                rect: viewer_core::TextRect {
+                    left: 40.,
+                    top: 100.,
+                    right: 260.,
+                    bottom: 126.,
+                },
+                required: false,
+                read_only: false,
+                options: vec![],
+                group: String::new(),
+                review: false,
+                date_format: "YYYY-MM-DD".into(),
+                number_format: "1,234.56".into(),
+                currency: String::new(),
+                decimals: 2,
+            },
+        ])),
+    );
+    wait(&mut state, &ui, |_, u| {
+        u.get_dirty_document() && !u.get_form_checking() && !u.get_file_busy()
+    });
+    state.action(&ui, "save");
+    assert!(ui.get_file_busy(), "the save gate must hold the save");
+    assert_eq!(ui.get_form_check_action(), "Save");
+    wait(&mut state, &ui, |_, u| {
+        !u.get_form_checking() && !u.get_file_busy()
+    });
+    assert_eq!(ui.get_form_check_action(), "Save");
+    assert!(
+        ui.get_form_check_summary()
+            .contains("could not read every page"),
+        "{}",
+        ui.get_form_check_summary()
+    );
+    assert!(
+        ui.get_dirty_document(),
+        "the save must not run while a page is unreadable"
+    );
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        original,
+        "the held save must not write the file"
+    );
+    state.action(&ui, "form-check-cancel");
+
+    // Printing is held by the same unreadable page.
+    state.action(&ui, "print");
+    assert!(ui.get_file_busy(), "the print gate must hold the print");
+    assert_eq!(ui.get_form_check_action(), "Print");
+    wait(&mut state, &ui, |_, u| {
+        !u.get_form_checking() && !u.get_file_busy()
+    });
+    assert_eq!(ui.get_form_check_action(), "Print");
+    assert!(
+        ui.get_form_check_summary()
+            .contains("could not read every page"),
+        "{}",
+        ui.get_form_check_summary()
+    );
+    assert!(
+        state.editor.printed.is_empty(),
+        "the held print must not make a copy"
+    );
+    state.action(&ui, "form-check-cancel");
+
+    drop(state);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn malformed_form_tree_holds_print_and_save() {
+    let dir =
+        std::env::temp_dir().join(format!("pdfree-malformed-tree-gate-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = malformed_form_tree(&dir);
+    let original = std::fs::read(&path).unwrap();
+
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window,
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180., 850.));
+    ui.show().unwrap();
+    let mut state = State::new(Trace::new(Instant::now(), None).unwrap(), false);
+    state.open(&ui, path.clone());
+    wait(&mut state, &ui, |_, u| u.get_ready());
+    assert!(!ui.get_can_form(), "the form tree cannot be filled");
+    assert!(ui.get_has_form(), "the damaged form tree is still present");
+
+    // A damaged form tree cannot hold fields, but print must not bypass the
+    // check just because the form capability is unavailable.
+    state.action(&ui, "print");
+    assert!(ui.get_file_busy(), "the print gate must hold the print");
+    assert_eq!(ui.get_form_check_action(), "Print");
+    wait(&mut state, &ui, |_, u| {
+        !u.get_form_checking() && !u.get_file_busy()
+    });
+    assert_eq!(ui.get_form_check_action(), "Print");
+    assert!(
+        ui.get_form_check_summary()
+            .contains("could not read every page"),
+        "{}",
+        ui.get_form_check_summary()
+    );
+    assert!(
+        state.editor.printed.is_empty(),
+        "the held print must not make a copy"
+    );
+    state.action(&ui, "form-check-cancel");
+
+    state.action(&ui, "save");
+    assert!(ui.get_file_busy(), "the save gate must hold the save");
+    assert_eq!(ui.get_form_check_action(), "Save");
+    wait(&mut state, &ui, |_, u| {
+        !u.get_form_checking() && !u.get_file_busy()
+    });
+    assert_eq!(ui.get_form_check_action(), "Save");
+    assert!(
+        ui.get_form_check_summary()
+            .contains("could not read every page"),
+        "{}",
+        ui.get_form_check_summary()
+    );
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        original,
+        "the held save must not write the file"
+    );
+    state.action(&ui, "form-check-cancel");
+
+    drop(state);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_running_completion_check_can_be_cancelled_before_its_action() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -3796,6 +3994,92 @@ fn saved_sign_form(dir: &std::path::Path, with_witness: bool) -> std::path::Path
     assert!(engine.save_as(1, 2, path.clone(), vec![]));
     engine_wait(&engine, |e| matches!(e, pdf_engine::Event::FileDone { .. }));
     path
+}
+
+fn write_raw_pdf(dir: &std::path::Path, name: &str, objects: &[Vec<u8>]) -> std::path::PathBuf {
+    let mut pdf = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
+    let mut offsets = Vec::with_capacity(objects.len());
+    for (index, object) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
+        pdf.extend_from_slice(object);
+        pdf.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n", objects.len() + 1).as_bytes());
+    pdf.extend_from_slice(b"0000000000 65535 f \n");
+    for offset in offsets {
+        pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .as_bytes(),
+    );
+    let path = dir.join(name);
+    std::fs::write(&path, pdf).unwrap();
+    path
+}
+
+/// Build a two-page PDF with a signature field on the first page and 513
+/// text fields on the second page. The second page exceeds the reader's
+/// 512-widget limit, so the completion check can read the signature page but
+/// treats the second page as unreadable.
+fn unreadable_page_sign_form(dir: &std::path::Path) -> std::path::PathBuf {
+    let mut fields = vec!["5 0 R".to_string()];
+    let mut annots = Vec::new();
+    for i in 0..513 {
+        fields.push(format!("{} 0 R", 6 + i));
+        annots.push(format!("{} 0 R", 6 + i));
+    }
+    let font = 6 + 513;
+    let mut objects: Vec<Vec<u8>> = vec![
+        format!(
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{}] /DA (/Helv 11 Tf 0 g) /DR << /Font << /Helv {font} 0 R >> >> >> >>",
+            fields.join(" ")
+        )
+        .into_bytes(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 500] /Resources << >> /Annots [5 0 R] >>".to_vec(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 500] /Resources << >> /Annots [{}] >>",
+            annots.join(" ")
+        )
+        .into_bytes(),
+        b"<< /Type /Annot /Subtype /Widget /FT /Sig /T (signature) /Rect [40 40 260 80] /P 3 0 R /F 4 >>".to_vec(),
+    ];
+    for i in 0..513 {
+        let left = 10. + (i % 20) as f32 * 24.;
+        let top = 10. + (i / 20) as f32 * 18.;
+        objects.push(
+            format!(
+                "<< /Type /Annot /Subtype /Widget /FT /Tx /T (extra_{i}) /Rect [{left} {top} {} {}] /P 4 0 R /F 4 >>",
+                left + 20.,
+                top + 14.
+            )
+            .into_bytes(),
+        );
+    }
+    objects.push(
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+            .to_vec(),
+    );
+    write_raw_pdf(dir, "unreadable-page.pdf", &objects)
+}
+
+/// Build a one-page PDF whose AcroForm field tree is not made of dictionaries.
+/// The document opens, but the form capability is unavailable and every page
+/// fails the completion check.
+fn malformed_form_tree(dir: &std::path::Path) -> std::path::PathBuf {
+    let objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 500] /Resources << >> >>".to_vec(),
+        b"42".to_vec(),
+    ];
+    write_raw_pdf(dir, "malformed-tree.pdf", &objects)
 }
 
 /// Open a saved form, load its fields, and return the signature field's
@@ -4303,7 +4587,7 @@ fn values_file_round_trip_reports_unmatched_fields() {
         csv.contains("1,Customer Name,p1_customer_name,Text,Ada Lovelace"),
         "{csv}"
     );
-    assert!(csv.contains("1,Date,p1_date,Date,2026-01-02"), "{csv}");
+    assert!(csv.contains("1,Date,p1_date,Text,2026-01-02"), "{csv}");
     assert!(
         csv.contains("1,Gender: M,p1_gender_m,Checkbox,Yes"),
         "{csv}"
