@@ -12,7 +12,7 @@ export struct FormSurface { index: int, x: float, y: float, w: float, h: float, 
 export struct FormOption { label: string, selected: bool }
 export struct FormIssueRow { index: int, title: string, detail: string }
 // A flat field-browser row: 0 is a group heading, 1 is a selectable field.
-export struct FormBrowserRow { kind: int, page: int, name: string, title: string, detail: string, selected: bool, review: bool }
+export struct FormBrowserRow { kind: int, page: int, name: string, title: string, detail: string, value: string, blank: bool, selected: bool, review: bool }
 // Form-panel text is data so the same panel can use a translated copy.
 export struct FormText {
     title: string,
@@ -82,6 +82,7 @@ export struct FormText {
     review_partial_many: string,
     field_prefix: string,
     review_suffix: string,
+    review_badge: string,
     value_for: string,
     password_for: string,
     move_field: string,
@@ -97,12 +98,17 @@ export struct FormText {
     kind_visual_signature: string,
     kind_digital_signature: string,
     page_prefix: string,
+    loading_field: string,
     field_fallback: string,
     fields: string,
     field_search: string,
     field_search_placeholder: string,
     field_filter: string,
+    field_type: string,
+    types_all: string,
+    types_signatures: string,
     filter_all: string,
+    filter_empty: string,
     filter_review: string,
     filter_required: string,
     group_by: string,
@@ -112,6 +118,8 @@ export struct FormText {
     fields_empty: string,
     fields_none: string,
     fields_loading: string,
+    field_blank: string,
+    field_hidden: string,
     field_word_one: string,
     field_word_many: string,
     fields_zoom_hint: string,
@@ -125,8 +133,8 @@ export global Theme {
     // High contrast uses pure foreground/background pairs and leaves no
     // low-contrast decorative colours in controls or text.
     in-out property <bool> high-contrast: false;
-    // High contrast is a dedicated dark theme. This keeps native Slint input
-    // widgets on the same black/white palette as the rest of the window.
+    // High contrast uses a black window with white text. Native controls use
+    // the light palette there, so their white fields and black text stay clear.
     out property <color> window-background: high-contrast ? #000000 : dark ? #0b1220 : #f5f7fa;
     out property <color> surface: high-contrast ? #000000 : dark ? #16202e : #ffffff;
     out property <color> surface-alt: high-contrast ? #000000 : dark ? #111a26 : #f4f6f9;
@@ -146,6 +154,14 @@ export global Theme {
     // Review marker: ochre fill with near-black text, readable in both modes.
     out property <color> review: #d68c00;
     out property <color> review-text: #2b1a00;
+    // Form outlines sit on the always-white PDF page, not on a theme surface.
+    out property <color> page-field: high-contrast ? #000000 : accent;
+    out property <color> page-focus: high-contrast ? #000000 : #223b54;
+    out property <color> page-review: high-contrast ? #7a4f00 : review;
+    out property <color> page-selected: high-contrast ? #00000030 : #469ef325;
+    out property <color> page-unselected: high-contrast ? #00000010 : #469ef310;
+    out property <color> page-handle: high-contrast ? #ffffff : accent;
+    out property <color> page-handle-border: high-contrast ? #000000 : #ffffff;
     out property <length> space-xs: 4px;
     out property <length> space-s: 8px;
     out property <length> space-m: 12px;
@@ -334,18 +350,138 @@ component ResizeHandle inherits Rectangle {
     }
 }
 
+// A multi-select option draws its own checkbox. The list around the rows owns
+// keyboard focus, so the rows can be rebuilt after a value change.
+component FormListOption inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <bool> checked;
+    in property <bool> focused: false;
+    callback toggled();
+
+    height: Theme.high-contrast ? 32px : 18px;
+    background: transparent;
+
+    Rectangle {
+        x: Theme.high-contrast ? 4px : 0px;
+        y: (parent.height - 18px) / 2;
+        width: 18px; height: 18px;
+        // A list option draws its own box, so it uses the high-contrast
+        // palette directly instead of the light native control palette.
+        background: root.checked ? Theme.accent : Theme.high-contrast ? Theme.control : Theme.page;
+        border-width: root.checked ? 0px : 1px;
+        border-color: Theme.border;
+        border-radius: 2px;
+        opacity: root.enabled ? 1.0 : 0.55;
+        if root.checked: Text {
+            width: 100%; height: 100%;
+            text: "✓";
+            color: Theme.high-contrast ? Theme.window-background : Theme.page;
+            font-size: 14px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    Text {
+        x: Theme.high-contrast ? 30px : 26px;
+        width: parent.width - self.x;
+        height: 100%;
+        text: root.text;
+        color: root.enabled ? Theme.text-primary : Theme.text-secondary;
+        opacity: root.enabled ? 1.0 : 0.55;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    TouchArea { mouse-cursor: pointer; clicked => { root.toggled(); } }
+    if root.focused && root.enabled: Rectangle {
+        border-width: 2px; border-color: Theme.accent; border-radius: Theme.radius-s;
+    }
+}
+
+// High contrast puts a black outline around the page editor. The native
+// editor covers the selected field's own border, and its default focus cue is
+// faint on a white page.
+component FormPageEditorOutline inherits Rectangle {
+    in property <length> editor-x;
+    in property <length> editor-y;
+    in property <length> editor-w;
+    in property <length> editor-h;
+    x: root.editor-x - 2px;
+    y: root.editor-y - 2px;
+    width: root.editor-w + 4px;
+    height: root.editor-h + 4px;
+    background: transparent;
+    border-width: 2px;
+    border-color: Theme.page-focus;
+    border-radius: Theme.radius-s;
+}
+
+// The native checkbox follows the light control palette in every mode. In
+// dark mode, draw its label with theme colours so the text stays readable.
+// Light and high-contrast rows keep the native label.
+component FormCheckBox inherits Rectangle {
+    in property <string> text;
+    in property <string> label: text;
+    in property <bool> enabled: true;
+    in-out property <bool> checked;
+    callback toggled();
+
+    // Keep the native row height outside high contrast. The white strip there
+    // needs the extra room so the checkbox and label do not touch its edge.
+    height: Theme.high-contrast ? 32px : 18px;
+    background: Theme.high-contrast ? Theme.page : transparent;
+
+    in property <bool> focus-pending: false;
+    callback focus-taken();
+    init => { if focus-pending { check.focus(); focus-taken(); } }
+    changed focus-pending => { if focus-pending { check.focus(); focus-taken(); } }
+    check := CheckBox {
+        x: Theme.high-contrast ? 4px : 0px;
+        width: parent.width - (Theme.high-contrast ? 8px : 0px);
+        height: parent.height;
+        text: Theme.dark && !Theme.high-contrast ? "" : root.text;
+        accessible-label: root.label;
+        enabled: root.enabled;
+        checked <=> root.checked;
+        toggled => { root.toggled(); }
+    }
+    if Theme.dark && !Theme.high-contrast: Text {
+        x: 26px;
+        width: parent.width - self.x;
+        height: 100%;
+        text: root.text;
+        color: Theme.text-primary;
+        opacity: root.enabled ? 1.0 : 0.45;
+        font-size: Theme.font-m;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: AccessibleRole.none;
+    }
+    if Theme.dark && !Theme.high-contrast && root.enabled: TouchArea {
+        x: 26px;
+        width: parent.width - self.x;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => { check.focus(); check.checked = !check.checked; root.toggled(); }
+    }
+}
+
 export component AppWindow inherits Window {
     init => { Palette.color-scheme = ColorScheme.light; Theme.dark = false; Theme.high-contrast = false; }
+    // A dark native palette draws its control borders at 9% white, which
+    // disappears on the high-contrast black panel. Use the light native
+    // palette there so inputs are white with black text instead.
+    function native-color-scheme() -> ColorScheme {
+        root.dark-mode && !root.high-contrast ? ColorScheme.dark : ColorScheme.light
+    }
     changed dark-mode => {
         Theme.dark = root.dark-mode;
-        Palette.color-scheme = root.dark-mode || root.high-contrast ? ColorScheme.dark : ColorScheme.light;
+        Palette.color-scheme = root.native-color-scheme();
     }
     changed high-contrast => {
         Theme.high-contrast = root.high-contrast;
-        // Native LineEdit/ComboBox widgets follow the color scheme. High
-        // contrast uses the black/white palette, so use the dark scheme for
-        // those controls even when the rest of the window was light.
-        Palette.color-scheme = root.dark-mode || root.high-contrast ? ColorScheme.dark : ColorScheme.light;
+        Palette.color-scheme = root.native-color-scheme();
     }
     title: "PDFree";
     preferred-width: 1180px;
@@ -371,6 +507,16 @@ export component AppWindow inherits Window {
     in-out property <bool> form-signable: false;
     in-out property <bool> form-selected: false;
     in-out property <bool> form-editable: false;
+    // Set when a keyboard selection should move into a non-text value control.
+    in-out property <bool> form-value-focus-pending: false;
+    // Which list option should take that focus.
+    in-out property <int> form-value-focus-index: 0;
+    // Stays set while the list field is selected, so a value rebuild keeps focus.
+    in-out property <bool> form-list-focus: false;
+    // Incremented after each list rebuild to ask the scope for focus again.
+    in-out property <int> form-list-focus-request: 0;
+    // Incremented by F6 to move focus from the page into the form panel.
+    in-out property <int> form-panel-focus: 0;
     in-out property <bool> form-authorable: false;
     in-out property <int> form-kind: 0;
     in-out property <int> form-value-kind: 0;
@@ -413,6 +559,7 @@ export component AppWindow inherits Window {
     in property <[FormBrowserRow]> form-browser-rows;
     in-out property <string> form-browser-query;
     in-out property <int> form-browser-filter: 0;
+    in-out property <int> form-browser-kind: 0;
     in-out property <int> form-browser-group: 1;
     in-out property <string> form-browser-summary;
     callback form-browser-select(int, string);
@@ -472,112 +619,11 @@ export component AppWindow inherits Window {
     // A persisted accessibility choice. It strengthens borders and replaces
     // muted colours with black/white pairs.
     in-out property <bool> high-contrast: false;
-    // Language and local formats for the form panel. The app sends these to
-    // Rust, which owns the field values and translation table.
-    // English defaults keep the panel usable even before settings are applied.
-    in-out property <FormText> form-text: {
-        title: "Form",
-        close: "Close form panel",
-        language: "Language",
-        help: "Click a field on the page and type. Tab moves to the next field. Ctrl+Shift+C checks the form.",
-        check_form: "Check form",
-        check_form_name: "Check form for missing or invalid fields",
-        cancel: "Cancel",
-        cancel_name: "Cancel the pending action",
-        issue_help: "Ctrl+Up/Down jumps to the next or previous problem.",
-        continue_to: "Continue to ",
-        previous: "Previous",
-        next: "Next",
-        add_field: "Add a field",
-        text_type: "Text",
-        choice_type: "Choice",
-        signature_type: "Signature",
-        draw: "Draw a new field",
-        drawing: "Drawing — drag on page",
-        field_properties: "Field properties",
-        label: "Label",
-        section: "Section: ",
-        field_name: "Field name: ",
-        required: "Required",
-        read_only: "Read only",
-        date_format: "Date format",
-        number_format: "Number format",
-        currency: "Currency (blank for none)",
-        currency_none: "No currency",
-        decimals: "Decimal places (0–12)",
-        local_format: "Local format: ",
-        radio_group: "Radio group name",
-        choice_options: "Choice options, one per line",
-        apply_properties: "Apply properties",
-        duplicate: "Duplicate",
-        delete: "Delete",
-        apply_confirm: "Apply and confirm",
-        repeat: "Copy layout to repeated rows",
-        detect_fields: "Detect fields",
-        scope_current: "Current page",
-        scope_selected: "Selected pages",
-        scope_whole: "Whole document",
-        pages: "Pages, e.g. 1-3",
-        detect: "Detect fields",
-        review_uncertain: "Review uncertain",
-        cancel_detection: "Cancel detection",
-        values_file: "Values file",
-        values_help: "Use a CSV file to export or import the values of fillable fields. The Name column is the stable key.",
-        export_values: "Export values",
-        import_values: "Import values",
-        field_list: "Field list",
-        field_list_help: "Save this form's field layout as a JSON file, then apply it to another copy of the same form.",
-        save_field_list: "Save field list",
-        apply_field_list: "Apply field list",
-        selected_field: "Selected field",
-        selected: "Selected",
-        sign_type: "Type visual signature",
-        sign_draw: "Draw visual signature",
-        sign_import: "Import signature image",
-        sign_clear: "Clear visual signature",
-        sign_certificate: "Sign with certificate…",
-        cancel_signing: "Cancel signing",
-        review_one: "1 detected field needs review",
-        review_many: " detected fields need review",
-        review_partial: "Some pages could not be checked for review",
-        review_partial_many: "At least ",
-        field_prefix: "Form field: ",
-        review_suffix: "needs review",
-        value_for: "Value for ",
-        password_for: "Password for ",
-        move_field: "Move field ",
-        resize_field: "Resize field ",
-        kind_text: "Text",
-        kind_multiline: "Multi-line text",
-        kind_date: "Date",
-        kind_number: "Number",
-        kind_checkbox: "Checkbox",
-        kind_radio: "Radio button",
-        kind_dropdown: "Dropdown",
-        kind_list: "List",
-        kind_visual_signature: "Visual signature",
-        kind_digital_signature: "Digital signature",
-        page_prefix: "Page ",
-        field_fallback: "Field",
-        fields: "Fields",
-        field_search: "Search fields",
-        field_search_placeholder: "Search by label",
-        field_filter: "Show",
-        filter_all: "All fields",
-        filter_review: "Needs review",
-        filter_required: "Required",
-        group_by: "Group by",
-        group_page: "Page",
-        group_section: "Section",
-        no_section: "No section",
-        fields_empty: "No fields match.",
-        fields_none: "No fields in this form.",
-        fields_loading: "Loading fields…",
-        field_word_one: "field",
-        field_word_many: "fields",
-        fields_zoom_hint: "Select a field to zoom to it.",
-        field_review: "Needs review",
-    };
+    // Rust i18n owns all panel copy. new_window() applies the English defaults
+    // before settings load.
+    in-out property <FormText> form-text;
+    // Labels follow FieldKind::ALL, then All signatures. Rust sets this list.
+    in property <[string]> form-kind-filter-labels;
     in-out property <int> form-locale: 0;
     in-out property <string> form-number-format: "1,234.56";
     in-out property <string> form-currency: "";
@@ -696,8 +742,13 @@ export component AppWindow inherits Window {
                 }
                 return accept;
             }
-            if event.text == Key.Escape && root.note-placement { root.action("cancel-note"); return accept; }
-            if root.form-check-action != "" && event.text == Key.Escape { root.action("form-check-cancel"); return accept; }
+                            if event.text == Key.Escape && root.note-placement { root.action("cancel-note"); return accept; }
+                if root.form-check-action != "" && event.text == Key.Escape { root.action("form-check-cancel"); return accept; }
+                // F6 moves between the page and the form panel without trapping Tab.
+                if event.text == Key.F6 {
+                    if keys.has-focus && root.form-mode>0 { root.form-panel-focus += 1; } else { root.form-list-focus = false; root.focus-document(); }
+                    return accept;
+                }
             if event.modifiers.control {
                 if event.text == "s" || event.text == "S" { if root.ready && !root.file-busy && !root.rename-active { if event.modifiers.shift { root.action("save-as"); } else { root.action("save"); } } return accept; }
                 if event.text == "p" || event.text == "P" { if root.ready && !root.file-busy && !root.rename-active { root.action("print"); } return accept; }
@@ -860,12 +911,17 @@ export component AppWindow inherits Window {
                                 selected(value) => { root.action("form-language"); }
                             }
                         }
+                        // F6 creates this short-lived scope so the first control gets focus once.
+                        if root.form-panel-focus > 0: FocusScope {
+                            width: 0px; height: 0px;
+                            init => { root.form-panel-focus = 0; form-search.focus(); }
+                        }
                         Text { text: root.form-text.help; wrap: word-wrap; color: Theme.text-secondary; font-size: Theme.font-s; }
                         Text { text: root.form-status; wrap: word-wrap; color: Theme.text-secondary; accessible-live-region: AccessibleLiveness.polite; }
                         VerticalLayout {
                             spacing: 4px;
                             Text { text: root.form-text.fields; font-weight: 700; color: Theme.text-primary; accessible-role: AccessibleRole.text; }
-                            LineEdit {
+                            form-search := LineEdit {
                                 accessible-label: root.form-text.field_search;
                                 placeholder-text: root.form-text.field_search_placeholder;
                                 text <=> root.form-browser-query;
@@ -884,9 +940,20 @@ export component AppWindow inherits Window {
                                 Text { text: root.form-text.field_filter; color: Theme.text-secondary; vertical-alignment: center; }
                                 ComboBox {
                                     horizontal-stretch: 1;
-                                    model: [root.form-text.filter_all, root.form-text.filter_review, root.form-text.filter_required];
+                                    model: [root.form-text.filter_all, root.form-text.filter_empty, root.form-text.filter_review, root.form-text.filter_required];
                                     current-index <=> root.form-browser-filter;
                                     accessible-label: root.form-text.field_filter;
+                                    selected(value) => { root.action("form-browser-refresh"); }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 4px;
+                                Text { text: root.form-text.field_type; color: Theme.text-secondary; vertical-alignment: center; }
+                                ComboBox {
+                                    horizontal-stretch: 1;
+                                    model: root.form-kind-filter-labels;
+                                    current-index <=> root.form-browser-kind;
+                                    accessible-label: root.form-text.field_type;
                                     selected(value) => { root.action("form-browser-refresh"); }
                                 }
                             }
@@ -924,8 +991,18 @@ export component AppWindow inherits Window {
                                             accessible-role: AccessibleRole.text;
                                         }
                                         if row.kind == 1: Text {
-                                            x: 10px; y: 4px; width: parent.width - 18px; height: 18px;
+                                            x: 10px; y: 4px; width: parent.width - min(120px, parent.width * 0.42) - 26px; height: 18px;
                                             text: row.title; color: Theme.text-primary; font-size: Theme.font-s; font-weight: 600;
+                                            overflow: elide;
+                                        }
+                                        if row.kind == 1: Text {
+                                            x: parent.width - min(120px, parent.width * 0.42) - 10px; y: 4px;
+                                            width: min(120px, parent.width * 0.42); height: 18px;
+                                            text: row.value;
+                                            color: row.blank ? Theme.warning : Theme.text-secondary;
+                                            font-size: Theme.font-s;
+                                            font-weight: row.blank ? 600 : 400;
+                                            horizontal-alignment: right;
                                             overflow: elide;
                                         }
                                         if row.kind == 1: Text {
@@ -934,25 +1011,27 @@ export component AppWindow inherits Window {
                                             overflow: elide;
                                         }
                                         browser-row-focus := FocusScope {
+                                            visible: row.kind == 1;
                                             width: 100%; height: 100%;
-                                            enabled: row.kind == 1 && !root.file-busy;
+                                            enabled: !root.file-busy;
                                             focus-on-click: false;
                                             accessible-role: AccessibleRole.button;
-                                            accessible-label: row.kind == 0 ? row.title : row.title + ". " + row.detail;
-                                            accessible-action-default => { if row.kind == 1 { root.form-browser-select(row.page, row.name); } }
+                                            accessible-label: row.title + ". " + row.value + ". " + row.detail;
+                                            accessible-action-default => { root.form-browser-select(row.page, row.name); }
                                             key-pressed(event) => {
-                                                if row.kind == 1 && (event.text == " " || event.text == Key.Return) {
+                                                if event.text == " " || event.text == Key.Return {
                                                     root.form-browser-select(row.page, row.name);
                                                     return accept;
                                                 }
                                                 return reject;
                                             }
-                                            if row.kind == 1: TouchArea {
+                                            TouchArea {
                                                 mouse-cursor: pointer;
                                                 enabled: !root.file-busy;
                                                 clicked => { root.form-browser-select(row.page, row.name); }
                                             }
                                         }
+
                                     }
                                 }
                             }
@@ -964,6 +1043,79 @@ export component AppWindow inherits Window {
                             if root.form-browser-rows.length > 0: Text {
                                 text: root.form-text.fields_zoom_hint;
                                 wrap: word-wrap; color: Theme.text-secondary; font-size: Theme.font-s;
+                            }
+                        }
+                        // A multi-select list needs its option checkboxes near the
+                        // browser. They must exist when keyboard selection asks
+                        // the first option for focus.
+                        if root.form-selected && root.form-value-kind==7: VerticalLayout {
+                            Text { text: root.form-label=="" ? root.form-text.selected_field : root.form-label; wrap: word-wrap; font-weight: 600; color: Theme.text-primary; accessible-role: AccessibleRole.text; }
+                            // One focus owner for the whole list. It survives the row
+                            // rebuild that follows each value change.
+                            list-focus := FocusScope {
+                                width: 100%;
+                                height: options-list.preferred-height;
+                                enabled: root.form-editable && !root.file-busy;
+                                accessible-role: AccessibleRole.checkbox;
+                                accessible-checked: root.form-options.length > 0 && root.form-value-focus-index < root.form-options.length && root.form-options[root.form-value-focus-index].selected;
+                                accessible-label: root.form-options.length > 0 && root.form-value-focus-index < root.form-options.length ? root.form-options[root.form-value-focus-index].label + ", " + root.form-text.value_for + root.form-label : root.form-label;
+                                property <bool> pending: root.form-value-focus-pending || root.form-list-focus;
+                                property <int> request: root.form-list-focus-request;
+                                init => { if pending { self.focus(); root.form-value-focus-pending = false; } }
+                                changed request => { if pending { self.focus(); root.form-value-focus-pending = false; } }
+                                key-pressed(event) => {
+                                    // A key proves the list owns focus, so a row
+                                    // rebuild after a toggle can focus it again.
+                                    root.form-list-focus = true;
+                                    if event.text == Key.F6 {
+                                        root.form-list-focus = false;
+                                        root.form-value-focus-pending = false;
+                                        root.focus-document();
+                                        return accept;
+                                    }
+                                    // Tab moves through the options. At either end it
+                                    // leaves the list so the next control takes focus.
+                                    if event.text == Key.Tab {
+                                        let next = root.form-value-focus-index + (event.modifiers.shift ? -1 : 1);
+                                        if next >= 0 && next < root.form-options.length {
+                                            root.form-value-focus-index = next;
+                                            return accept;
+                                        }
+                                        root.form-list-focus = false;
+                                        root.form-value-focus-pending = false;
+                                        return reject;
+                                    }
+                                    // Arrows wrap, so every option is reachable from
+                                    // the first one without leaving the list.
+                                    if event.text == Key.DownArrow || event.text == Key.UpArrow {
+                                        if root.form-options.length > 0 {
+                                            let step = event.text == Key.DownArrow ? 1 : -1;
+                                            root.form-value-focus-index = Math.mod(root.form-value-focus-index + step + root.form-options.length, root.form-options.length);
+                                            return accept;
+                                        }
+                                        return reject;
+                                    }
+                                    if (event.text == " " || event.text == Key.Return)
+                                        && root.form-value-focus-index >= 0
+                                        && root.form-value-focus-index < root.form-options.length {
+                                        root.form-option(root.form-value-focus-index, !root.form-options[root.form-value-focus-index].selected);
+                                        return accept;
+                                    }
+                                    return reject;
+                                }
+                                options-list := VerticalLayout {
+                                    width: 100%;
+                                    for option[index] in root.form-options: FormListOption {
+                                        focused: list-focus.has-focus && index == root.form-value-focus-index;
+                                        text: option.label;
+                                        checked: option.selected;
+                                        enabled: root.form-editable && !root.file-busy;
+                                        toggled => {
+                                            root.form-value-focus-index = index;
+                                            root.form-option(index, !option.selected);
+                                        }
+                                    }
+                                }
                             }
                         }
                         HorizontalLayout {
@@ -1033,8 +1185,8 @@ export component AppWindow inherits Window {
                             LineEdit { accessible-label: root.form-text.label; text <=> root.form-label; enabled: !root.file-busy; }
                             if root.form-section != "": Text { text: root.form-text.section + root.form-section; color: Theme.text-secondary; font-size: Theme.font-s; overflow: elide; }
                             if root.form-name != "": Text { text: root.form-text.field_name + root.form-name; color: Theme.text-secondary; font-size: Theme.font-s; overflow: elide; }
-                            CheckBox { text: root.form-text.required; accessible-label: root.form-text.required; checked <=> root.form-required; }
-                            CheckBox { text: root.form-text.read_only; accessible-label: root.form-text.read_only; checked <=> root.form-readonly; }
+                            FormCheckBox { text: root.form-text.required; checked <=> root.form-required; }
+                            FormCheckBox { text: root.form-text.read_only; checked <=> root.form-readonly; }
                             if root.form-kind==2: ComboBox { model: root.date-formats; accessible-label: root.form-text.date_format; current-value <=> root.form-date; }
                             if root.form-kind==3: ComboBox { model: root.number-formats; accessible-label: root.form-text.number_format; current-value <=> root.form-number-format; }
                             if root.form-kind==3: ComboBox { model: root.currency-options; accessible-label: root.form-text.currency; current-value <=> root.form-currency; }
@@ -1097,10 +1249,27 @@ export component AppWindow inherits Window {
                                 changed has-focus => { if !self.has-focus { root.form-blur += 1; } }
                                 key-pressed(event) => { if event.text==Key.Tab {root.action(event.modifiers.shift ? "form-previous" : "form-next");return accept;}return reject; }
                             }
-                            if root.form-value-kind==1 && !root.form-password: TextEdit { accessible-label: root.form-text.value_for + root.form-label; height: 110px; text <=> root.form-value; enabled: root.form-editable && !root.file-busy; changed has-focus => {if !self.has-focus {root.form-blur+=1;}} }
-                            if root.form-value-kind==4 || root.form-value-kind==5: CheckBox { text: root.form-text.selected; accessible-label: root.form-text.selected + " " + root.form-label; checked <=> root.form-checked; enabled: root.form-editable && !root.file-busy; toggled => { root.action("form-toggle"); } }
-                            if root.form-value-kind==6: ComboBox { model: root.form-choice-labels; accessible-label: root.form-text.value_for + root.form-label; current-index <=> root.form-choice; enabled: root.form-editable && !root.file-busy; selected(value) => { root.action("form-choice"); } }
-                            if root.form-value-kind==7: VerticalLayout { for option[index] in root.form-options: CheckBox { text: option.label; accessible-label: option.label + ", " + root.form-text.value_for + root.form-label; checked: option.selected; enabled: root.form-editable && !root.file-busy; toggled => {root.form-option(index,self.checked);} } }
+                            if root.form-value-kind==1 && !root.form-password: TextEdit {
+                                accessible-label: root.form-text.value_for + (root.form-label == "" ? root.form-text.selected_field : root.form-label);
+                                height: 110px; text <=> root.form-value; enabled: root.form-editable && !root.file-busy;
+                                changed has-focus => {if !self.has-focus {root.form-blur+=1;}}
+                                key-pressed(event) => { if event.text==Key.Tab { root.form-value = self.text; root.action(event.modifiers.shift ? "form-previous" : "form-next"); return accept; } return reject; }
+                            }
+                            if root.form-value-kind==4 || root.form-value-kind==5: selected-check := FormCheckBox {
+                                text: root.form-text.selected;
+                                focus-pending: root.form-value-focus-pending;
+                                focus-taken => { root.form-value-focus-pending = false; }
+                                label: root.form-text.selected + " " + (root.form-label == "" ? root.form-text.selected_field : root.form-label);
+                                checked <=> root.form-checked;
+                                enabled: root.form-editable && !root.file-busy;
+                                toggled => { root.action("form-toggle"); }
+                            }
+                            if root.form-value-kind==6: ComboBox {
+                                property <bool> value-focus: root.form-value-focus-pending;
+                                init => { if value-focus { self.focus(); root.form-value-focus-pending = false; } }
+                                changed value-focus => { if value-focus { self.focus(); root.form-value-focus-pending = false; } }
+                                model: root.form-choice-labels; accessible-label: root.form-text.value_for + (root.form-label == "" ? root.form-text.selected_field : root.form-label); current-index <=> root.form-choice; enabled: root.form-editable && !root.file-busy; selected(value) => { root.action("form-choice"); } }
+
                             if root.form-value-kind==8: VerticalLayout {
                                 ToolButton { text: root.form-text.sign_type; accessible-label: root.form-text.sign_type; enabled: root.form-editable && !root.file-busy; clicked => {root.action("form-sign-type");} }
                                 ToolButton { text: root.form-text.sign_draw; accessible-label: root.form-text.sign_draw; enabled: root.form-editable && !root.file-busy; clicked => {root.action("form-sign-draw");} }
@@ -1108,7 +1277,7 @@ export component AppWindow inherits Window {
                                 ToolButton { text: root.form-text.sign_clear; accessible-label: root.form-text.sign_clear; enabled: root.form-editable && !root.file-busy; clicked => {root.action("form-sign-clear");} }
                             }
                             if root.form-value-kind==9: ToolButton { text: root.form-text.sign_certificate; accessible-label: root.form-text.sign_certificate; enabled: root.form-signable && !root.file-busy; clicked => {root.action("certificate-select");} }
-                            if root.digital-signing: ToolButton { text: root.form-text.cancel_signing; accessible-label: root.form-text.cancel_signing; clicked => {root.action("form-digital-stop");} }
+                                                        if root.digital-signing: ToolButton { text: root.form-text.cancel_signing; accessible-label: root.form-text.cancel_signing; clicked => { root.action("form-digital-stop"); } }
                         }
                     }
                     }
@@ -1199,8 +1368,8 @@ export component AppWindow inherits Window {
                         visible: root.form-mode>0;
                         x: field.x * 1px; y: field.y * 1px; width: field.w * 1px; height: field.h * 1px;
                         border-width: fs.has-focus ? 3px : field.selected || field.review ? 2px : 1px;
-                        border-color: fs.has-focus ? Theme.text-primary : field.review ? Theme.review : Theme.accent;
-                        background: field.selected ? #469ef325 : #469ef310;
+                        border-color: fs.has-focus ? Theme.page-focus : field.review ? Theme.page-review : Theme.page-field;
+                        background: field.selected ? Theme.page-selected : Theme.page-unselected;
                         // A page field is a real keyboard stop, not only a mouse target.
                         // Enter or Space selects it and opens its editor.
                         fs := FocusScope {
@@ -1220,7 +1389,7 @@ export component AppWindow inherits Window {
                         if field.review: Rectangle {
                             x: -2px; y: -18px; width: 54px; height: 16px;
                             background: Theme.review; border-radius: Theme.radius-s;
-                            Text { width: 100%; height: 100%; text: "Review"; color: Theme.review-text; font-size: Theme.font-s; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                            Text { width: 100%; height: 100%; text: root.form-text.review_badge; color: Theme.review-text; font-size: Theme.font-s; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
                         }
                         TouchArea {
                             mouse-cursor: pointer;
@@ -1249,6 +1418,12 @@ export component AppWindow inherits Window {
                     // commits the draft.
                     // A negative index means the field's page is not in the
                     // layout (single or facing view); no editor is shown.
+                    if root.form-mode>0 && root.form-selected && root.form-edit-index>=0 && root.form-editable && root.high-contrast && (root.form-kind==0 || root.form-kind==2 || root.form-kind==3): FormPageEditorOutline {
+                        editor-x: root.form-edit-x * 1px;
+                        editor-y: root.form-edit-y * 1px;
+                        editor-w: root.form-edit-w * 1px;
+                        editor-h: max(root.form-edit-h * 1px, 22px);
+                    }
                     if root.form-mode>0 && root.form-selected && root.form-edit-index>=0 && root.form-editable && (root.form-kind==0 || root.form-kind==2 || root.form-kind==3): LineEdit {
                         x: root.form-edit-x * 1px;
                         y: root.form-edit-y * 1px;
@@ -1270,8 +1445,14 @@ export component AppWindow inherits Window {
                         changed has-focus => { if !self.has-focus { root.form-value = self.text; root.form-blur += 1; } }
                         key-pressed(event) => { if event.text==Key.Tab { root.form-value = self.text; root.action(event.modifiers.shift ? "form-previous" : "form-next"); return accept; } return reject; }
                     }
+                    if root.form-mode>0 && root.form-selected && root.form-edit-index>=0 && root.form-editable && root.high-contrast && root.form-kind==1: FormPageEditorOutline {
+                        editor-x: root.form-edit-x * 1px;
+                        editor-y: root.form-edit-y * 1px;
+                        editor-w: root.form-edit-w * 1px;
+                        editor-h: max(root.form-edit-h * 1px, 22px);
+                    }
                     if root.form-mode>0 && root.form-selected && root.form-edit-index>=0 && root.form-editable && root.form-kind==1: TextEdit {
-                        accessible-label: root.form-text.value_for + root.form-label;
+                        accessible-label: root.form-text.value_for + (root.form-label == "" ? root.form-text.selected_field : root.form-label);
                         x: root.form-edit-x * 1px;
                         y: root.form-edit-y * 1px;
                         width: root.form-edit-w * 1px;
@@ -1285,6 +1466,13 @@ export component AppWindow inherits Window {
                         enabled: !root.file-busy;
                         edited => { root.form-value = self.text; }
                         changed has-focus => { if !self.has-focus { root.form-value = self.text; root.form-blur += 1; } }
+                        key-pressed(event) => { if event.text==Key.Tab { root.form-value = self.text; root.action(event.modifiers.shift ? "form-previous" : "form-next"); return accept; } return reject; }
+                    }
+                    if root.form-mode>0 && root.form-selected && root.form-edit-index>=0 && root.form-editable && root.high-contrast && root.form-kind==6: FormPageEditorOutline {
+                        editor-x: root.form-edit-x * 1px;
+                        editor-y: root.form-edit-y * 1px;
+                        editor-w: root.form-edit-w * 1px;
+                        editor-h: root.form-edit-h * 1px;
                     }
                     if root.form-mode>0 && root.form-selected && root.form-edit-index>=0 && root.form-editable && root.form-kind==6: ComboBox {
                         accessible-label: root.form-text.value_for + root.form-label;
@@ -1300,12 +1488,12 @@ export component AppWindow inherits Window {
                     // stay above it and remain clickable.
                     if root.form-mode>0 && root.form-selected && root.form-edit-index>=0 && root.form-authorable: Rectangle {
                         x: root.form-edit-x * 1px - 7px; y: root.form-edit-y * 1px - 7px;
-                        width: 14px; height: 14px; background: Theme.accent; border-width: move-fs.has-focus ? 3px : 1px; border-color: white;
+                        width: 14px; height: 14px; background: Theme.page-handle; border-width: move-fs.has-focus ? 3px : 1px; border-color: Theme.page-handle-border;
                         move-fs := FocusScope {
                             width: 100%; height: 100%;
                             focus-on-click: false;
                             accessible-role: AccessibleRole.button;
-                            accessible-label: root.form-text.move_field + root.form-label;
+                            accessible-label: root.form-text.move_field + (root.form-label == "" ? root.form-text.selected_field : root.form-label);
                             accessible-action-default => { root.form-select(root.form-edit-index); }
                             key-pressed(event) => {
                                 let step = event.modifiers.shift ? 10 : 1;
@@ -1331,12 +1519,12 @@ export component AppWindow inherits Window {
                     if root.form-mode>0 && root.form-selected && root.form-edit-index>=0 && root.form-authorable: Rectangle {
                         x: root.form-edit-x * 1px + root.form-edit-w * 1px - 9px;
                         y: root.form-edit-y * 1px + root.form-edit-h * 1px - 9px;
-                        width: 9px; height: 9px; background: Theme.accent; border-width: resize-fs.has-focus ? 3px : 0px; border-color: white;
+                        width: 9px; height: 9px; background: Theme.page-handle; border-width: resize-fs.has-focus ? 3px : (Theme.high-contrast ? 1px : 0px); border-color: Theme.page-handle-border;
                         resize-fs := FocusScope {
                             width: 100%; height: 100%;
                             focus-on-click: false;
                             accessible-role: AccessibleRole.button;
-                            accessible-label: root.form-text.resize_field + root.form-label;
+                            accessible-label: root.form-text.resize_field + (root.form-label == "" ? root.form-text.selected_field : root.form-label);
                             accessible-action-default => { root.form-select(root.form-edit-index); }
                             key-pressed(event) => {
                                 let step = event.modifiers.shift ? 10 : 1;

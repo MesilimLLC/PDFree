@@ -89,7 +89,7 @@ impl FormValue {
         }
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct FieldRef {
     pub field: i32,
     pub widget: i32,

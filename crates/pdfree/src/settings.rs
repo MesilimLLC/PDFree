@@ -6,7 +6,7 @@
 use crate::AppWindow;
 use std::path::PathBuf;
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct UiSettings {
     pub sidebar_visible: bool,
     pub bookmarks_visible: bool,
@@ -41,11 +41,15 @@ fn settings_path() -> PathBuf {
 }
 
 pub fn load() -> UiSettings {
-    let defaults = UiSettings::default();
     let Ok(text) = std::fs::read_to_string(settings_path()) else {
-        return defaults;
+        return UiSettings::default();
     };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+    decode(&text)
+}
+
+fn decode(text: &str) -> UiSettings {
+    let defaults = UiSettings::default();
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
         return defaults;
     };
     let number = |key: &str, fallback: f32| {
@@ -72,11 +76,11 @@ pub fn load() -> UiSettings {
         locale: value
             .get("locale")
             .and_then(serde_json::Value::as_str)
-            .map(str::to_string)
-            .filter(|locale| {
+            .and_then(|code| {
                 crate::i18n::UI_LOCALES
                     .iter()
-                    .any(|candidate| candidate.code() == locale)
+                    .find(|candidate| candidate.code().eq_ignore_ascii_case(code.trim()))
+                    .map(|candidate| candidate.code().to_string())
             })
             .unwrap_or(defaults.locale),
     }
@@ -115,10 +119,7 @@ pub fn apply(ui: &AppWindow, settings: &UiSettings) {
             .position(|candidate| *candidate == locale)
             .unwrap_or(0) as i32,
     );
-    ui.set_form_number_format(locale.number_format().into());
-    ui.set_form_date(locale.date_format().into());
-    crate::i18n::apply(ui, locale);
-    ui.set_form_currency(crate::i18n::text(locale).currency_none);
+    crate::i18n::apply_defaults(ui, locale);
 }
 
 pub fn snapshot(ui: &AppWindow) -> UiSettings {
@@ -133,5 +134,33 @@ pub fn snapshot(ui: &AppWindow) -> UiSettings {
         locale: crate::i18n::locale_for_index(ui.get_form_locale())
             .code()
             .into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn malformed_values_fall_back_or_clamp() {
+        let saved = decode(
+            r#"{"sidebar_width":"wide","bookmarks_width":-4,"form_width":9999,"dark_mode":"yes","high_contrast":1,"locale":"fr-FR"}"#,
+        );
+        assert_eq!(saved.sidebar_width, 180.0);
+        assert_eq!(saved.bookmarks_width, 160.0);
+        assert_eq!(saved.form_width, 480.0);
+        assert!(!saved.dark_mode);
+        assert!(!saved.high_contrast);
+        assert_eq!(saved.locale, "en-US");
+    }
+
+    #[test]
+    fn invalid_json_uses_defaults() {
+        assert_eq!(decode("not json"), UiSettings::default());
+    }
+
+    #[test]
+    fn stored_locale_is_trimmed_and_case_normalized() {
+        assert_eq!(decode(r#"{"locale":" ES-es "}"#).locale, "es-ES");
     }
 }

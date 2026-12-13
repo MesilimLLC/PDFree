@@ -30,6 +30,14 @@ mod viewport;
 pub use editing::ToolDialog;
 pub use forms::{FieldMapDialog, ValuesDialog};
 
+/// Create a window with the English panel copy already applied. Settings can
+/// replace it before the first show, and tests get the same defaults.
+pub fn new_window() -> Result<AppWindow, slint::PlatformError> {
+    let ui = AppWindow::new()?;
+    crate::i18n::apply_defaults(&ui, viewer_core::Locale::EnUs);
+    Ok(ui)
+}
+
 pub struct State {
     pub(crate) engine: Engine,
     trace: Trace,
