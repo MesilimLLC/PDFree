@@ -298,17 +298,22 @@ fn browser_value(copy: &FormText, field: &FormField) -> (String, bool) {
 
 /// Merge a review scan into the catalog. A complete scan drops fields that it
 /// did not see. A partial scan keeps known fields from unreadable pages. The
-/// caller adds back fields from loaded pages after this merge.
+/// caller adds back fields from loaded pages after this merge. A kept known
+/// value can be newer than the scan in one revision, but the first scan after
+/// a new revision reads the document, so its values win.
 fn merge_catalog(
     mut known: BTreeMap<FieldRef, FormField>,
     catalog: &[FormField],
     complete: bool,
+    keep_known_values: bool,
 ) -> BTreeMap<FieldRef, FormField> {
     let mut merged: BTreeMap<FieldRef, FormField> = catalog
         .iter()
         .cloned()
         .map(|mut field| {
-            if let Some(current) = known.remove(&field.id) {
+            if let Some(current) = known.remove(&field.id)
+                && keep_known_values
+            {
                 field.value = current.value;
             }
             (field.id, field)
@@ -470,6 +475,8 @@ pub(crate) struct Forms {
     browser: BTreeMap<FieldRef, FormField>,
     browser_loaded: bool,
     browser_partial: bool,
+    // The first review scan after a revision change supplies fresh values.
+    browser_values_stale: bool,
     // A browser target chosen while a draft was being saved. The exact id
     // makes a name fallback unnecessary. Apply it after the new revision.
     browser_pending: Option<(FieldRef, TextRect)>,
@@ -511,9 +518,11 @@ impl State {
         ui.set_has_form(false);
         ui.set_can_edit_forms(false);
     }
-    /// Once the review scan has loaded, the catalog is the only value source.
+    /// The catalog outlives one revision. A reload shows the known fields
+    /// until the new review scan arrives, so an unloaded page does not drop
+    /// them from the list.
     fn browser_source(&self) -> Vec<FormField> {
-        if self.forms.browser_loaded {
+        if !self.forms.browser.is_empty() || self.forms.browser_loaded {
             self.forms.browser.values().cloned().collect()
         } else {
             self.forms.records.values().flatten().cloned().collect()
@@ -531,7 +540,9 @@ impl State {
     /// A partial scan can miss a page that was evicted first, so keep them.
     fn merge_browser_catalog(&mut self, catalog: &[FormField], complete: bool) {
         let known = std::mem::take(&mut self.forms.browser);
-        self.forms.browser = merge_catalog(known, catalog, complete);
+        let keep_known_values = !self.forms.browser_values_stale;
+        self.forms.browser = merge_catalog(known, catalog, complete, keep_known_values);
+        self.forms.browser_values_stale = false;
         self.remember_values();
     }
     fn selected_form(&self) -> Option<FormField> {
@@ -802,16 +813,19 @@ impl State {
             widget,
             page: page as usize,
         };
-        let spec = if self.forms.browser_loaded {
-            self.forms.browser.get(&id).map(|field| field.spec.clone())
-        } else {
-            self.forms
-                .records
-                .values()
-                .flatten()
-                .find(|field| field.id == id)
-                .map(|field| field.spec.clone())
-        };
+        let spec = self
+            .forms
+            .browser
+            .get(&id)
+            .map(|field| field.spec.clone())
+            .or_else(|| {
+                self.forms
+                    .records
+                    .values()
+                    .flatten()
+                    .find(|field| field.id == id)
+                    .map(|field| field.spec.clone())
+            });
         let Some(spec) = spec else {
             return;
         };
@@ -2605,9 +2619,13 @@ impl State {
                 self.forms.selected = None;
                 ui.set_form_selected(false);
                 ui.set_form_edit_focus_pending(false);
-                self.forms.browser.clear();
+                // Keep the catalog as the merge base. A partial scan keeps
+                // known fields from unloaded pages; a complete scan drops
+                // removed ones. Its values are stale, so the first new scan
+                // must supply them.
                 self.forms.browser_loaded = false;
                 self.forms.browser_partial = false;
+                self.forms.browser_values_stale = true;
                 self.rebuild_browser(ui);
                 self.forms.last_surfaces.borrow_mut().clear();
                 ui.set_form_surfaces(ModelRc::default());
@@ -3287,7 +3305,7 @@ mod field_map_tests {
         ]);
         let scan = vec![field(scanned, "scanned", "New scan value")];
 
-        let partial = merge_catalog(known.clone(), &scan, false);
+        let partial = merge_catalog(known.clone(), &scan, false, true);
         assert_eq!(partial.len(), 2, "a partial scan keeps known fields");
         assert_eq!(partial[&evicted].value.text(), "Preserved");
         assert_eq!(
@@ -3296,10 +3314,17 @@ mod field_map_tests {
             "a known page value wins over the review scan"
         );
 
-        let complete = merge_catalog(known, &scan, true);
+        let complete = merge_catalog(known.clone(), &scan, true, true);
         assert_eq!(complete.len(), 1, "a complete scan drops removed fields");
         assert!(!complete.contains_key(&evicted));
         assert_eq!(complete[&scanned].value.text(), "Old value");
+
+        let fresh = merge_catalog(known, &scan, true, false);
+        assert_eq!(
+            fresh[&scanned].value.text(),
+            "New scan value",
+            "the first scan of a new revision supplies the value"
+        );
     }
 
     #[test]

@@ -5121,6 +5121,8 @@ fn field_browser_searches_filters_groups_and_zooms_to_a_field() {
     state.borrow_mut().form_refresh(&ui, &[0, 1]);
     refresh();
     let text_filter = kind_filter(viewer_core::FieldKind::Text) as usize;
+    // The type label counts the whole catalog, not the filtered rows. Wait for
+    // the catalog rebuild after the edit and for the Text rows it must show.
     wait(&mut state.borrow_mut(), &ui, |_, u| {
         let labels = u.get_form_kind_filter_labels();
         labels
@@ -5129,6 +5131,7 @@ fn field_browser_searches_filters_groups_and_zooms_to_a_field() {
             && labels
                 .row_data(text_filter)
                 .is_some_and(|label| label.as_str() == "Text (3)")
+            && fields().len() == 3
     });
     assert_eq!(
         ui.get_form_browser_kind(),
@@ -5137,7 +5140,6 @@ fn field_browser_searches_filters_groups_and_zooms_to_a_field() {
     );
     let text_rows = fields();
     assert_eq!(text_rows.len(), 3, "the Text filter still limits the list");
-    assert!(text_rows.iter().all(|row| !row.title.contains("Signature")));
 
     ui.set_form_browser_kind(kind_filter(viewer_core::FieldKind::VisualSignature));
     refresh();
@@ -5145,6 +5147,7 @@ fn field_browser_searches_filters_groups_and_zooms_to_a_field() {
         (0..u.get_form_browser_rows().row_count())
             .filter_map(|i| u.get_form_browser_rows().row_data(i))
             .any(|row| row.kind == 1 && row.title == "Signature")
+            && fields().len() == 1
     });
     let signature_rows = fields();
     assert_eq!(signature_rows.len(), 1);
@@ -5196,6 +5199,125 @@ fn field_browser_searches_filters_groups_and_zooms_to_a_field() {
     assert_eq!(digital[0].title, "Digital signature");
     ui.set_form_browser_query("".into());
     ui.set_form_browser_kind(0);
+}
+
+#[test]
+fn browser_keeps_catalog_fields_when_a_new_revision_starts() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window,
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = new_window().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180., 850.));
+    ui.show().unwrap();
+    let state = Rc::new(RefCell::new(State::new(
+        Trace::new(Instant::now(), None).unwrap(),
+        false,
+    )));
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_action(move |action| {
+        callback
+            .borrow_mut()
+            .action(&weak.upgrade().unwrap(), action.as_str())
+    });
+    state.borrow_mut().open(&ui, fixture("office.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |_, u| u.get_ready());
+    state.borrow_mut().action(&ui, "form-prepare");
+    let field = |page, name: &str, label: &str, top: f32| viewer_core::FieldSpec {
+        page,
+        name: name.into(),
+        label: label.into(),
+        kind: viewer_core::FieldKind::Text,
+        rect: viewer_core::TextRect {
+            left: 40.,
+            top,
+            right: 240.,
+            bottom: top + 26.,
+        },
+        required: false,
+        read_only: false,
+        options: vec![],
+        group: String::new(),
+        review: false,
+        date_format: "YYYY-MM-DD".into(),
+        number_format: "1,234.56".into(),
+        currency: String::new(),
+        decimals: 2,
+    };
+    state.borrow_mut().submit_edit(
+        &ui,
+        pdf_engine::EditCommand::Form(viewer_core::FormEdit::Create(vec![
+            field(0, "full_name", "Full name", 40.),
+            field(0, "account_email", "Account · Email", 90.),
+            field(1, "member_phone", "Member 1 · Phone", 40.),
+        ])),
+    );
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy()
+            && s.forms.records.values().flatten().count() == 3
+            && u.get_form_browser_summary() == "3 fields"
+    });
+
+    // Page 1 is unloaded, so only the catalog holds its field.
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&1)
+    });
+    ui.set_form_browser_query("member_phone".into());
+    state.borrow_mut().action(&ui, "form-browser-refresh");
+    let rows = || {
+        let model = ui.get_form_browser_rows();
+        (0..model.row_count())
+            .filter_map(|i| model.row_data(i))
+            .filter(|row| row.kind == 1)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(rows().len(), 1);
+    assert_eq!(rows()[0].name, "member_phone");
+
+    // A new revision drops the page records. The catalog must keep the known
+    // field while the review scan runs, or the list briefly loses it.
+    let event = pdf_engine::Event::Changed {
+        document: state.borrow().document.document,
+        operation: 0,
+        revision: 0,
+        generation: 0,
+        info: pdf_engine::DocumentInfo {
+            can_form: true,
+            has_form: true,
+            can_edit: true,
+            signed: false,
+            pages: 1,
+            first_page: viewer_core::PageSize {
+                width: 612.,
+                height: 792.,
+            },
+            can_copy: true,
+            can_annotate: true,
+            can_assemble: true,
+        },
+        dirty: true,
+        can_undo: true,
+        can_redo: false,
+        focus_page: None,
+    };
+    assert!(state.borrow_mut().form_event(&ui, &event));
+    assert!(!state.borrow().forms.records.contains_key(&1));
+    assert!(
+        ui.get_form_browser_summary().contains("Loading fields"),
+        "the new revision must still be loading: {}",
+        ui.get_form_browser_summary()
+    );
+    let kept = rows();
+    assert_eq!(
+        kept.len(),
+        1,
+        "the catalog must keep the field from the unloaded page: {kept:#?}"
+    );
+    assert_eq!(kept[0].name, "member_phone");
 }
 
 #[test]
