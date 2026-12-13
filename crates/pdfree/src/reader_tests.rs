@@ -4319,31 +4319,36 @@ fn form_browser_radio_rows_use_field_identity() {
     window.draw_if_needed(|renderer| {
         renderer.render(&mut buffer, 1180);
     });
-    // Row heights and spacing match the field list in app.slint.
-    let mut row_top = ui.get_form_browser_list_top();
-    assert!(row_top > 0.0, "the field list must be on screen");
-    let mut click = None;
-    for index in 0..ui.get_form_browser_rows().row_count() {
-        let row = ui.get_form_browser_rows().row_data(index).unwrap();
-        let height = if row.kind == 0 { 24.0 } else { 46.0 };
-        if row.kind == 1 && row.title == "Express" {
-            click = Some(slint::LogicalPosition::new(
-                ui.get_form_browser_list_left() + 24.0,
-                row_top + height / 2.0,
-            ));
-            break;
+    // Row heights and spacing match the field list in app.slint. Read the list
+    // position for each click: a selection can change the panel layout.
+    let row_center = |title: &str| {
+        let mut row_top = ui.get_form_browser_list_top();
+        assert!(row_top > 0.0, "the field list must be on screen");
+        for index in 0..ui.get_form_browser_rows().row_count() {
+            let row = ui.get_form_browser_rows().row_data(index).unwrap();
+            let height = if row.kind == 0 { 24.0 } else { 46.0 };
+            if row.kind == 1 && row.title == title {
+                return slint::LogicalPosition::new(
+                    ui.get_form_browser_list_left() + 24.0,
+                    row_top + height / 2.0,
+                );
+            }
+            row_top += height + 2.0;
         }
-        row_top += height + 2.0;
-    }
-    let click = click.expect("the Express row must be in the list");
-    ui.window().dispatch_event(WindowEvent::PointerPressed {
-        position: click,
-        button: PointerEventButton::Left,
-    });
-    ui.window().dispatch_event(WindowEvent::PointerReleased {
-        position: click,
-        button: PointerEventButton::Left,
-    });
+        panic!("the {title} row must be in the list");
+    };
+    let click_row = |title: &str| {
+        let click = row_center(title);
+        ui.window().dispatch_event(WindowEvent::PointerPressed {
+            position: click,
+            button: PointerEventButton::Left,
+        });
+        ui.window().dispatch_event(WindowEvent::PointerReleased {
+            position: click,
+            button: PointerEventButton::Left,
+        });
+    };
+    click_row("Express");
     wait(&mut state.borrow_mut(), &ui, |s, u| {
         s.forms.records.contains_key(&1)
             && u.get_form_selected()
@@ -4375,6 +4380,38 @@ fn form_browser_radio_rows_use_field_identity() {
             .collect::<Vec<_>>(),
         vec!["Standard"],
         "only the selected row must be selected"
+    );
+
+    // A real pointer click must also switch away from the selected first row.
+    // A selection scrolls the panel to the field editor, so scroll back to the
+    // list, settle the layout, then click.
+    ui.window().dispatch_event(WindowEvent::PointerScrolled {
+        position: slint::LogicalPosition::new(200.0, 400.0),
+        delta_x: 0.0,
+        delta_y: 600.0,
+    });
+    for _ in 0..60 {
+        ui.window().request_redraw();
+        window.draw_if_needed(|renderer| {
+            renderer.render(&mut buffer, 1180);
+        });
+        slint::platform::update_timers_and_animations();
+        if ui.get_form_browser_list_top() > 0.0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    click_row("Express");
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_form_selected() && u.get_form_label() == "Express" && selected_rows(u).len() == 1
+    });
+    assert_eq!(
+        selected_rows(&ui)
+            .iter()
+            .map(|row| row.title.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Express"],
+        "the pointer must switch the selected row"
     );
 }
 
