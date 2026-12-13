@@ -2,8 +2,9 @@
 //!
 //! The file has a header and five columns: page, field label, stable name,
 //! type, and value. Import matches rows by page and stable name, or by page
-//! and label for old four-column files. It reports rows that match no field
-//! and never applies a row it cannot identify.
+//! and label for old four-column files. It reports rows that match no field,
+//! rows that match a field the file cannot fill, and values a field cannot
+//! take. It never applies a row it cannot identify.
 use crate::forms::{FieldKind, FormField, FormValue, FormValueEdit};
 
 pub const SHEET_HEADER: [&str; 5] = ["Page", "Field", "Name", "Type", "Value"];
@@ -33,7 +34,7 @@ fn blocked_reason(field: &FormField) -> Option<String> {
         return Some(match field.reason.as_str() {
             "" | "Read-only field" => "the field is read-only".into(),
             "Digital signature field" => "a signature field is not in the values file".into(),
-            other => format!("the field cannot be edited: {other}"),
+            other => format!("the field is locked ({other})"),
         });
     }
     if matches!(
@@ -41,8 +42,6 @@ fn blocked_reason(field: &FormField) -> Option<String> {
         FieldKind::VisualSignature | FieldKind::DigitalSignature
     ) {
         Some("a signature field is not in the values file".into())
-    } else if !exchangeable(field) {
-        Some("this field type is not in the values file".into())
     } else {
         None
     }
@@ -416,9 +415,17 @@ pub fn import(fields: &[FormField], text: &str) -> Result<SheetImport, String> {
         }
         let by_name = !name.is_empty();
         let field = if by_name {
+            // Prefer a fillable field with this name. An imported or
+            // malformed PDF can repeat a name, and the read-only copy must
+            // not shadow the one the file can fill.
             fields
                 .iter()
-                .find(|f| f.spec.page == page - 1 && field_name(f) == name)
+                .find(|f| f.spec.page == page - 1 && exchangeable(f) && field_name(f) == name)
+                .or_else(|| {
+                    fields
+                        .iter()
+                        .find(|f| f.spec.page == page - 1 && field_name(f) == name)
+                })
         } else {
             // Count every field with this label, so a read-only or password
             // field keeps its place in document order.

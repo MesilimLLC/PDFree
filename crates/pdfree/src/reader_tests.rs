@@ -3517,6 +3517,95 @@ fn values_file_round_trip_reports_unmatched_fields() {
 }
 
 #[test]
+fn values_import_reports_a_read_only_field_from_the_engine() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window: window.clone(),
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180., 850.));
+    ui.show().unwrap();
+    let state = Rc::new(RefCell::new(State::new(
+        Trace::new(Instant::now(), None).unwrap(),
+        false,
+    )));
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_action(move |a| {
+        callback
+            .borrow_mut()
+            .action(&weak.upgrade().unwrap(), a.as_str())
+    });
+    state.borrow_mut().open(&ui, fixture("office.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |_, u| u.get_ready());
+    state.borrow_mut().action(&ui, "form-prepare");
+    let field = |name: &str, label: &str, read_only: bool, top: f32| viewer_core::FieldSpec {
+        page: 0,
+        name: name.into(),
+        label: label.into(),
+        kind: viewer_core::FieldKind::Text,
+        rect: viewer_core::TextRect {
+            left: 40.,
+            top,
+            right: 240.,
+            bottom: top + 26.,
+        },
+        required: false,
+        read_only,
+        options: vec![],
+        group: String::new(),
+        review: false,
+        date_format: "YYYY-MM-DD".into(),
+        number_format: "1,234.56".into(),
+        currency: String::new(),
+        decimals: 2,
+    };
+    state.borrow_mut().submit_edit(
+        &ui,
+        pdf_engine::EditCommand::Form(viewer_core::FormEdit::Create(vec![
+            field("locked", "Locked", true, 40.),
+            field("open", "Open", false, 90.),
+        ])),
+    );
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy() && s.forms.records.values().flatten().count() == 0
+    });
+    state.borrow_mut().navigate(&ui, 0);
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy() && s.forms.records.values().flatten().count() == 2
+    });
+
+    let import = std::env::temp_dir().join(format!(
+        "pdfree-read-only-import-{}.csv",
+        std::process::id()
+    ));
+    std::fs::write(&import, "Page,Name,Value\r\n1,locked,x\r\n1,open,Ada\r\n").unwrap();
+    state
+        .borrow_mut()
+        .values_dialog_result(&ui, 1, ValuesDialog::Import, Some(import.clone()));
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy()
+            && u.get_form_status().contains("cannot be filled")
+            && s.forms
+                .records
+                .values()
+                .flatten()
+                .any(|f| f.spec.name == "open" && f.value.text() == "Ada")
+    });
+    let status = ui.get_form_status().to_string();
+    assert!(status.contains("1 field cannot be filled"), "{status}");
+    assert!(
+        status.contains("page 1 · locked: the field is read-only"),
+        "{status}"
+    );
+    assert!(!status.contains("did not match"), "{status}");
+    std::fs::remove_file(import).unwrap();
+}
+
+#[test]
 fn form_language_and_local_number_formats_are_wired() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {

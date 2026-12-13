@@ -380,13 +380,60 @@ fn import_uses_the_engine_reason_for_other_locked_fields() {
     assert!(plan.values.is_empty());
     assert_eq!(
         plan.blocked[0].detail,
-        "page 1 · total: the field cannot be edited: Scripted or calculated field"
+        "page 1 · total: the field is locked (Scripted or calculated field)"
     );
     assert_eq!(
         plan.blocked[1].detail,
-        "page 1 · name: the field cannot be edited: Signed document"
+        "page 1 · name: the field is locked (Signed document)"
     );
     assert!(plan.unmatched.is_empty());
+}
+
+#[test]
+fn import_reports_a_digital_signature_field_as_blocked() {
+    let mut signature = field(
+        0,
+        1,
+        "signature",
+        "Signature",
+        FieldKind::DigitalSignature,
+        FormValue::Text(String::new()),
+    );
+    signature.editable = false;
+    signature.reason = "Digital signature field".into();
+    let plan = sheet::import(&[signature], "Page,Name,Value\r\n1,signature,x\r\n").unwrap();
+    assert!(plan.values.is_empty());
+    assert!(plan.unmatched.is_empty());
+    assert_eq!(
+        plan.blocked[0].detail,
+        "page 1 · signature: a signature field is not in the values file"
+    );
+}
+
+#[test]
+fn import_prefers_a_fillable_field_over_a_blocked_one_with_the_same_name() {
+    let mut locked = field(
+        0,
+        1,
+        "p1_name",
+        "Name",
+        FieldKind::Text,
+        FormValue::Text(String::new()),
+    );
+    locked.editable = false;
+    let open = field(
+        0,
+        2,
+        "p1_name",
+        "Name",
+        FieldKind::Text,
+        FormValue::Text(String::new()),
+    );
+    let plan = sheet::import(&[locked, open], "Page,Name,Value\r\n1,p1_name,Ada\r\n").unwrap();
+    assert!(plan.blocked.is_empty(), "the fillable copy must win");
+    assert_eq!(plan.values.len(), 1);
+    assert_eq!(plan.values[0].id.widget, 2);
+    assert_eq!(plan.values[0].value, FormValue::Text("Ada".into()));
 }
 
 #[test]
