@@ -93,7 +93,7 @@ fn check_scan_event(
     scan.next_page += 1;
     match crate::forms::page(doc, page) {
         Ok(fields) => {
-            scan.issues.extend(viewer_core::page_issues(page, &fields));
+            scan.issues.extend(viewer_core::page_issues(&fields));
             scan.truncated = scan.issues.len() >= crate::constants::MAX_FORM_ISSUES;
         }
         // An unreadable page makes the list a lower bound; report that.

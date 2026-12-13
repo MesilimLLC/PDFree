@@ -133,7 +133,9 @@ impl FormProblem {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FormIssue {
-    pub page: usize,
+    /// The exact widget and its page. Radio group members share a name, so a
+    /// name alone cannot tell them apart.
+    pub id: FieldRef,
     pub name: String,
     pub label: String,
     pub problem: FormProblem,
@@ -143,7 +145,7 @@ pub struct FormIssue {
 /// Problems that keep the form on one page from being complete, in field
 /// order. A read-only field cannot be filled or fixed, so it never counts.
 /// An invalid value is reported as invalid, not also as missing.
-pub fn page_issues(page: usize, fields: &[FormField]) -> Vec<FormIssue> {
+pub fn page_issues(fields: &[FormField]) -> Vec<FormIssue> {
     let mut issues = Vec::new();
     for f in fields {
         if f.spec.read_only {
@@ -153,7 +155,7 @@ pub fn page_issues(page: usize, fields: &[FormField]) -> Vec<FormIssue> {
         let empty = f.is_empty() || f.value.text().trim().is_empty();
         if f.spec.required && empty {
             issues.push(FormIssue {
-                page,
+                id: f.id,
                 name: f.spec.name.clone(),
                 label: f.spec.label.clone(),
                 problem: FormProblem::MissingRequired,
@@ -161,7 +163,7 @@ pub fn page_issues(page: usize, fields: &[FormField]) -> Vec<FormIssue> {
             });
         } else if let Err(detail) = f.spec.validate_value(&f.value) {
             issues.push(FormIssue {
-                page,
+                id: f.id,
                 name: f.spec.name.clone(),
                 label: f.spec.label.clone(),
                 problem: FormProblem::InvalidValue,
