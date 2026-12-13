@@ -1008,7 +1008,12 @@ fn caption_fragment(label: &str) -> bool {
 /// Find the nearest short section heading above a field. A marker such as
 /// ARTICLE or SECTION wins over an uppercase or title-case line. The field's
 /// own caption is closer than the minimum gap, so it is not a heading.
-fn nearest_heading(words: &[Word], r: TextRect, page_height: f32) -> Option<String> {
+fn nearest_heading(
+    words: &[Word],
+    r: TextRect,
+    page_height: f32,
+    allow_bare_marker: bool,
+) -> Option<String> {
     let mut above = words
         .iter()
         .filter(|w| {
@@ -1058,7 +1063,9 @@ fn nearest_heading(words: &[Word], r: TextRect, page_height: f32) -> Option<Stri
             continue;
         }
         let rank = heading_rank(&text);
-        if rank > 2 {
+        // A bare marker is useful only when the weak label supplies an amount.
+        // Keep long prose lines and other bare markers out here.
+        if rank > 2 && !(allow_bare_marker && viewer_core::label::heading_is_bare_marker(&text)) {
             continue;
         }
         // Nearby text is more useful than a far section marker; rank is only
@@ -1091,28 +1098,14 @@ fn heading_text(line: &[&Word]) -> String {
 }
 
 fn heading_rank(text: &str) -> u8 {
-    const MARKS: &[&str] = &[
-        "article", "section", "part", "schedule", "exhibit", "appendix", "annex",
-    ];
-    let lower = text.to_ascii_lowercase();
-    let tokens = lower
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .collect::<Vec<_>>();
-    if let Some(index) = tokens.iter().position(|word| MARKS.contains(word)) {
-        let has_topic = tokens[index + 1..].iter().any(|word| {
-            !word.chars().all(|c| c.is_ascii_digit())
-                && !matches!(
-                    *word,
-                    "i" | "ii" | "iii" | "iv" | "v" | "vi" | "vii" | "viii" | "ix" | "x"
-                )
-                && !MARKS.contains(word)
-        });
-        if has_topic {
-            return 0;
-        }
-        // A bare "EXHIBIT 1" is a section marker, not a field name.
-        return 3;
+    if viewer_core::label::has_section_marker(text) {
+        // A topic after the marker names the section. A bare marker such as
+        // "EXHIBIT 1" is not a field name by itself.
+        return if viewer_core::label::heading_is_bare_marker(text) {
+            3
+        } else {
+            0
+        };
     }
     let letters = text.chars().filter(|c| c.is_alphabetic()).count();
     if letters >= 3
@@ -1288,6 +1281,25 @@ fn row_caption_before(words: &[Word], r: TextRect) -> bool {
     })
 }
 
+/// Duplicate outlines of one cell must not count as extra table rows.
+fn dedup_rects(mut rects: Vec<TextRect>) -> Vec<TextRect> {
+    rects.sort_by(|a, b| a.top.total_cmp(&b.top).then(a.left.total_cmp(&b.left)));
+    let mut unique: Vec<TextRect> = Vec::new();
+    for rect in rects {
+        let area = (rect.right - rect.left).max(0.) * (rect.bottom - rect.top).max(0.);
+        if !unique.iter().any(|other| {
+            let width = (other.right.min(rect.right) - other.left.max(rect.left)).max(0.);
+            let height = (other.bottom.min(rect.bottom) - other.top.max(rect.top)).max(0.);
+            let other_area =
+                (other.right - other.left).max(0.) * (other.bottom - other.top).max(0.);
+            width * height > area.min(other_area) * 0.5
+        }) {
+            unique.push(rect);
+        }
+    }
+    unique
+}
+
 /// True when another cell starts on the same line. A stack of single-column
 /// blanks is an answer block, not a table row.
 fn row_has_sibling(rects: &[Shape], r: TextRect) -> bool {
@@ -1374,6 +1386,61 @@ fn table_label(words: &[Word], r: TextRect) -> Option<String> {
     Some(viewer_core::sections::label(&row, &column))
 }
 
+/// A sibling cell on the same row, with a similar height and a real width.
+/// A thin rule or an unrelated control is not enough evidence for a table.
+fn table_row_has_peer(rects: &[Shape], r: TextRect) -> bool {
+    let height = r.bottom - r.top;
+    rects.iter().any(|other| {
+        (other.rect.top - r.top).abs() < crate::constants::GRID_TOLERANCE
+            && (other.rect.left - r.left).abs() >= crate::constants::GRID_TOLERANCE
+            && (other.rect.bottom - other.rect.top - height).abs()
+                < crate::constants::GRID_HEIGHT_TOLERANCE
+            && other.rect.right - other.rect.left >= 18.
+    })
+}
+
+fn row_number(label: &str) -> Option<u32> {
+    label
+        .split_whitespace()
+        .last()?
+        .trim_matches(|c: char| !c.is_ascii_digit())
+        .parse()
+        .ok()
+}
+
+/// A two-row table needs more evidence than a longer grid. Both rows must
+/// share the same useful column header and different printed row labels. A
+/// second cell is preferred; a one-column table also groups when its row
+/// labels are a clear numbered run such as Member 1 and Member 2. A stack of
+/// ordinary labelled blanks or a decorative grid stays out.
+fn two_row_table(words: &[Word], rects: &[Shape], r: TextRect, peers: &[TextRect]) -> bool {
+    let [other] = peers else {
+        return false;
+    };
+    let Some(first) = table_label(words, r) else {
+        return false;
+    };
+    let Some(second) = table_label(words, *other) else {
+        return false;
+    };
+    let Some((first_row, first_column)) = viewer_core::sections::split(&first) else {
+        return false;
+    };
+    let Some((second_row, second_column)) = viewer_core::sections::split(&second) else {
+        return false;
+    };
+    let siblings = table_row_has_peer(rects, r) && table_row_has_peer(rects, *other);
+    let numbered = row_number(first_row)
+        .zip(row_number(second_row))
+        .is_some_and(|(first, second)| first.abs_diff(second) == 1);
+    (siblings || numbered)
+        && first_row != second_row
+        && first_column.eq_ignore_ascii_case(second_column)
+        && useful_label_text(first_column)
+        && !viewer_core::label::is_weak(first_row)
+        && !viewer_core::label::is_weak(second_row)
+}
+
 fn useful_label_text(label: &str) -> bool {
     let lower = label.to_ascii_lowercase();
     [
@@ -1453,16 +1520,27 @@ struct Shape {
     // A filled raster mark has no separate edge runs. It still needs a label.
     filled: bool,
 }
+fn square_control(shape: Shape, w: f32, h: f32, min: f32, max: f32, tolerance: f32) -> bool {
+    shape.blank.is_none()
+        && (w - h).abs() < tolerance
+        && (min..=max).contains(&w)
+        && (min..=max).contains(&h)
+}
+
 fn checkbox_candidate(shape: Shape, w: f32, h: f32) -> bool {
     let min = if shape.native {
         5.
     } else {
         crate::constants::CHECKBOX_STANDARD_MIN_RASTER
     };
-    shape.blank.is_none()
-        && (w - h).abs() < 5.
-        && (min..=crate::constants::CHECKBOX_STANDARD_MAX).contains(&w)
-        && (min..=crate::constants::CHECKBOX_STANDARD_MAX).contains(&h)
+    square_control(
+        shape,
+        w,
+        h,
+        min,
+        crate::constants::CHECKBOX_STANDARD_MAX,
+        5.,
+    )
 }
 
 /// A small or large box can be a real form control. It needs a clear label,
@@ -1473,11 +1551,32 @@ fn checkbox_extended_candidate(shape: Shape, w: f32, h: f32) -> bool {
     } else {
         crate::constants::MIN_RASTER_CHECKBOX_SIZE
     };
-    shape.blank.is_none()
-        && (w - h).abs() < crate::constants::CHECKBOX_SQUARE_TOLERANCE
-        && (min..=crate::constants::MAX_CHECKBOX_SIZE).contains(&w)
-        && (min..=crate::constants::MAX_CHECKBOX_SIZE).contains(&h)
+    square_control(
+        shape,
+        w,
+        h,
+        min,
+        crate::constants::MAX_CHECKBOX_SIZE,
+        crate::constants::CHECKBOX_SQUARE_TOLERANCE,
+    )
 }
+
+fn raster_shape(rect: TextRect, closed: bool, round: bool, filled: bool) -> Shape {
+    Shape {
+        rect,
+        closed,
+        round,
+        native: false,
+        blank: None,
+        filled,
+    }
+}
+fn scan_control_size(w: f32, h: f32) -> bool {
+    (crate::constants::MIN_RASTER_CHECKBOX_SIZE..=crate::constants::MAX_CHECKBOX_SIZE).contains(&w)
+        && (crate::constants::MIN_RASTER_CHECKBOX_SIZE..=crate::constants::MAX_CHECKBOX_SIZE)
+            .contains(&h)
+}
+
 fn raster_shapes(input: &PageInput) -> Vec<Shape> {
     // Downsample to ~150 DPI. Group horizontal runs; pair box edges only when
     // both vertical sides are present, so letters and table text are excluded.
@@ -1600,12 +1699,7 @@ fn raster_shapes(input: &PageInput) -> Vec<Shape> {
                 })
                 .count() as f32
                 / (bottom - y + 1) as f32;
-            let compact_square = (crate::constants::MIN_RASTER_CHECKBOX_SIZE
-                ..=crate::constants::MAX_CHECKBOX_SIZE)
-                .contains(&width)
-                && (crate::constants::MIN_RASTER_CHECKBOX_SIZE
-                    ..=crate::constants::MAX_CHECKBOX_SIZE)
-                    .contains(&height)
+            let compact_square = scan_control_size(width, height)
                 && (width - height).abs() < crate::constants::CHECKBOX_SQUARE_TOLERANCE;
             // A hand-drawn side is less continuous than a printed edge.
             let sides_min = if compact_square { 0.6 } else { 0.75 };
@@ -1613,19 +1707,17 @@ fn raster_shapes(input: &PageInput) -> Vec<Shape> {
                 && ((width >= crate::constants::SHAPE_WIDTH_RANGE.0 && height >= 10.)
                     || compact_square)
             {
-                shapes.push(Shape {
-                    rect: TextRect {
+                shapes.push(raster_shape(
+                    TextRect {
                         left: x1 as f32 / scale,
                         top: y as f32 / scale,
                         right: x2 as f32 / scale,
                         bottom: bottom as f32 / scale,
                     },
-                    closed: true,
-                    round: false,
-                    native: false,
-                    blank: None,
-                    filled: false,
-                });
+                    true,
+                    false,
+                    false,
+                ));
                 paired.insert(i);
                 paired.insert(j);
                 closed = true;
@@ -1637,25 +1729,22 @@ fn raster_shapes(input: &PageInput) -> Vec<Shape> {
             && width >= crate::constants::SHAPE_WIDTH_RANGE.0
             && width <= crate::constants::SHAPE_WIDTH_RANGE.1
         {
-            shapes.push(Shape {
-                rect: TextRect {
+            shapes.push(raster_shape(
+                TextRect {
                     left: x1 as f32 / scale,
                     top: (y as f32 / scale - 18.).max(0.),
                     right: x2 as f32 / scale,
                     bottom: (y as f32 / scale - 1.).max(3.),
                 },
-                closed: false,
-                round: false,
-                native: false,
-                blank: None,
-                filled: false,
-            });
+                false,
+                false,
+                false,
+            ));
         }
     }
     // Round isolated outlines require explicit grouping text before becoming
     // radio fields. OCR occupancy rejects letters and existing printed marks.
     let mut visited = vec![false; w * h];
-    let limit = (crate::constants::ROUND_LIMIT_FACTOR * scale) as usize;
     for y in 1..h - 1 {
         for x in 1..w - 1 {
             let start = y * w + x;
@@ -1689,12 +1778,7 @@ fn raster_shapes(input: &PageInput) -> Vec<Shape> {
                 }
             }
             let (cw, ch) = (r - l + 1, b - t + 1);
-            if cw > limit
-                || ch > limit
-                || cw < (crate::constants::MIN_ROUND_DIMENSION * scale) as usize
-                || ch < (crate::constants::MIN_ROUND_DIMENSION * scale) as usize
-                || cw.abs_diff(ch) > crate::constants::MAX_CORNER_DIFF
-            {
+            if cw.abs_diff(ch) > crate::constants::MAX_CORNER_DIFF {
                 continue;
             }
             let corners = [(l, t), (r, t), (l, b), (r, b)]
@@ -1704,46 +1788,33 @@ fn raster_shapes(input: &PageInput) -> Vec<Shape> {
             let fill = count * 100 / (cw * ch);
             let point_width = cw as f32 / scale;
             let point_height = ch as f32 / scale;
-            let compact = (crate::constants::MIN_RASTER_CHECKBOX_SIZE
-                ..=crate::constants::MAX_CHECKBOX_SIZE)
-                .contains(&point_width)
-                && (crate::constants::MIN_RASTER_CHECKBOX_SIZE
-                    ..=crate::constants::MAX_CHECKBOX_SIZE)
-                    .contains(&point_height);
+            if !scan_control_size(point_width, point_height) {
+                continue;
+            }
             let centre_dark = dark((l + r) / 2, (t + b) / 2);
-            if compact && corners == 0 && !centre_dark && fill < crate::constants::MIN_FILL_RATIO {
-                shapes.push(Shape {
-                    rect: TextRect {
-                        left: l as f32 / scale,
-                        top: t as f32 / scale,
-                        right: (r + 1) as f32 / scale,
-                        bottom: (b + 1) as f32 / scale,
-                    },
-                    closed: true,
-                    round: true,
-                    native: false,
-                    blank: None,
-                    filled: false,
-                });
-            } else if compact
+            let hollow = corners == 0 && !centre_dark && fill < crate::constants::MIN_FILL_RATIO;
+            let filled = !hollow
                 && (fill >= crate::constants::MIN_FILLED_CHECKBOX_FILL
-                    || (centre_dark && fill >= crate::constants::MIN_MARKED_CHECKBOX_FILL))
-            {
-                // Filled squares and marked/rounded marks are one dark
-                // component, so the edge-run pass cannot pair their sides.
-                shapes.push(Shape {
-                    rect: TextRect {
+                    || (centre_dark && fill >= crate::constants::MIN_MARKED_CHECKBOX_FILL));
+            // A small dark blob is a bullet, glyph, or noise. A marked control
+            // must be at least the normal scan size.
+            if filled && point_width < crate::constants::CHECKBOX_STANDARD_MIN_RASTER {
+                continue;
+            }
+            if hollow || filled {
+                // A hollow circle or a filled/marked component is one connected
+                // shape, so the edge-run pass cannot pair its sides.
+                shapes.push(raster_shape(
+                    TextRect {
                         left: l as f32 / scale,
                         top: t as f32 / scale,
                         right: (r + 1) as f32 / scale,
                         bottom: (b + 1) as f32 / scale,
                     },
-                    closed: true,
-                    round: corners == 0,
-                    native: false,
-                    blank: None,
-                    filled: true,
-                });
+                    true,
+                    corners == 0,
+                    filled,
+                ));
             }
         }
     }
@@ -1751,20 +1822,17 @@ fn raster_shapes(input: &PageInput) -> Vec<Shape> {
 }
 type HashSetLocal = std::collections::HashSet<usize>;
 
-/// Two raster passes can find the same drawn box at slightly different
-/// positions. Treat the smaller box as a duplicate of the larger one.
+/// A drawn control can appear as a vector outline and as a raster shape.
+/// Treat similar controls with close centers as one.
 fn duplicate_control(a: TextRect, b: TextRect) -> bool {
     let (aw, ah) = (a.right - a.left, a.bottom - a.top);
     let (bw, bh) = (b.right - b.left, b.bottom - b.top);
     let (acx, acy) = (a.left + aw / 2., a.top + ah / 2.);
     let (bcx, bcy) = (b.left + bw / 2., b.top + bh / 2.);
-    let area_ratio = (aw * ah).max(1.) / (bw * bh).max(1.);
-    let close_centres =
-        (acx - bcx).abs() <= aw.min(bw) * 0.6 && (acy - bcy).abs() <= ah.min(bh) * 0.6;
-    (overlap(a, b) > 0.7 && overlap(b, a) > 0.7
-        || (close_centres && (0.5..=2.).contains(&area_ratio)))
-        && (aw - bw).abs() < 6.
-        && (ah - bh).abs() < 6.
+    (aw - bw).abs() < crate::constants::CHECKBOX_SQUARE_TOLERANCE
+        && (ah - bh).abs() < crate::constants::CHECKBOX_SQUARE_TOLERANCE
+        && (acx - bcx).abs() <= aw.min(bw) * 0.6
+        && (acy - bcy).abs() <= ah.min(bh) * 0.6
 }
 
 /// The short option text to the right of a round control. A label must be
@@ -1861,10 +1929,10 @@ fn inferred_radio_group(
         shape.closed
             && shape.round
             && shape.blank.is_none()
-            && (crate::constants::MIN_RASTER_CHECKBOX_SIZE..=crate::constants::MAX_CHECKBOX_SIZE)
-                .contains(&(shape.rect.right - shape.rect.left))
-            && (crate::constants::MIN_RASTER_CHECKBOX_SIZE..=crate::constants::MAX_CHECKBOX_SIZE)
-                .contains(&(shape.rect.bottom - shape.rect.top))
+            && scan_control_size(
+                shape.rect.right - shape.rect.left,
+                shape.rect.bottom - shape.rect.top,
+            )
             && (shape.rect.right - shape.rect.left - (shape.rect.bottom - shape.rect.top)).abs()
                 < crate::constants::CHECKBOX_SQUARE_TOLERANCE
     }) {
@@ -1885,15 +1953,6 @@ fn inferred_radio_group(
     {
         return None;
     }
-    let distinct = |items: &[(TextRect, String)]| {
-        let mut labels = items
-            .iter()
-            .map(|(_, label)| label.to_ascii_lowercase())
-            .collect::<Vec<_>>();
-        labels.sort();
-        labels.dedup();
-        labels.len()
-    };
     let cluster = |vertical: bool| {
         let mut same = controls
             .iter()
@@ -1950,7 +2009,9 @@ fn inferred_radio_group(
         let run = segments
             .into_iter()
             .find(|run| run.iter().any(|(other, _)| duplicate_control(*other, r)))?;
-        (run.len() >= 2 && distinct(&run) >= 2).then_some(run)
+        // The loop starts a new segment at a repeated label, so each segment
+        // already has distinct option labels.
+        (run.len() >= 2).then_some(run)
     };
     if let Some(run) = cluster(true) {
         let top = run
@@ -2104,12 +2165,44 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
                     && (other.top - r.top).abs() <= crate::constants::TABLE_ROW_MAX_SPAN
             })
             .collect::<Vec<_>>();
+        let stacked = dedup_rects(stacked);
         let table_rows = stacked.len();
         let table_top = stacked.iter().map(|other| other.top).fold(r.top, f32::min);
+        // Rows in one table share a column header. Counting a nearby table or
+        // an ordinary answer block in the same column would make a false table.
+        let column_above = column_header(words, r);
+        let same_column = |other: &TextRect| {
+            column_above
+                .as_ref()
+                .is_some_and(|header| column_header(words, *other).as_ref() == Some(header))
+        };
+        let table_rows_same = stacked.iter().filter(|other| same_column(other)).count();
+        // A two-row table can have unequal row heights. Find its one aligned
+        // row by column position and header, then let the stricter two-row
+        // guard decide.
+        let table_peers = if table_rows_same < crate::constants::GRID_MIN_ROWS {
+            rects
+                .iter()
+                .map(|other| other.rect)
+                .filter(|other| {
+                    (other.left - r.left).abs() < crate::constants::GRID_TOLERANCE
+                        && (other.right - r.right).abs() < crate::constants::GRID_TOLERANCE
+                        && (other.top - r.top).abs() > crate::constants::GRID_TOLERANCE
+                        && (other.top - r.top).abs() <= crate::constants::TABLE_ROW_MAX_SPAN
+                        && same_column(other)
+                })
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let table_peers = dedup_rects(table_peers);
         // Normal table cells need repeated aligned rows. A tall cell can stand
         // alone, because its height marks it as an answer area rather than a
         // layout line.
-        let table = if table_rows >= crate::constants::GRID_MIN_ROWS
+        let table = if table_rows_same >= crate::constants::GRID_MIN_ROWS
+            || (table_rows_same < crate::constants::GRID_MIN_ROWS
+                && table_peers.len() == 1
+                && two_row_table(words, &rects, r, &table_peers))
             || h >= crate::constants::MULTILINE_MIN_HEIGHT
         {
             table_label(words, r)
@@ -2211,8 +2304,12 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
         // real blank even when its caption is prose if a heading can name it.
         // A table header and row already form a clear label.
         let weak = table.is_none() && viewer_core::label::is_weak(&label);
+        // A currency mark is the only caption signal that sets Number. It
+        // also lets a bare section marker such as "EXHIBIT 1" name an amount.
+        let currency =
+            currency_before(words, r) || ['$', '€', '£'].iter().any(|mark| label.contains(*mark));
         let heading = if weak {
-            nearest_heading(words, r, page_height)
+            nearest_heading(words, r, page_height, currency)
         } else {
             None
         };
@@ -2224,24 +2321,20 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
             continue;
         }
 
-        // A large raster box needs a clear answer caption. A prose fragment
-        // above a decorative square is not enough evidence for a legal answer.
+        // A weak raster caption is accepted only for a small box, and only
+        // when it sits beside the box. This keeps a long consent sentence next
+        // to a small checkbox, but rejects a heading over a decorative square.
         if check
             && weak
             && !shape.native
-            && w.max(h) >= crate::constants::CHECKBOX_WEAK_LABEL_MAX_SIZE
+            && (!side_caption || w.max(h) >= crate::constants::CHECKBOX_WEAK_LABEL_MAX_SIZE)
         {
             continue;
         }
         // A filled mark needs a printed label on its own line. A solid square
         // alone can be a bullet, an icon, or scan noise; a heading above it is
         // not enough.
-        if shape.filled && !(labeled && side_caption) {
-            continue;
-        }
-        // A tiny isolated dark blob is usually a glyph or icon, not a filled
-        // control, even when a nearby word can name it.
-        if shape.filled && !standard_check && w < crate::constants::CHECKBOX_STANDARD_MIN_RASTER {
+        if shape.filled && !side_caption {
             continue;
         }
         // A box outside the nominal size needs a clear name. This stops a
@@ -2309,9 +2402,7 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
             FieldKind::Radio
         } else if check {
             FieldKind::Checkbox
-        } else if currency_before(words, r)
-            || ['$', '€', '£'].iter().any(|mark| label.contains(*mark))
-        {
+        } else if currency {
             FieldKind::Number
         } else {
             FieldKind::Text
@@ -2419,8 +2510,113 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
             field.spec.group.clear();
         }
     }
+    group_capital_contribution_rows(&mut found, words);
     group_repeated_sections(&mut found, words);
     found
+}
+
+/// A capital-contribution table can have no printed row labels. Its lead-in
+/// names the Description column, and a currency mark names the Amount column.
+/// When three or more rows repeat that pair, give each pair a Contribution
+/// number so every row stays distinct and can be copied. The heading, lead-in,
+/// currency mark, exact pair, and aligned columns are required evidence.
+fn group_capital_contribution_rows(found: &mut [DetectedField], words: &[Word]) {
+    let mut descriptions = Vec::new();
+    let mut amounts = Vec::new();
+    for (index, field) in found.iter().enumerate() {
+        if field.spec.label.eq_ignore_ascii_case("Description") {
+            descriptions.push(index);
+        } else if field.spec.label.eq_ignore_ascii_case("Amount") {
+            amounts.push(index);
+        }
+    }
+    if descriptions.len() < 3 {
+        return;
+    }
+    descriptions.sort_by(|a, b| found[*a].spec.rect.top.total_cmp(&found[*b].spec.rect.top));
+    let first_top = found[descriptions[0]].spec.rect.top;
+    let lower = |word: &Word| word.text.to_ascii_lowercase();
+    let heading = |needle: &str| {
+        words.iter().any(|word| {
+            lower(word).contains(needle)
+                && word.rect.bottom <= first_top
+                && first_top - word.rect.bottom <= crate::constants::TABLE_CAPITAL_HEADING_MAX_GAP
+        })
+    };
+    let follows = words.iter().any(|word| {
+        lower(word).starts_with("follows")
+            && first_top - word.rect.bottom <= crate::constants::TABLE_LEAD_IN_MAX_GAP
+            && word.rect.bottom <= first_top + 20.
+    });
+    if !heading("capital") || !heading("contribution") || !follows {
+        return;
+    }
+    let mut used = vec![false; amounts.len()];
+    let mut rows = Vec::new();
+    for (rank, description) in descriptions.into_iter().enumerate() {
+        let field = &found[description];
+        let Some((position, _)) = amounts
+            .iter()
+            .enumerate()
+            .filter(|(position, _)| !used[*position])
+            .map(|(position, amount)| (position, &found[*amount]))
+            .filter(|(_, amount)| {
+                (amount.spec.rect.top - field.spec.rect.top).abs()
+                    < crate::constants::GRID_TOLERANCE
+                    && amount.spec.rect.left > field.spec.rect.right
+            })
+            .min_by(|a, b| a.1.spec.rect.left.total_cmp(&b.1.spec.rect.left))
+        else {
+            continue;
+        };
+        used[position] = true;
+        rows.push((description, amounts[position], rank + 1));
+    }
+    // One missed amount must not drop the whole table. Three pairs still
+    // prove a repeated capital row, and the paired rows keep their order.
+    if rows.len() < 3 {
+        return;
+    }
+    let marked = rows
+        .iter()
+        .filter(|(_, amount, _)| currency_before(words, found[*amount].spec.rect))
+        .count();
+    if marked < 3 {
+        return;
+    }
+    let left = rows
+        .iter()
+        .map(|(description, _, _)| found[*description].spec.rect.left)
+        .fold(f32::INFINITY, f32::min);
+    let right = rows
+        .iter()
+        .map(|(description, _, _)| found[*description].spec.rect.left)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let amount_left = rows
+        .iter()
+        .map(|(_, amount, _)| found[*amount].spec.rect.left)
+        .fold(f32::INFINITY, f32::min);
+    let amount_right = rows
+        .iter()
+        .map(|(_, amount, _)| found[*amount].spec.rect.left)
+        .fold(f32::NEG_INFINITY, f32::max);
+    if right - left > crate::constants::GRID_TOLERANCE
+        || amount_right - amount_left > crate::constants::GRID_TOLERANCE
+    {
+        return;
+    }
+    for (description, amount, row) in rows {
+        for index in [description, amount] {
+            let field = &mut found[index];
+            field.spec.label =
+                viewer_core::sections::label(&format!("Contribution {row}"), &field.spec.label);
+        }
+    }
+    let mut used = Vec::new();
+    for field in found.iter_mut() {
+        field.spec.name = viewer_core::names::for_field(field.spec.page, &field.spec.label, &used);
+        used.push(field.spec.name.clone());
+    }
 }
 
 /// Repeated blocks such as four member rows often have no printed column
@@ -2692,6 +2888,35 @@ fn recognize(mut input: PageInput, cancel: &AtomicBool) -> Result<Vec<DetectedFi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_word(text: &str, left: f32, top: f32, right: f32, bottom: f32) -> Word {
+        Word {
+            text: text.into(),
+            rect: TextRect {
+                left,
+                top,
+                right,
+                bottom,
+            },
+            confidence: 1.,
+        }
+    }
+
+    fn test_input(words: Vec<Word>, vectors: Vec<TextRect>) -> PageInput {
+        PageInput {
+            page: 0,
+            width: 400,
+            height: 360,
+            gray: vec![255; 400 * 360],
+            scale: 1.,
+            words,
+            vectors,
+            blanks: vec![],
+            circles: vec![],
+            blocked: vec![],
+            name_prefix: "test".into(),
+        }
+    }
     #[test]
     fn detection_starts_a_bounded_batch_of_page_workers() {
         let mut doc = PdfDocument::new();
@@ -2772,23 +2997,41 @@ mod tests {
         let found = candidates(&input, &input.words);
         let rows = found
             .iter()
-            .filter(|f| f.spec.label == "Description" || f.spec.label == "Amount")
+            .filter(|f| {
+                viewer_core::sections::split(&f.spec.label).is_some_and(|(row, column)| {
+                    row.starts_with("Contribution ") && matches!(column, "Description" | "Amount")
+                })
+            })
             .collect::<Vec<_>>();
         assert_eq!(rows.len(), 18, "{rows:#?}");
         assert_eq!(
             rows.iter()
-                .filter(|f| f.spec.label == "Description")
+                .filter(|f| f.spec.label.ends_with("· Description"))
                 .count(),
             9
         );
-        assert_eq!(rows.iter().filter(|f| f.spec.label == "Amount").count(), 9);
+        assert_eq!(
+            rows.iter()
+                .filter(|f| f.spec.label.ends_with("· Amount"))
+                .count(),
+            9
+        );
+        for row in 1..=9 {
+            for column in ["Description", "Amount"] {
+                let label = format!("Contribution {row} · {column}");
+                assert!(
+                    rows.iter().any(|f| f.spec.label == label),
+                    "missing {label}: {rows:#?}"
+                );
+            }
+        }
         assert!(
             rows.iter().all(|f| !f.spec.review),
             "a clear column name needs no review: {rows:#?}"
         );
         assert!(
             rows.iter()
-                .filter(|f| f.spec.label == "Amount")
+                .filter(|f| f.spec.label.ends_with("· Amount"))
                 .all(|f| f.spec.kind == FieldKind::Number),
             "amount rows keep their number type: {rows:#?}"
         );
@@ -2809,6 +3052,83 @@ mod tests {
             "a generic section name must stay in review"
         );
     }
+    #[test]
+    fn capital_rows_need_the_capital_evidence_and_complete_pairs() {
+        let field = |label: &str, left: f32, top: f32| DetectedField {
+            spec: FieldSpec {
+                page: 0,
+                name: viewer_core::names::for_field(0, label, &[]),
+                label: label.into(),
+                kind: FieldKind::Text,
+                rect: TextRect {
+                    left,
+                    top,
+                    right: left + (if label == "Amount" { 80. } else { 100. }),
+                    bottom: top + 18.,
+                },
+                required: false,
+                read_only: false,
+                options: vec![],
+                group: String::new(),
+                review: false,
+                date_format: "YYYY-MM-DD".into(),
+                number_format: "1,234.56".into(),
+                currency: String::new(),
+                decimals: 2,
+            },
+            confidence: DetectionConfidence {
+                score: 1.,
+                origin: TextRect {
+                    left,
+                    top,
+                    right: left + 100.,
+                    bottom: top + 18.,
+                },
+            },
+        };
+        let mut fields = Vec::new();
+        for top in [100., 130., 160.] {
+            fields.push(field("Description", 40., top));
+            fields.push(field("Amount", 160., top));
+        }
+        // A generic repeated pair is not a capital-contribution table.
+        group_capital_contribution_rows(&mut fields, &[]);
+        assert!(
+            fields
+                .iter()
+                .all(|field| matches!(field.spec.label.as_str(), "Description" | "Amount")),
+            "{fields:#?}"
+        );
+        let word = |text: &str, left: f32, top: f32| Word {
+            text: text.into(),
+            rect: TextRect {
+                left,
+                top,
+                right: left + 50.,
+                bottom: top + 12.,
+            },
+            confidence: 1.,
+        };
+        let mut words = vec![
+            word("Capital", 80., 60.),
+            word("Contributions", 150., 60.),
+            word("follows:", 80., 80.),
+        ];
+        for top in [100., 130., 160.] {
+            words.push(word("$", 150., top));
+        }
+        group_capital_contribution_rows(&mut fields, &words);
+        for row in 1..=3 {
+            for column in ["Description", "Amount"] {
+                let label = format!("Contribution {row} · {column}");
+                assert!(
+                    fields.iter().any(|field| field.spec.label == label),
+                    "missing {label}: {fields:#?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_table_lead_in_names_its_column_or_keeps_the_section() {
         let word = |text: &str, left: f32, top: f32| Word {
@@ -3753,6 +4073,84 @@ mod tests {
     }
 
     #[test]
+    fn weak_prose_above_a_scan_box_does_not_make_a_checkbox() {
+        let (width, height) = (400usize, 300usize);
+        let mut gray = vec![255; width * height];
+        // A 12 point box: the nominal range, so only the caption can reject it.
+        for x in 200..224 {
+            gray[200 * width + x] = 0;
+            gray[224 * width + x] = 0;
+        }
+        for y in 200..=224 {
+            gray[y * width + 200] = 0;
+            gray[y * width + 224] = 0;
+        }
+        let input = PageInput {
+            page: 0,
+            width: width as u32,
+            height: height as u32,
+            gray,
+            scale: 2.,
+            words: vec![Word {
+                text: "The following".into(),
+                rect: TextRect {
+                    left: 80.,
+                    top: 62.,
+                    right: 180.,
+                    bottom: 74.,
+                },
+                confidence: 1.,
+            }],
+            vectors: vec![],
+            blanks: vec![],
+            circles: vec![],
+            blocked: vec![],
+            name_prefix: "weak-scan".into(),
+        };
+        assert!(candidates(&input, &input.words).is_empty());
+    }
+
+    #[test]
+    fn a_long_side_caption_keeps_a_scan_checkbox() {
+        let (width, height) = (400usize, 300usize);
+        let mut gray = vec![255; width * height];
+        for x in 200..224 {
+            gray[200 * width + x] = 0;
+            gray[224 * width + x] = 0;
+        }
+        for y in 200..=224 {
+            gray[y * width + 200] = 0;
+            gray[y * width + 224] = 0;
+        }
+        let input = PageInput {
+            page: 0,
+            width: width as u32,
+            height: height as u32,
+            gray,
+            scale: 2.,
+            words: vec![Word {
+                text: "I agree to the terms and conditions in this agreement".into(),
+                rect: TextRect {
+                    left: 118.,
+                    top: 100.,
+                    right: 390.,
+                    bottom: 112.,
+                },
+                confidence: 1.,
+            }],
+            vectors: vec![],
+            blanks: vec![],
+            circles: vec![],
+            blocked: vec![],
+            name_prefix: "consent".into(),
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].spec.kind, FieldKind::Checkbox);
+        assert!(found[0].spec.review, "a weak side caption stays in review");
+    }
+
+    #[test]
     fn a_tiny_filled_mark_is_not_a_checkbox() {
         let (width, height) = (400usize, 300usize);
         let mut gray = vec![255; width * height];
@@ -3837,6 +4235,14 @@ mod tests {
             right: 112.,
             bottom: 112.,
         };
+        // A thicker scan outline can add four points to each side. It is the
+        // same control, not a second field.
+        let larger = TextRect {
+            left: 98.,
+            top: 98.,
+            right: 114.,
+            bottom: 114.,
+        };
         let input = PageInput {
             page: 0,
             width: 800,
@@ -3853,7 +4259,7 @@ mod tests {
                 },
                 confidence: 1.,
             }],
-            vectors: vec![r, r],
+            vectors: vec![r, larger],
             blanks: vec![],
             circles: vec![],
             blocked: vec![],
@@ -4640,5 +5046,215 @@ mod tests {
         assert_eq!(found[0].spec.kind, FieldKind::VisualSignature);
         assert_eq!(found[0].spec.label, "Signature of Member");
         assert!(!found[0].spec.review);
+    }
+
+    #[test]
+    fn a_heading_never_sets_the_field_type() {
+        let r = TextRect {
+            left: 120.,
+            top: 160.,
+            right: 280.,
+            bottom: 182.,
+        };
+        let word = |text: &str, left: f32, top: f32, right: f32, bottom: f32| Word {
+            text: text.into(),
+            rect: TextRect {
+                left,
+                top,
+                right,
+                bottom,
+            },
+            confidence: 1.,
+        };
+        let input = PageInput {
+            page: 0,
+            width: 400,
+            height: 300,
+            gray: vec![255; 400 * 300],
+            scale: 1.,
+            words: vec![
+                word("Total amount due", 40., 60., 220., 76.),
+                word("as follows", 40., 142., 130., 154.),
+            ],
+            vectors: vec![r],
+            blanks: vec![],
+            circles: vec![],
+            blocked: vec![],
+            name_prefix: "test".into(),
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert_eq!(found[0].spec.label, "Total amount due");
+        assert_eq!(
+            found[0].spec.kind,
+            FieldKind::Text,
+            "a heading must not set the type"
+        );
+        assert!(found[0].spec.review, "a weak caption still needs review");
+    }
+
+    #[test]
+    fn a_bare_section_marker_names_an_amount_blank() {
+        let word = |text: &str, left: f32, top: f32, right: f32, bottom: f32| Word {
+            text: text.into(),
+            rect: TextRect {
+                left,
+                top,
+                right,
+                bottom,
+            },
+            confidence: 1.,
+        };
+        let input = PageInput {
+            page: 0,
+            width: 400,
+            height: 300,
+            gray: vec![255; 400 * 300],
+            scale: 1.,
+            words: vec![
+                word("EXHIBIT 1", 40., 60., 140., 76.),
+                word("$", 40., 146., 50., 158.),
+            ],
+            vectors: vec![TextRect {
+                left: 120.,
+                top: 160.,
+                right: 280.,
+                bottom: 182.,
+            }],
+            blanks: vec![],
+            circles: vec![],
+            blocked: vec![],
+            name_prefix: "test".into(),
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert_eq!(found[0].spec.label, "EXHIBIT 1 — Amount");
+        assert_eq!(found[0].spec.kind, FieldKind::Number);
+        assert!(found[0].spec.review, "a bare section marker needs review");
+    }
+
+    #[test]
+    fn a_bare_marker_does_not_hide_a_descriptive_heading() {
+        let field = TextRect {
+            left: 120.,
+            top: 300.,
+            right: 280.,
+            bottom: 322.,
+        };
+        let input = test_input(
+            vec![
+                test_word("Payment details", 40., 50., 180., 64.),
+                test_word("EXHIBIT XI", 40., 250., 140., 266.),
+                test_word("as follows", 40., 282., 130., 294.),
+            ],
+            vec![field],
+        );
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert_eq!(found[0].spec.label, "Payment details");
+        assert_eq!(found[0].spec.kind, FieldKind::Text);
+        assert!(found[0].spec.review);
+    }
+
+    #[test]
+    fn a_long_roman_bare_marker_is_not_a_field_name() {
+        let field = TextRect {
+            left: 120.,
+            top: 300.,
+            right: 280.,
+            bottom: 322.,
+        };
+        let input = test_input(
+            vec![
+                test_word("EXHIBIT XIII", 40., 250., 140., 266.),
+                test_word("as follows", 40., 282., 130., 294.),
+            ],
+            vec![field],
+        );
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert_eq!(found[0].spec.label, "as follows");
+        assert!(found[0].spec.review);
+    }
+
+    #[test]
+    fn two_row_tables_need_two_columns_and_distinct_row_labels() {
+        let rect = |left, top, right, bottom| TextRect {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let word = |text: &str, left, top, right, bottom| Word {
+            text: text.into(),
+            rect: rect(left, top, right, bottom),
+            confidence: 1.,
+        };
+        let mut input = PageInput {
+            page: 0,
+            width: 800,
+            height: 800,
+            gray: vec![255; 800 * 800],
+            scale: 2.,
+            words: vec![
+                word("Name", 235., 98., 285., 112.),
+                word("Notes", 415., 98., 475., 112.),
+                word("Member", 30., 124., 82., 138.),
+                word("1", 87., 124., 95., 138.),
+                word("Member", 30., 204., 82., 218.),
+                word("2", 87., 204., 95., 218.),
+            ],
+            vectors: vec![
+                rect(220., 120., 350., 142.),
+                rect(400., 120., 530., 142.),
+                rect(220., 200., 350., 222.),
+                rect(400., 200., 530., 222.),
+            ],
+            blanks: vec![],
+            circles: vec![],
+            blocked: vec![],
+            name_prefix: "two-row".into(),
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 4, "{found:#?}");
+        for expected in [
+            "Member 1 · Name",
+            "Member 1 · Notes",
+            "Member 2 · Name",
+            "Member 2 · Notes",
+        ] {
+            assert!(
+                found.iter().any(|f| f.spec.label == expected),
+                "missing {expected}: {found:#?}"
+            );
+        }
+
+        // A one-column table groups when its rows are a numbered run.
+        input.vectors = vec![rect(220., 120., 350., 142.), rect(220., 200., 350., 222.)];
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 2, "{found:#?}");
+        assert!(
+            found.iter().any(|f| f.spec.label == "Member 1 · Name"),
+            "a numbered one-column table must group: {found:#?}"
+        );
+        assert!(
+            found.iter().any(|f| f.spec.label == "Member 2 · Name"),
+            "a numbered one-column table must group: {found:#?}"
+        );
+
+        // Labels without that numbered pattern are an ordinary answer block.
+        input.words = vec![
+            word("Name", 235., 98., 285., 112.),
+            word("Home", 30., 124., 82., 138.),
+            word("Work", 30., 204., 82., 218.),
+        ];
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 2, "{found:#?}");
+        assert!(
+            found
+                .iter()
+                .all(|f| viewer_core::sections::split(&f.spec.label).is_none()),
+            "an ordinary answer block must stay ungrouped: {found:#?}"
+        );
     }
 }

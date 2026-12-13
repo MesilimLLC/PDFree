@@ -762,6 +762,19 @@ fn forms_drawing_filling_and_type_conversion_use_native_history() {
     }
     ui.invoke_form_select(0);
     ui.set_form_value("2030-01-01".into());
+    // A normal apply changes the name but preserves the review mark.
+    ui.set_form_label("Unconfirmed label".into());
+    ui.invoke_action("form-properties".into());
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy()
+            && s.forms
+                .records
+                .values()
+                .flatten()
+                .any(|f| f.spec.label == "Unconfirmed label" && f.spec.review)
+    });
+    // Confirming the corrected name and type clears it in the same action.
+    ui.invoke_form_select(0);
     ui.set_form_label("Reviewed label".into());
     ui.set_form_kind(2);
     ui.invoke_action("form-properties-confirm".into());
@@ -3478,6 +3491,104 @@ fn print_waits_for_the_completion_check_and_each_issue_row_jumps_to_its_field() 
 }
 
 #[test]
+fn a_late_check_result_does_not_reopen_a_closed_form_panel() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window,
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180., 850.));
+    ui.show().unwrap();
+    let state = Rc::new(RefCell::new(State::new(
+        Trace::new(Instant::now(), None).unwrap(),
+        false,
+    )));
+    let target = std::env::temp_dir().join(format!("pdfree-late-check-{}.pdf", std::process::id()));
+    let _ = std::fs::remove_file(&target);
+    std::fs::copy(fixture("blank.pdf"), &target).unwrap();
+    state.borrow_mut().open(&ui, target.clone());
+    wait(&mut state.borrow_mut(), &ui, |_, u| u.get_ready());
+    state.borrow_mut().action(&ui, "form-prepare");
+    state.borrow_mut().submit_edit(
+        &ui,
+        pdf_engine::EditCommand::Form(viewer_core::FormEdit::Create(vec![
+            viewer_core::FieldSpec {
+                page: 0,
+                name: "late_required".into(),
+                label: "Late required".into(),
+                kind: viewer_core::FieldKind::Text,
+                rect: viewer_core::TextRect {
+                    left: 40.,
+                    top: 40.,
+                    right: 240.,
+                    bottom: 66.,
+                },
+                required: true,
+                read_only: false,
+                options: vec![],
+                group: String::new(),
+                review: false,
+                date_format: "YYYY-MM-DD".into(),
+                number_format: "1,234.56".into(),
+                currency: String::new(),
+                decimals: 2,
+            },
+        ])),
+    );
+    wait(&mut state.borrow_mut(), &ui, |_, u| !u.get_file_busy());
+
+    // Start a manual check, then close the panel before its result arrives.
+    state.borrow_mut().action(&ui, "form-check");
+    assert!(ui.get_form_checking());
+    assert_eq!(ui.get_form_mode(), 1);
+    state.borrow_mut().action(&ui, "form-close");
+    assert_eq!(ui.get_form_mode(), 0);
+
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        !u.get_form_checking() && u.get_form_issues().row_count() > 0
+    });
+    assert_eq!(
+        ui.get_form_mode(),
+        0,
+        "the late check result reopened the closed form panel"
+    );
+    assert!(
+        ui.get_form_check_summary()
+            .contains("1 required field is empty"),
+        "{}",
+        ui.get_form_check_summary()
+    );
+
+    // A stale result asks for a new check. It must not reopen the panel, and
+    // the retry must finish at the current revision.
+    ui.set_form_checking(true);
+    let stale = pdf_engine::Event::FormIssues {
+        document: state.borrow().document.document,
+        revision: state.borrow().editor.revision + 1,
+        issues: vec![],
+        scanned: 1,
+        complete: false,
+        truncated: false,
+    };
+    state.borrow_mut().form_event(&ui, &stale);
+    assert_eq!(ui.get_form_mode(), 0);
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        !u.get_form_checking() && u.get_form_issues().row_count() > 0
+    });
+    assert_eq!(
+        ui.get_form_mode(),
+        0,
+        "the stale retry reopened the closed form panel"
+    );
+
+    drop(state);
+    drop(ui);
+    let _ = std::fs::remove_file(target);
+}
+
+#[test]
 fn save_waits_for_the_completion_check_and_shows_the_count() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -3563,6 +3674,11 @@ fn save_waits_for_the_completion_check_and_shows_the_count() {
             .contains("could not read every page"),
         "{}",
         ui.get_form_check_summary()
+    );
+    assert_eq!(
+        ui.get_form_mode(),
+        1,
+        "the fail-closed gate must show the form panel"
     );
     assert!(ui.get_dirty_document());
 
@@ -3731,6 +3847,9 @@ fn unreadable_page_holds_save_print_and_sign() {
     wait(&mut state, &ui, |_, u| {
         u.get_dirty_document() && !u.get_form_checking() && !u.get_file_busy()
     });
+    // Close the panel so the incomplete result must open it again.
+    state.action(&ui, "form-close");
+    assert_eq!(ui.get_form_mode(), 0);
     state.action(&ui, "save");
     assert!(ui.get_file_busy(), "the save gate must hold the save");
     assert_eq!(ui.get_form_check_action(), "Save");
@@ -3743,6 +3862,11 @@ fn unreadable_page_holds_save_print_and_sign() {
             .contains("could not read every page"),
         "{}",
         ui.get_form_check_summary()
+    );
+    assert_eq!(
+        ui.get_form_mode(),
+        1,
+        "the incomplete gate must open the closed panel"
     );
     assert!(
         ui.get_dirty_document(),
@@ -3907,6 +4031,20 @@ fn a_running_completion_check_can_be_cancelled_before_its_action() {
         "cancel must release the busy state at once"
     );
     assert_eq!(ui.get_form_check_action(), "");
+    // A stale result after cancel must not start a hidden retry.
+    let stale = pdf_engine::Event::FormIssues {
+        document: state.document.document,
+        revision: state.editor.revision + 1,
+        issues: vec![],
+        scanned: 1,
+        complete: false,
+        truncated: false,
+    };
+    state.form_event(&ui, &stale);
+    assert!(
+        !ui.get_form_checking(),
+        "a cancelled check must not retry a stale result"
+    );
     // The check still finishes and lists the problem, but the print is gone.
     wait(&mut state, &ui, |_, u| {
         !u.get_form_checking() && u.get_form_issues().row_count() > 0
@@ -4982,19 +5120,39 @@ fn field_browser_searches_filters_groups_and_zooms_to_a_field() {
     wait(&mut state.borrow_mut(), &ui, |s, u| {
         !u.get_file_busy()
             && s.forms.records.values().flatten().count() == 3
-            && u.get_form_browser_rows().row_count() == 5
+            && u.get_form_browser_rows().row_count() == 6
             && u.get_form_browser_summary() == "3 fields"
     });
 
-    let rows = ui.get_form_browser_rows();
-    assert_eq!(rows.row_data(0).unwrap().kind, 0);
-    assert!(
-        rows.row_data(0).unwrap().title.contains("2 fields"),
-        "{}",
-        rows.row_data(0).unwrap().title
+    // The list opens grouped by section, so related fields stay together
+    // even when they come from different pages.
+    assert_eq!(ui.get_form_browser_group(), 1);
+    let headers = (0..ui.get_form_browser_rows().row_count())
+        .filter_map(|i| ui.get_form_browser_rows().row_data(i))
+        .filter(|row| row.kind == 0)
+        .map(|row| row.title)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        headers,
+        vec![
+            "No section · 1 field",
+            "Account · 1 field",
+            "Member 1 · 1 field",
+        ]
     );
     assert_eq!(ui.get_form_browser_summary(), "3 fields");
     crate::capture::snapshot(&ui, "form-field-browser").unwrap();
+
+    // Page grouping remains available from the Group by control.
+    ui.set_form_browser_group(0);
+    state.borrow_mut().action(&ui, "form-browser-refresh");
+    assert!(
+        ui.get_form_browser_rows()
+            .row_data(0)
+            .unwrap()
+            .title
+            .contains("2 fields")
+    );
 
     // Search by label. The list keeps a heading for the group that remains.
     ui.set_form_browser_query("email".into());
@@ -5066,6 +5224,7 @@ fn field_browser_searches_filters_groups_and_zooms_to_a_field() {
     });
     assert_eq!(state.borrow_mut().viewport.current_page, 1);
     assert_eq!(ui.get_current_page_number(), 2);
+    assert_eq!(ui.get_form_section(), "Member 1");
     assert!(state.borrow_mut().viewport.zoom > 1.0);
     wait(&mut state.borrow_mut(), &ui, |_, u| {
         u.get_zoom_percent() > 100
@@ -5152,12 +5311,17 @@ fn form_browser_handles_the_operating_agreement_at_a_narrow_size() {
     let headers = (0..rows.row_count())
         .filter_map(|i| rows.row_data(i))
         .filter(|row| row.kind == 0)
-        .count();
+        .map(|row| row.title)
+        .collect::<Vec<_>>();
     let fields = (0..rows.row_count())
         .filter_map(|i| rows.row_data(i))
         .filter(|row| row.kind == 1)
         .collect::<Vec<_>>();
-    assert!(headers >= 2, "page headings: {headers}");
+    assert_eq!(headers.len(), 1, "section headings: {headers:?}");
+    assert!(
+        headers[0].starts_with("No section · "),
+        "the list opens grouped by section: {headers:?}"
+    );
     assert!(fields.len() >= 30, "browser fields: {}", fields.len());
 
     // Search by a long-list label, then select a field on a late page that

@@ -35,7 +35,7 @@ Statuses describe application behavior, not everything MuPDF could support.
 | Manual form authoring | Implemented, experimental | Draw/move/resize/duplicate/delete, simple type conversion, labels and properties; imported complex trees remain fill-only |
 | Date / Number / Currency formats | Implemented | Standard text widgets with PDFree metadata for date, number and currency patterns; local separators and symbols accepted; other readers see ordinary text fields |
 | Form accessibility | Implemented | Assistive-technology names for every form control, clear keyboard order, high-contrast theme; English/Spanish panel text |
-| Form field browser | Implemented | Whole-document label search, review/required filters, page/section grouping, and select-to-zoom for loaded and unloaded pages |
+| Form field browser | Implemented | Whole-document label search, review/required filters, section-first grouping with page grouping available, and select-to-zoom for loaded and unloaded pages |
 | Multi-line text fields | Implemented | Empty tall boxes and tall table cells detected as multi-line; line breaks and resizing supported |
 | Automatic field detection | Implemented, experimental | Offline native/raster/OCR analysis, three pages at once, per-page reuse for unchanged files, atomic install and review; English, 100 pages/run, measured synthetic qualification |
 | Visual signatures | Implemented, experimental | Typed/drawn/PNG/JPEG marks as Stamp appearances; separate from digital signature fields |

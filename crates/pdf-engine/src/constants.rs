@@ -232,12 +232,6 @@ pub const MAX_SHAPE_HEIGHT: f32 = MAX_FIELD_HEIGHT;
 /// Width range for shape detection (PDF points).
 pub const SHAPE_WIDTH_RANGE: (f32, f32) = (35.0, 450.0);
 
-/// Factor for round shape detection limit.
-pub const ROUND_LIMIT_FACTOR: f32 = 40.0;
-
-/// Minimum dimension for round shapes.
-pub const MIN_ROUND_DIMENSION: f32 = 5.0;
-
 /// Maximum corner coordinate difference for pairing.
 pub const MAX_CORNER_DIFF: usize = 3;
 
@@ -341,6 +335,9 @@ pub const TABLE_HEADER_MIN_GAP: f32 = 2.0;
 /// Maximum gap between a table cell and the column header above it.
 pub const TABLE_HEADER_MAX_GAP: f32 = 400.0;
 
+/// Maximum distance from a capital-contribution heading to its first row.
+pub const TABLE_CAPITAL_HEADING_MAX_GAP: f32 = 240.0;
+
 /// Maximum vertical distance between rows of one table column.
 pub const TABLE_ROW_MAX_SPAN: f32 = 400.0;
 
@@ -411,8 +408,8 @@ pub const CHECKBOX_SQUARE_TOLERANCE: f32 = 6.0;
 /// token beside a small glyph is not enough evidence for a form control.
 pub const EXTENDED_CHECKBOX_LABEL_CONFIDENCE: f32 = 0.5;
 
-/// A weak, prose-like caption is not enough for a large raster box. Small
-/// answer boxes keep their short option labels such as "I agree to terms".
+/// A weak, prose-like caption is accepted for a small scan box when the
+/// caption sits beside it. A larger box needs a clear caption.
 pub const CHECKBOX_WEAK_LABEL_MAX_SIZE: f32 = 16.0;
 
 /// Minimum fill for a compact raster component to be a filled control mark.
