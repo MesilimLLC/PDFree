@@ -2,7 +2,10 @@
 //! small development fixtures in detection.rs. Ground truth is authored here.
 use mupdf::{Buffer, Colorspace, Image, Matrix, pdf::PdfDocument};
 use pdf_engine::{Engine, Event};
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use viewer_core::{FieldKind, TextRect};
 fn transform(r: TextRect, angle: f32, cx: f32, cy: f32) -> TextRect {
     let (s, c) = angle.sin_cos();
@@ -240,6 +243,112 @@ fn fixture(index: usize) -> (PathBuf, Vec<(TextRect, FieldKind)>) {
     pdf.save(path.to_str().unwrap()).unwrap();
     (path, truth)
 }
+fn detect_page(path: &Path, page: usize) -> Vec<viewer_core::FormField> {
+    let e = Engine::spawn(1);
+    e.open(1, 1, path.to_path_buf());
+    loop {
+        if matches!(
+            e.events.recv_timeout(Duration::from_secs(30)).unwrap(),
+            Event::Opened { .. }
+        ) {
+            break;
+        }
+    }
+    assert!(e.detect_fields(1, 0, 1, 2, vec![page]));
+    let mut revision = 0;
+    loop {
+        match e.events.recv_timeout(Duration::from_secs(90)).unwrap() {
+            Event::Changed { revision: r, .. } => revision = r,
+            Event::DetectionDone { .. } => break,
+            Event::FileError { message, .. } => panic!("{message}"),
+            _ => {}
+        }
+    }
+    e.form_pages(1, revision, vec![page]);
+    loop {
+        if let Event::Forms { fields, .. } = e.events.recv_timeout(Duration::from_secs(30)).unwrap()
+        {
+            break fields;
+        }
+    }
+}
+
+fn two_row_variant() -> PathBuf {
+    let (width, height) = (500., 360.);
+    let mut pdf = PdfDocument::new();
+    pdf.new_page((width, height)).unwrap();
+    let font = pdf
+        .new_object_from_str("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+        .unwrap();
+    let font = pdf.add_object(&font).unwrap();
+    let mut fonts = pdf.new_dict().unwrap();
+    fonts.dict_put("F1", font).unwrap();
+    let mut resources = pdf.new_dict().unwrap();
+    resources.dict_put("Font", fonts).unwrap();
+    let mut text = "0.8 w ".to_string();
+    for (label, x) in [("Name", 190.), ("Notes", 350.)] {
+        text.push_str(&format!(
+            "BT /F1 11 Tf {x} {} Td ({label}) Tj ET ",
+            height - 32. - 12.
+        ));
+    }
+    for (row, top, row_height) in [(1, 60., 22.), (2, 100., 30.)] {
+        text.push_str(&format!(
+            "BT /F1 11 Tf 20 {} Td (Member {row}) Tj ET ",
+            height - top - 16.
+        ));
+        for (left, right) in [(160., 280.), (300., 420.)] {
+            text.push_str(&format!(
+                "{left} {} {} {row_height} re S ",
+                height - top - row_height,
+                right - left
+            ));
+        }
+    }
+    // A one-column table with numbered row labels is still a table.
+    text.push_str(&format!(
+        "BT /F1 11 Tf 200 {} Td (Amount) Tj ET ",
+        height - 150. - 12.
+    ));
+    for (row, top) in [(1, 170.), (2, 200.)] {
+        text.push_str(&format!(
+            "BT /F1 11 Tf 20 {} Td (Row {row}) Tj ET {left} {} 110 22 re S ",
+            height - top - 16.,
+            height - top - 22.,
+            left = 160.
+        ));
+    }
+    // Two ordinary stacked answers with different captions stay ungrouped.
+    text.push_str(&format!(
+        "BT /F1 11 Tf 200 {} Td (Phone) Tj ET ",
+        height - 245. - 12.
+    ));
+    for (label, top) in [("Home", 265.), ("Work", 290.)] {
+        text.push_str(&format!(
+            "BT /F1 11 Tf 20 {} Td ({label}) Tj ET 160 {} 110 22 re S ",
+            height - top - 16.,
+            height - top - 22.
+        ));
+    }
+    let stream = pdf
+        .add_stream(&Buffer::from_bytes(text.as_bytes()).unwrap(), None, false)
+        .unwrap();
+    let mut page = pdf.find_page(0).unwrap();
+    page.dict_put("Resources", resources).unwrap();
+    page.dict_put("Contents", stream).unwrap();
+    let path = std::env::temp_dir().join(format!(
+        "pdfree-two-row-{}-{}.pdf",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    assert!(!path.exists());
+    pdf.save(path.to_str().unwrap()).unwrap();
+    path
+}
+
 fn iou(a: TextRect, b: TextRect) -> f32 {
     let i = (a.right.min(b.right) - a.left.max(b.left)).max(0.)
         * (a.bottom.min(b.bottom) - a.top.max(b.top)).max(0.);
@@ -397,6 +506,82 @@ fn layout_variant(
     assert!(!path.exists());
     pdf.save(path.to_str().unwrap()).unwrap();
     (path, truth, body, single, notes)
+}
+
+#[test]
+fn held_out_two_row_table_cells_keep_row_and_column_labels() {
+    let path = two_row_variant();
+    let fields = detect_page(&path, 0);
+    assert_eq!(fields.len(), 8, "{fields:#?}");
+    for row in 1..=2 {
+        for column in ["Name", "Notes"] {
+            let label = format!("Member {row} · {column}");
+            assert!(
+                fields.iter().any(|field| field.spec.label == label),
+                "missing two-column {label}: {fields:#?}"
+            );
+        }
+        let label = format!("Row {row} · Amount");
+        assert!(
+            fields.iter().any(|field| field.spec.label == label),
+            "missing one-column {label}: {fields:#?}"
+        );
+    }
+    assert!(
+        fields
+            .iter()
+            .filter(|field| field.spec.rect.top >= 260.)
+            .all(|field| viewer_core::sections::split(&field.spec.label).is_none()),
+        "ordinary answers must stay ungrouped: {fields:#?}"
+    );
+    assert!(
+        fields
+            .iter()
+            .all(|field| matches!(field.spec.kind, FieldKind::Text | FieldKind::Multiline)),
+        "a table cell must not take another type: {fields:#?}"
+    );
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn operating_agreement_capital_rows_are_grouped() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/corpus/operating-agreement-flat.pdf");
+    let fields = detect_page(&path, 5);
+    let capital = fields
+        .iter()
+        .filter(|field| {
+            viewer_core::sections::split(&field.spec.label).is_some_and(|(row, column)| {
+                row.starts_with("Contribution ") && matches!(column, "Description" | "Amount")
+            })
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(capital.len(), 18, "{capital:#?}");
+    for row in 1..=9 {
+        for column in ["Description", "Amount"] {
+            let label = format!("Contribution {row} · {column}");
+            assert!(
+                capital.iter().any(|field| field.spec.label == label),
+                "missing {label}: {capital:#?}"
+            );
+        }
+    }
+    assert!(
+        capital.iter().all(|field| !field.spec.review),
+        "named capital rows must not need review: {capital:#?}"
+    );
+    assert!(
+        capital
+            .iter()
+            .filter(|field| field.spec.label.ends_with("· Amount"))
+            .all(|field| field.spec.kind == FieldKind::Number),
+        "amount rows must keep Number: {capital:#?}"
+    );
+    let inline = fields
+        .iter()
+        .find(|field| field.spec.label == "CAPITAL CONTRIBUTIONS")
+        .expect("the inline total keeps the section name");
+    assert!(inline.spec.review, "the inline total must stay in review");
 }
 
 #[test]

@@ -9,6 +9,11 @@ use viewer_core::{
     TextRect, clamp_zoom,
 };
 
+// The field browser opens on section grouping so related fields stay
+// together even when they come from different pages. Page grouping remains
+// available in the Group by control.
+const FORM_BROWSER_GROUP_SECTION: i32 = 1;
+
 // The issue list is for a person to work through. A longer tail adds no
 // value: fix these, then check again.
 const MAX_ISSUE_ROWS: usize = 50;
@@ -344,6 +349,8 @@ pub(crate) struct Forms {
     // that waits for the result.
     issues: Vec<FormIssue>,
     check_action: Option<String>,
+    // Set by cancel. A stale result must not start another check.
+    check_cancelled: bool,
     // True while the issue rows are on screen, so a form edit refreshes them.
     issues_shown: bool,
     // Set while a checked action runs, so it is not held a second time.
@@ -400,7 +407,7 @@ impl State {
         ui.set_form_browser_rows(ModelRc::default());
         ui.set_form_browser_query("".into());
         ui.set_form_browser_filter(0);
-        ui.set_form_browser_group(0);
+        ui.set_form_browser_group(FORM_BROWSER_GROUP_SECTION);
         ui.set_form_browser_summary("".into());
         ui.set_can_form(false);
         ui.set_has_form(false);
@@ -460,6 +467,7 @@ impl State {
             return;
         }
         self.forms.check_action = action;
+        self.forms.check_cancelled = false;
         self.forms.issues.clear();
         self.forms.issues_shown = false;
         self.forms.check_skipped = false;
@@ -786,7 +794,7 @@ impl State {
         self.forms.wanted.clear();
         ui.set_form_browser_query("".into());
         ui.set_form_browser_filter(0);
-        ui.set_form_browser_group(0);
+        ui.set_form_browser_group(FORM_BROWSER_GROUP_SECTION);
         self.rebuild_browser(ui);
         self.form_error(ui, "Fix the listed fields, then run the action again.");
     }
@@ -1255,9 +1263,9 @@ impl State {
         // A running check holds the save, print, or sign request. Cancel ends
         // the wait now; the result still fills the list when it arrives.
         if action == "form-check-cancel" {
-            if self.forms.check_action.is_some() {
+            if self.forms.check_action.take().is_some() {
                 let during_check = ui.get_form_checking();
-                self.forms.check_action = None;
+                self.forms.check_cancelled = true;
                 self.forms.check_skipped = false;
                 self.editor.pending_rename = None;
                 ui.set_file_busy(false);
@@ -1408,7 +1416,7 @@ impl State {
                     ui.set_form_selected(false);
                     ui.set_form_browser_query("".into());
                     ui.set_form_browser_filter(0);
-                    ui.set_form_browser_group(0);
+                    ui.set_form_browser_group(FORM_BROWSER_GROUP_SECTION);
                 }
                 ui.set_form_mode(1);
                 ui.set_form_draw(action == "form-prepare");
@@ -1438,6 +1446,7 @@ impl State {
                     self.forms.last_surfaces.borrow_mut().clear();
                     ui.set_form_surfaces(ModelRc::default());
                     self.forms.check_action = None;
+                    self.forms.check_cancelled = false;
                     self.forms.issues.clear();
                     self.forms.issues_shown = false;
                     ui.set_form_issues(ModelRc::default());
@@ -2440,6 +2449,7 @@ impl State {
                 if self.forms.issues_shown {
                     // The list must show the new revision, so a field that is
                     // now fixed leaves the list at once.
+                    self.forms.check_cancelled = false;
                     self.engine
                         .check_forms(self.document.document, self.editor.revision);
                     ui.set_form_checking(true);
@@ -2563,12 +2573,20 @@ impl State {
                 truncated,
             } if *document == self.document.document => {
                 if *revision != self.editor.revision {
-                    // An edit landed after the request. Ask again for the new
-                    // revision so the list is never stale.
-                    self.engine
-                        .check_forms(self.document.document, self.editor.revision);
+                    // An edit landed after the request. A canceled check stops
+                    // here; a closed check has nothing to retry.
+                    if self.forms.check_cancelled {
+                        self.forms.check_cancelled = false;
+                        ui.set_form_checking(false);
+                        return true;
+                    }
+                    if self.forms.check_action.is_some() || ui.get_form_checking() {
+                        self.engine
+                            .check_forms(self.document.document, self.editor.revision);
+                    }
                     return true;
                 }
+                self.forms.check_cancelled = false;
                 ui.set_form_checking(false);
                 ui.set_file_busy(false);
                 let held = self.forms.check_action.take();
@@ -2776,6 +2794,7 @@ impl State {
                 ui.set_form_checking(false);
                 ui.set_form_check_action("".into());
                 self.forms.check_action = None;
+                self.forms.check_cancelled = false;
                 self.forms.check_skipped = false;
                 self.forms.signature_pending = false;
                 self.forms.pending_action = None;

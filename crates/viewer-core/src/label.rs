@@ -68,22 +68,19 @@ pub fn is_weak(label: &str) -> bool {
         return true;
     }
     let words = words(trimmed);
-    if words.is_empty() {
-        return true;
-    }
     if words.iter().all(|word| listed(word, FUNCTION_WORDS)) {
         return true;
     }
     // "Field 1", "Text field", and "Value 2" are generic even with a number
     // or another generic word. "Field name" can still be a real label.
-    let numbered_generic = words
+    if words
         .first()
         .is_some_and(|word| listed(word, GENERIC_LABELS))
         && words
             .iter()
             .skip(1)
-            .all(|word| word.chars().all(|c| c.is_ascii_digit()) || listed(word, GENERIC_LABELS));
-    if numbered_generic || words.iter().all(|word| listed(word, GENERIC_LABELS)) {
+            .all(|word| word.chars().all(|c| c.is_ascii_digit()) || listed(word, GENERIC_LABELS))
+    {
         return true;
     }
     // A label that ends in a function word is a cut-off sentence: "cash is",
@@ -170,19 +167,33 @@ fn clean_heading(heading: &str) -> Option<String> {
 
 fn is_number_word(word: &str) -> bool {
     word.chars().all(|c| c.is_ascii_digit())
-        || matches!(
-            word.to_ascii_lowercase().as_str(),
-            "i" | "ii" | "iii" | "iv" | "v" | "vi" | "vii" | "viii" | "ix" | "x" | "xi" | "xii"
-        )
+        || (!word.is_empty()
+            && word.chars().all(|c| {
+                matches!(
+                    c.to_ascii_lowercase(),
+                    'i' | 'v' | 'x' | 'l' | 'c' | 'd' | 'm'
+                )
+            }))
+}
+
+fn section_marker(heading: &str) -> Option<usize> {
+    words(heading)
+        .iter()
+        .position(|word| listed(word, SECTION_WORDS))
+}
+
+/// True for a heading with a section word, such as "Section 3 — Payment".
+pub fn has_section_marker(heading: &str) -> bool {
+    section_marker(heading).is_some()
 }
 
 /// A heading such as "EXHIBIT 1" names a section but not a field. Its topic
 /// must come from the weak label, or there is no useful name.
-fn heading_is_bare_marker(heading: &str) -> bool {
-    let tokens = words(heading);
-    let Some(index) = tokens.iter().position(|word| listed(word, SECTION_WORDS)) else {
+pub fn heading_is_bare_marker(heading: &str) -> bool {
+    let Some(index) = section_marker(heading) else {
         return false;
     };
+    let tokens = words(heading);
     tokens[index + 1..]
         .iter()
         .all(|word| is_number_word(word) || listed(word, SECTION_WORDS))
@@ -205,17 +216,15 @@ pub fn suggestion(label: &str, heading: Option<&str>) -> Option<String> {
     {
         return Some(heading);
     }
-    if heading_is_bare_marker(&heading) {
-        // "EXHIBIT 1" plus an amount is useful. The same marker plus
-        // "Article 2" or nothing is still not a field name.
-        return topic
-            .filter(|topic| topic.eq_ignore_ascii_case("Amount"))
-            .map(|topic| format!("{heading} — {topic}"));
-    }
-    if topic
+    // "EXHIBIT 1" plus an amount is useful. The same marker plus another
+    // topic or nothing is still not a field name.
+    let amount = topic
         .as_deref()
-        .is_some_and(|topic| topic.eq_ignore_ascii_case("Amount"))
-    {
+        .is_some_and(|topic| topic.eq_ignore_ascii_case("Amount"));
+    if heading_is_bare_marker(&heading) && !amount {
+        return None;
+    }
+    if amount {
         return Some(format!("{heading} — Amount"));
     }
     // A descriptive heading names the section better than the field's prose.
@@ -295,6 +304,7 @@ mod tests {
             Some("CAPITAL CONTRIBUTIONS — Amount".into())
         );
         assert_eq!(suggestion("Field", Some("EXHIBIT 1")), None);
+        assert_eq!(suggestion("as follows", Some("EXHIBIT 1")), None);
         assert_eq!(
             suggestion("$", Some("EXHIBIT 1")),
             Some("EXHIBIT 1 — Amount".into())
@@ -317,6 +327,15 @@ mod tests {
         );
         assert_eq!(suggestion("as follows", None), None);
         assert_eq!(suggestion("Field", None), None);
+    }
+
+    #[test]
+    fn section_markers_include_long_roman_numerals() {
+        assert!(heading_is_bare_marker("EXHIBIT XI"));
+        assert!(heading_is_bare_marker("EXHIBIT XIII"));
+        assert!(heading_is_bare_marker("Section 3"));
+        assert!(!heading_is_bare_marker("Section 3 — Payment"));
+        assert!(!heading_is_bare_marker("Payment details"));
     }
 
     #[test]

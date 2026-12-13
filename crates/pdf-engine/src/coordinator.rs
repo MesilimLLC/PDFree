@@ -51,25 +51,55 @@ fn emit(shared: &Shared, events: &Sender<Event>, mut event: Event) -> bool {
 // A check or values request that is no longer at the current revision is
 // answered with its old revision, so the UI can request it again. A silent
 // drop would leave its check or values action waiting.
-fn stale_issues(
-    shared: &Shared,
-    events: &Sender<Event>,
-    document: u64,
-    revision: u64,
-    scanned: usize,
-) {
-    emit(
-        shared,
-        events,
-        Event::FormIssues {
-            document,
-            revision,
-            issues: Vec::new(),
-            scanned,
-            complete: false,
-            truncated: false,
-        },
-    );
+fn stale_issues_event(document: u64, revision: u64, scanned: usize) -> Event {
+    Event::FormIssues {
+        document,
+        revision,
+        issues: Vec::new(),
+        scanned,
+        complete: false,
+        truncated: false,
+    }
+}
+
+/// Run one step of a completion check. A stale step returns its last progress
+/// so the UI can retry at the current revision. A finished step returns the
+/// result. A step that read a page returns None and keeps the scan alive.
+fn check_scan_event(
+    doc: &PdfDocument,
+    scan: &mut CheckScan,
+    document_id: u64,
+    current: u64,
+    pages: usize,
+) -> Option<Event> {
+    if scan.document != document_id || scan.revision != current {
+        return Some(stale_issues_event(
+            scan.document,
+            scan.revision,
+            scan.next_page,
+        ));
+    }
+    if scan.truncated || scan.next_page >= pages {
+        return Some(Event::FormIssues {
+            document: scan.document,
+            revision: scan.revision,
+            issues: std::mem::take(&mut scan.issues),
+            scanned: scan.next_page,
+            complete: !scan.failed,
+            truncated: scan.truncated,
+        });
+    }
+    let page = scan.next_page;
+    scan.next_page += 1;
+    match crate::forms::page(doc, page) {
+        Ok(fields) => {
+            scan.issues.extend(viewer_core::page_issues(page, &fields));
+            scan.truncated = scan.issues.len() >= crate::constants::MAX_FORM_ISSUES;
+        }
+        // An unreadable page makes the list a lower bound; report that.
+        Err(_) => scan.failed = true,
+    }
+    None
 }
 
 fn remember_pages(
@@ -1086,7 +1116,7 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                     truncated: false,
                 });
             } else {
-                stale_issues(&shared, &events, id, rev, 0);
+                emit(&shared, &events, stale_issues_event(id, rev, 0));
             }
         }
         if let Some((id, rev)) = pending_values.take()
@@ -1289,38 +1319,11 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
             }
             if let Some(mut scan) = check_scan.take() {
                 let current = journal.as_ref().map_or(0, |h| h.revision());
-                if scan.document != document_id || scan.revision != current {
-                    stale_issues(
-                        &shared,
-                        &events,
-                        scan.document,
-                        scan.revision,
-                        scan.next_page,
-                    );
-                } else if scan.truncated || scan.next_page >= geometry.len() {
-                    emit(
-                        &shared,
-                        &events,
-                        Event::FormIssues {
-                            document: scan.document,
-                            revision: scan.revision,
-                            issues: scan.issues,
-                            scanned: scan.next_page,
-                            complete: !scan.failed,
-                            truncated: scan.truncated,
-                        },
-                    );
+                if let Some(event) =
+                    check_scan_event(doc, &mut scan, document_id, current, geometry.len())
+                {
+                    emit(&shared, &events, event);
                 } else {
-                    let page = scan.next_page;
-                    scan.next_page += 1;
-                    match crate::forms::page(doc, page) {
-                        Ok(fields) => {
-                            scan.issues.extend(viewer_core::page_issues(page, &fields));
-                            scan.truncated = scan.issues.len() >= crate::constants::MAX_FORM_ISSUES;
-                        }
-                        // An unreadable page makes the list a lower bound; report that.
-                        Err(_) => scan.failed = true,
-                    }
                     check_scan = Some(scan);
                 }
             }
@@ -1615,4 +1618,42 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
     }
     drop(lists);
     drop(document);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scan_at_an_old_revision_reports_stale_progress_without_reading_more_pages() {
+        let doc = PdfDocument::new();
+        let mut scan = CheckScan {
+            document: 7,
+            revision: 3,
+            next_page: 2,
+            issues: Vec::new(),
+            failed: false,
+            truncated: false,
+        };
+        let event = check_scan_event(&doc, &mut scan, 7, 4, 10).expect("stale event");
+        match event {
+            Event::FormIssues {
+                document,
+                revision,
+                issues,
+                scanned,
+                complete,
+                truncated,
+            } => {
+                assert_eq!(document, 7);
+                assert_eq!(revision, 3);
+                assert!(issues.is_empty());
+                assert_eq!(scanned, 2);
+                assert!(!complete);
+                assert!(!truncated);
+            }
+            _ => panic!("expected stale form issues"),
+        }
+        assert_eq!(scan.next_page, 2, "a stale scan must not read another page");
+    }
 }

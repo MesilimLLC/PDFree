@@ -85,31 +85,40 @@ fn flattened_operating_agreement_blanks_are_detected() {
     // Every line takes the Address caption of its block and stays ungrouped.
     assert_eq!(label("Address"), 6);
 
-    // The capital-contributions table has no printed column header. Its
-    // lead-in sentence names the text and amount columns, so the rows do not
-    // repeat the section title. The inline total keeps the section title and
-    // its review mark.
+    // The capital-contributions table has no printed row labels. Its lead-in
+    // names the text and amount columns, and the currency mark names the
+    // amount. Each row takes a Contribution number so its two cells stay
+    // together. The inline total keeps the section title and its review mark.
     let on_five = fields
         .iter()
         .filter(|f| f.spec.page == 5)
         .collect::<Vec<_>>();
+    let capital = on_five
+        .iter()
+        .filter(|f| {
+            viewer_core::sections::split(&f.spec.label).is_some_and(|(row, column)| {
+                row.starts_with("Contribution ") && matches!(column, "Description" | "Amount")
+            })
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(capital.len(), 18, "{capital:#?}");
     assert_eq!(
-        on_five
+        capital
             .iter()
-            .filter(|f| f.spec.label == "Description")
+            .filter(|f| f.spec.label.ends_with("· Description"))
             .count(),
         9
     );
     assert_eq!(
-        on_five.iter().filter(|f| f.spec.label == "Amount").count(),
+        capital
+            .iter()
+            .filter(|f| f.spec.label.ends_with("· Amount"))
+            .count(),
         9
     );
     assert!(
-        on_five
-            .iter()
-            .filter(|f| f.spec.label == "Description" || f.spec.label == "Amount")
-            .all(|f| !f.spec.review),
-        "named rows must not need review: {on_five:#?}"
+        capital.iter().all(|f| !f.spec.review),
+        "named rows must not need review: {capital:#?}"
     );
     assert_eq!(
         on_five
