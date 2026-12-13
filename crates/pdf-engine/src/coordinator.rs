@@ -160,8 +160,8 @@ struct ReviewScan {
     revision: u64,
     next_page: usize,
     count: usize,
-    // Specs for the form-panel field browser.
-    catalog: Vec<viewer_core::FieldSpec>,
+    // Fields for the form-panel field browser.
+    catalog: Vec<viewer_core::FormField>,
     // A page could not be read, so `count` and `catalog` are only a lower bound.
     failed: bool,
 }
@@ -1356,7 +1356,7 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                     match crate::forms::page(doc, page) {
                         Ok(fields) => {
                             scan.count += fields.iter().filter(|f| f.spec.review).count();
-                            scan.catalog.extend(fields.into_iter().map(|f| f.spec));
+                            scan.catalog.extend(fields);
                         }
                         // An unreadable page (for example one over the widget limit) makes
                         // the total a lower bound; report that instead of an exact count.

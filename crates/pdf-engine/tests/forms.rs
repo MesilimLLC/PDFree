@@ -421,8 +421,8 @@ fn review_count_scans_the_whole_document_for_the_requested_revision() {
             assert_eq!(revision, rev);
             assert_eq!(count, 1);
             assert_eq!(catalog.len(), 2);
-            assert!(catalog.iter().any(|spec| spec.label == "flagged"));
-            assert!(catalog.iter().any(|spec| spec.label == "plain"));
+            assert!(catalog.iter().any(|field| field.spec.label == "flagged"));
+            assert!(catalog.iter().any(|field| field.spec.label == "plain"));
             assert!(complete, "every page was readable");
         }
         _ => unreachable!(),

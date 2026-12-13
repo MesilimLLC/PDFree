@@ -173,7 +173,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .select()?;
-    let ui = AppWindow::new()?;
+    let ui = app::new_window()?;
     trace.event("window_created", serde_json::json!({}));
     // Restore remembered sidebar layout and colour scheme before first show.
     let saved_settings = std::rc::Rc::new(std::cell::RefCell::new(settings::load()));

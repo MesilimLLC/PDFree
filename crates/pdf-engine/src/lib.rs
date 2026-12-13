@@ -199,8 +199,8 @@ pub enum Event {
         document: u64,
         revision: u64,
         count: usize,
-        /// Specs for the form-panel field browser, in document order.
-        catalog: Vec<viewer_core::FieldSpec>,
+        /// Fields for the form-panel field browser, in document order.
+        catalog: Vec<viewer_core::FormField>,
         /// False when a page could not be read, so `count` and `catalog` are
         /// only a lower bound.
         complete: bool,

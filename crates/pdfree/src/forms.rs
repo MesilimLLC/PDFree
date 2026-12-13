@@ -2,7 +2,7 @@ use super::State;
 use crate::{AppWindow, FormBrowserRow, FormIssueRow, FormOption, FormSurface, FormText};
 use pdf_engine::{EditCommand, Event};
 use slint::{ComponentHandle, ModelRc, VecModel};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use viewer_core::{
     FieldKind, FieldRef, FieldSpec, FormEdit, FormField, FormIssue, FormProblem, FormValue, Layout,
@@ -21,10 +21,6 @@ const MAX_ISSUE_ROWS: usize = 50;
 // A values file is a small data file. Reading a larger one on the UI thread
 // would freeze the window.
 const MAX_VALUES_FILE_BYTES: u64 = 4 * 1024 * 1024;
-
-fn check_action_label(locale: viewer_core::Locale, action: Option<&str>) -> &'static str {
-    crate::i18n::action_label(locale, action)
-}
 
 fn issue_detail(locale: viewer_core::Locale, issue: &FormIssue) -> String {
     match issue.problem {
@@ -241,6 +237,65 @@ fn field_word(copy: &FormText, n: usize) -> &str {
     }
 }
 
+/// Use the field's label, then its stable name, then a translated fallback so
+/// assistive technology never receives an empty field name.
+fn field_label<'a>(label: &'a str, name: &'a str, fallback: &'a str) -> &'a str {
+    if !label.trim().is_empty() {
+        label
+    } else if !name.trim().is_empty() {
+        name
+    } else {
+        fallback
+    }
+}
+
+fn field_blank(field: &FormField) -> bool {
+    field.is_empty() || field.value.text().trim().is_empty()
+}
+
+fn radio_group_key(spec: &FieldSpec) -> Option<String> {
+    (spec.kind == FieldKind::Radio && !spec.group.trim().is_empty()).then(|| spec.group.clone())
+}
+
+/// A radio group is one answer. Any chosen member fills every option in it.
+fn answered_radio_groups(fields: &[FormField]) -> BTreeSet<String> {
+    fields
+        .iter()
+        .filter(|field| !field_blank(field))
+        .filter_map(|field| radio_group_key(&field.spec))
+        .collect()
+}
+
+/// True when the Empty filter should include this field.
+fn blank_for_empty_filter(field: &FormField, answered: &BTreeSet<String>) -> bool {
+    if let Some(key) = radio_group_key(&field.spec) {
+        !answered.contains(&key)
+    } else {
+        field_blank(field)
+    }
+}
+
+fn short_text(text: &str) -> String {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = text.chars();
+    let mut short = chars.by_ref().take(28).collect::<String>();
+    if chars.next().is_some() {
+        short.push('…');
+    }
+    short
+}
+
+/// Show a short single-line value, or a translated marker for a blank field.
+fn browser_value(copy: &FormText, field: &FormField) -> (String, bool) {
+    if field_blank(field) {
+        (copy.field_blank.to_string(), true)
+    } else if field.password {
+        (copy.field_hidden.to_string(), false)
+    } else {
+        (short_text(&field.value.text()), false)
+    }
+}
+
 /// List a few problem rows and count the rest.
 fn sample(problems: &[viewer_core::SheetProblem]) -> String {
     const SHOWN: usize = 4;
@@ -298,6 +353,19 @@ fn import_report(plan: &viewer_core::SheetImport, truncated: bool, complete: boo
 /// Position of a field kind in the panel's kind list.
 fn kind_index(kind: FieldKind) -> i32 {
     FieldKind::ALL.iter().position(|k| *k == kind).unwrap_or(0) as i32
+}
+
+/// Last choice in the Type filter: both signature kinds together.
+const KIND_FILTER_SIGNATURES: i32 = FieldKind::ALL.len() as i32 + 1;
+
+fn kind_matches_filter(kind: FieldKind, filter: i32) -> bool {
+    filter <= 0
+        || (filter == KIND_FILTER_SIGNATURES
+            && matches!(
+                kind,
+                FieldKind::VisualSignature | FieldKind::DigitalSignature
+            ))
+        || kind_index(kind) + 1 == filter
 }
 
 #[derive(Clone)]
@@ -371,9 +439,9 @@ pub(crate) struct Forms {
     field_map_save: Option<PathBuf>,
     field_map_load: Option<Vec<FieldSpec>>,
     field_map_stale: bool,
-    // Whole-document field specs from the review scan. The browser can search
-    // and group fields on pages that are not loaded in the viewer.
-    browser: Vec<FieldSpec>,
+    // Whole-document fields from the review scan, keyed by field identity.
+    // The key keeps radio members apart, and each field keeps its last value.
+    browser: BTreeMap<FieldRef, FormField>,
     browser_loaded: bool,
     browser_partial: bool,
     // A browser target chosen while a draft was being saved. The edit clears
@@ -402,6 +470,8 @@ impl State {
         ui.set_form_name("".into());
         ui.set_form_edit_index(-1);
         ui.set_form_edit_focus_pending(false);
+        ui.set_form_value_focus_pending(false);
+        ui.set_form_list_focus(false);
         ui.set_form_surfaces(ModelRc::default());
         ui.set_form_issues(ModelRc::default());
         ui.set_form_check_summary("".into());
@@ -410,22 +480,73 @@ impl State {
         ui.set_form_browser_rows(ModelRc::default());
         ui.set_form_browser_query("".into());
         ui.set_form_browser_filter(0);
+        ui.set_form_browser_kind(0);
         ui.set_form_browser_group(FORM_BROWSER_GROUP_SECTION);
         ui.set_form_browser_summary("".into());
         ui.set_can_form(false);
         ui.set_has_form(false);
         ui.set_can_edit_forms(false);
     }
-    fn browser_source(&self) -> Vec<FieldSpec> {
+    /// Once the review scan has loaded, the catalog is the only value source.
+    fn browser_source(&self) -> Vec<FormField> {
         if self.forms.browser_loaded {
-            self.forms.browser.clone()
+            self.forms.browser.values().cloned().collect()
         } else {
-            self.forms
-                .records
-                .values()
-                .flatten()
-                .map(|f| f.spec.clone())
-                .collect()
+            self.forms.records.values().flatten().cloned().collect()
+        }
+    }
+    /// Copy loaded page records into the catalog. Inserting also keeps a field
+    /// that a partial review scan has not listed yet.
+    fn remember_values(&mut self) {
+        for record in self.forms.records.values().flatten() {
+            self.forms.browser.insert(record.id, record.clone());
+        }
+    }
+    /// Keep the catalog value current as soon as an edit is submitted.
+    fn remember_edit_value(&mut self, id: FieldRef, value: &FormValue) {
+        if !self.forms.browser_loaded {
+            return;
+        }
+        let Some(record) = self
+            .forms
+            .records
+            .values()
+            .flatten()
+            .find(|field| field.id == id)
+        else {
+            return;
+        };
+        if let Some(field) = self.forms.browser.get_mut(&record.id) {
+            field.value = value.clone();
+        }
+    }
+    /// Add new catalog fields and refresh metadata. Keep values already known
+    /// from edits or loaded pages, because a review scan can be older.
+    fn merge_browser_catalog(&mut self, catalog: &[FormField]) {
+        let merged = catalog
+            .iter()
+            .cloned()
+            .map(|mut field| {
+                if self.forms.browser_loaded
+                    && let Some(current) = self.forms.browser.get(&field.id)
+                {
+                    field.value = current.value.clone();
+                }
+                (field.id, field)
+            })
+            .collect::<BTreeMap<_, _>>();
+        self.forms.browser = merged;
+        self.remember_values();
+    }
+    fn remember_edit(&mut self, edit: &FormEdit) {
+        match edit {
+            FormEdit::SetValue { id, value } => self.remember_edit_value(*id, value),
+            FormEdit::SetValues(values) => {
+                for value in values {
+                    self.remember_edit_value(value.id, &value.value);
+                }
+            }
+            _ => {}
         }
     }
     fn selected_form(&self) -> Option<FormField> {
@@ -488,7 +609,7 @@ impl State {
         ui.set_form_issues(ModelRc::default());
         let locale = crate::i18n::locale_for_index(ui.get_form_locale());
         ui.set_form_check_action(
-            check_action_label(locale, self.forms.check_action.as_deref()).into(),
+            crate::i18n::action_label(locale, self.forms.check_action.as_deref()).into(),
         );
         ui.set_form_check_summary(
             crate::i18n::status(locale, "Checking every page for missing or invalid fields…")
@@ -508,15 +629,7 @@ impl State {
             .map(|(index, issue)| {
                 let locale = crate::i18n::locale_for_index(ui.get_form_locale());
                 let copy = crate::i18n::text(locale);
-                let name = if issue.label.trim().is_empty() {
-                    if issue.name.trim().is_empty() {
-                        copy.field_fallback.as_str()
-                    } else {
-                        issue.name.as_str()
-                    }
-                } else {
-                    issue.label.as_str()
-                };
+                let name = field_label(&issue.label, &issue.name, copy.field_fallback.as_str());
                 FormIssueRow {
                     index: index as i32,
                     title: format!("{}{} · {name}", copy.page_prefix, issue.page + 1).into(),
@@ -531,49 +644,66 @@ impl State {
         let copy = crate::i18n::text(locale);
         let all = self.browser_source();
         let total = all.len();
+        let mut kind_counts = [0usize; FieldKind::ALL.len()];
+        for field in &all {
+            kind_counts[kind_index(field.spec.kind) as usize] += 1;
+        }
+        ui.set_form_kind_filter_labels(ModelRc::new(VecModel::from(
+            crate::i18n::kind_filter_labels(&copy, &kind_counts),
+        )));
         let query = ui.get_form_browser_query().trim().to_lowercase();
         let filter = ui.get_form_browser_filter();
+        let answered_radio = if filter == 1 {
+            answered_radio_groups(&all)
+        } else {
+            BTreeSet::new()
+        };
+        let kind_filter = ui.get_form_browser_kind();
         let group = ui.get_form_browser_group();
-        let mut shown = all
-            .into_iter()
-            .enumerate()
-            .filter(|(_, spec)| {
-                let label = if spec.label.trim().is_empty() {
-                    spec.name.as_str()
-                } else {
-                    spec.label.as_str()
-                };
-                let matches_query = query.is_empty() || label.to_lowercase().contains(&query);
-                let matches_filter = match filter {
-                    1 => spec.review,
-                    2 => spec.required,
-                    _ => true,
-                };
-                matches_query && matches_filter
-            })
-            .collect::<Vec<_>>();
         let section_of = |spec: &FieldSpec| {
             viewer_core::sections::split(&spec.label)
                 .map(|(section, _)| section.to_string())
                 .unwrap_or_default()
         };
+        let mut shown = all
+            .into_iter()
+            .enumerate()
+            .filter(|(_, field)| {
+                let spec = &field.spec;
+                let label = field_label(&spec.label, &spec.name, copy.field_fallback.as_str());
+                let section = section_of(spec);
+                let matches_query = query.is_empty()
+                    || label.to_lowercase().contains(&query)
+                    || spec.name.to_lowercase().contains(&query)
+                    || section.to_lowercase().contains(&query);
+                let matches_filter = match filter {
+                    1 => blank_for_empty_filter(field, &answered_radio),
+                    2 => spec.review,
+                    3 => spec.required,
+                    _ => true,
+                };
+                let matches_kind = kind_matches_filter(spec.kind, kind_filter);
+                matches_query && matches_filter && matches_kind
+            })
+            .collect::<Vec<_>>();
         if group == 1 {
             shown.sort_by(|(_, a), (_, b)| {
-                section_of(a)
+                section_of(&a.spec)
                     .to_lowercase()
-                    .cmp(&section_of(b).to_lowercase())
-                    .then(a.page.cmp(&b.page))
-                    .then(a.rect.top.total_cmp(&b.rect.top))
-                    .then(a.rect.left.total_cmp(&b.rect.left))
-                    .then(a.name.cmp(&b.name))
+                    .cmp(&section_of(&b.spec).to_lowercase())
+                    .then(a.spec.page.cmp(&b.spec.page))
+                    .then(a.spec.rect.top.total_cmp(&b.spec.rect.top))
+                    .then(a.spec.rect.left.total_cmp(&b.spec.rect.left))
+                    .then(a.spec.name.cmp(&b.spec.name))
             });
         } else {
             shown.sort_by(|(_, a), (_, b)| {
-                a.page
-                    .cmp(&b.page)
-                    .then(a.rect.top.total_cmp(&b.rect.top))
-                    .then(a.rect.left.total_cmp(&b.rect.left))
-                    .then(a.name.cmp(&b.name))
+                a.spec
+                    .page
+                    .cmp(&b.spec.page)
+                    .then(a.spec.rect.top.total_cmp(&b.spec.rect.top))
+                    .then(a.spec.rect.left.total_cmp(&b.spec.rect.left))
+                    .then(a.spec.name.cmp(&b.spec.name))
             });
         }
         let key_of = |spec: &FieldSpec| {
@@ -584,15 +714,16 @@ impl State {
             }
         };
         let mut group_counts: BTreeMap<String, usize> = BTreeMap::new();
-        for (_, spec) in &shown {
-            *group_counts.entry(key_of(spec)).or_default() += 1;
+        for (_, field) in &shown {
+            *group_counts.entry(key_of(&field.spec)).or_default() += 1;
         }
         let selected = self
             .selected_form()
             .map(|field| (field.spec.page, field.spec.name));
         let mut rows = Vec::new();
         let mut last_group: Option<String> = None;
-        for (_, spec) in &shown {
+        for (_, field) in &shown {
+            let spec = &field.spec;
             let key = key_of(spec);
             if last_group.as_deref() != Some(key.as_str()) {
                 let title = if group == 1 {
@@ -612,20 +743,14 @@ impl State {
                     name: "".into(),
                     title: format!("{title} · {count} {}", field_word(&copy, count)).into(),
                     detail: "".into(),
+                    value: "".into(),
+                    blank: false,
                     selected: false,
                     review: false,
                 });
                 last_group = Some(key);
             }
-            let label = if spec.label.trim().is_empty() {
-                if spec.name.trim().is_empty() {
-                    copy.field_fallback.to_string()
-                } else {
-                    spec.name.clone()
-                }
-            } else {
-                spec.label.clone()
-            };
+            let label = field_label(&spec.label, &spec.name, copy.field_fallback.as_str());
             let mut details = Vec::new();
             if group == 1 {
                 details.push(format!("{}{}", copy.page_prefix, spec.page + 1));
@@ -642,12 +767,15 @@ impl State {
             if spec.review {
                 details.push(copy.field_review.to_string());
             }
+            let (value, blank) = browser_value(&copy, field);
             rows.push(FormBrowserRow {
                 kind: 1,
                 page: spec.page as i32,
                 name: spec.name.clone().into(),
                 title: label.into(),
                 detail: details.join(" · ").into(),
+                value: value.into(),
+                blank,
                 selected: selected
                     .as_ref()
                     .is_some_and(|(page, name)| *page == spec.page && name == &spec.name),
@@ -698,7 +826,8 @@ impl State {
         let Some(spec) = self
             .browser_source()
             .into_iter()
-            .find(|spec| spec.page == page as usize && spec.name == name)
+            .find(|field| field.spec.page == page as usize && field.spec.name == name)
+            .map(|field| field.spec)
         else {
             return;
         };
@@ -725,9 +854,15 @@ impl State {
                 widget: None,
                 reveal: true,
             });
+            let copy = crate::i18n::text(crate::i18n::locale_for_index(ui.get_form_locale()));
             self.form_error(
                 ui,
-                format!("Page {} · loading the selected field…", spec.page + 1),
+                format!(
+                    "{}{} · {}",
+                    copy.page_prefix,
+                    spec.page + 1,
+                    copy.loading_field
+                ),
             );
         }
         self.form_zoom_to(ui, spec.page, spec.rect);
@@ -808,6 +943,7 @@ impl State {
         self.forms.wanted.clear();
         ui.set_form_browser_query("".into());
         ui.set_form_browser_filter(0);
+        ui.set_form_browser_kind(0);
         ui.set_form_browser_group(FORM_BROWSER_GROUP_SECTION);
         self.rebuild_browser(ui);
         self.form_error(ui, "Fix the listed fields, then run the action again.");
@@ -842,9 +978,15 @@ impl State {
         });
         self.navigate(ui, issue.page);
         self.forms.wanted.clear();
+        let copy = crate::i18n::text(crate::i18n::locale_for_index(ui.get_form_locale()));
         self.form_error(
             ui,
-            format!("Page {} · loading the selected field…", issue.page + 1),
+            format!(
+                "{}{} · {}",
+                copy.page_prefix,
+                issue.page + 1,
+                copy.loading_field
+            ),
         );
     }
     pub fn take_certificate_request(&mut self) -> Option<u64> {
@@ -1068,8 +1210,11 @@ impl State {
     }
     fn form_submit(&mut self, ui: &AppWindow, edit: FormEdit) {
         if !ui.get_file_busy() {
+            let remember = edit.clone();
             self.submit_edit(ui, EditCommand::Form(edit));
-            if !ui.get_file_busy() {
+            if ui.get_file_busy() {
+                self.remember_edit(&remember);
+            } else {
                 // The edit did not start, so no selection will be restored.
                 self.forms.pending = None;
             }
@@ -1202,9 +1347,11 @@ impl State {
         s.group = ui.get_form_group().to_string();
         s.date_format = ui.get_form_date().to_string();
         s.number_format = ui.get_form_number_format().to_string();
-        s.currency = match ui.get_form_currency().as_str() {
-            "" | "No currency" | "Sin moneda" => String::new(),
-            currency => currency.to_string(),
+        let currency = ui.get_form_currency();
+        s.currency = if currency.is_empty() || crate::i18n::is_currency_none(currency.as_str()) {
+            String::new()
+        } else {
+            currency.to_string()
         };
         s.decimals = ui
             .get_form_decimals()
@@ -1260,10 +1407,7 @@ impl State {
                 ui.set_form_date(locale.date_format().into());
                 ui.set_form_number_format(locale.number_format().into());
                 ui.set_form_currency(crate::i18n::text(locale).currency_none);
-            } else if matches!(
-                ui.get_form_currency().as_str(),
-                "No currency" | "Sin moneda"
-            ) {
+            } else if crate::i18n::is_currency_none(ui.get_form_currency().as_str()) {
                 ui.set_form_currency(crate::i18n::text(locale).currency_none);
             }
             self.rebuild_browser(ui);
@@ -1430,6 +1574,7 @@ impl State {
                     ui.set_form_selected(false);
                     ui.set_form_browser_query("".into());
                     ui.set_form_browser_filter(0);
+                    ui.set_form_browser_kind(0);
                     ui.set_form_browser_group(FORM_BROWSER_GROUP_SECTION);
                 }
                 ui.set_form_mode(1);
@@ -1755,6 +1900,34 @@ impl State {
         // is created during this update, `init` consumes this flag once.
         let edit_focus = reveal && ui.get_form_mode() == 1 && f.editable && f.spec.kind.is_text();
         ui.set_form_edit_focus_pending(edit_focus);
+        let value_focus = reveal
+            && ui.get_form_mode() == 1
+            && f.editable
+            && matches!(
+                f.spec.kind,
+                FieldKind::Checkbox | FieldKind::Radio | FieldKind::Dropdown | FieldKind::List
+            );
+        // A value change rebuilds the same selected field. Keep any focus
+        // request set before the callback.
+        if changed || !ui.get_form_value_focus_pending() {
+            ui.set_form_value_focus_pending(value_focus);
+        }
+        if changed {
+            // An edit rebuild restores the same field with reveal=false. Keep
+            // the option the keyboard reached; a new selection starts at 0.
+            if reveal || f.spec.kind != FieldKind::List {
+                ui.set_form_value_focus_index(0);
+            } else {
+                let last = f.spec.options.len().saturating_sub(1) as i32;
+                ui.set_form_value_focus_index(ui.get_form_value_focus_index().min(last));
+            }
+            if value_focus {
+                ui.set_form_list_focus(f.spec.kind == FieldKind::List);
+            } else if reveal || f.spec.kind != FieldKind::List {
+                // An internal reselect after an edit keeps list focus.
+                ui.set_form_list_focus(false);
+            }
+        }
         ui.set_form_password(f.password);
         ui.set_form_draw(false);
         let kind = kind_index(f.spec.kind);
@@ -1817,6 +1990,12 @@ impl State {
                 })
                 .collect::<Vec<_>>(),
         )));
+        // The option rows were just rebuilt. Ask the persistent list scope for
+        // focus again after the change, not during the old key event.
+        if ui.get_form_list_focus() {
+            let request = ui.get_form_list_focus_request() + 1;
+            ui.set_form_list_focus_request(request);
+        }
         self.form_error(
             ui,
             if !f.reason.is_empty() {
@@ -1824,12 +2003,11 @@ impl State {
             } else if f.spec.review {
                 "Review this detected field: check its name and type, then confirm.".into()
             } else {
+                let copy = crate::i18n::text(locale);
                 format!(
-                    "{} · page {}",
-                    crate::i18n::kind_label(
-                        crate::i18n::locale_for_index(ui.get_form_locale()),
-                        f.spec.kind
-                    ),
+                    "{} · {}{}",
+                    crate::i18n::kind_label(locale, f.spec.kind),
+                    copy.page_prefix,
                     f.spec.page + 1
                 )
             },
@@ -2655,7 +2833,7 @@ impl State {
                     ui.set_form_issues(ModelRc::default());
                     ui.set_form_issue_focus(-1);
                     ui.set_form_check_action(
-                        check_action_label(
+                        crate::i18n::action_label(
                             crate::i18n::locale_for_index(ui.get_form_locale()),
                             self.forms.check_action.as_deref(),
                         )
@@ -2704,7 +2882,7 @@ impl State {
                 self.forms.check_action = held;
                 ui.set_file_message("".into());
                 ui.set_form_check_action(
-                    check_action_label(
+                    crate::i18n::action_label(
                         crate::i18n::locale_for_index(ui.get_form_locale()),
                         self.forms.check_action.as_deref(),
                     )
@@ -2740,7 +2918,7 @@ impl State {
             } if *document == self.document.document && *revision == self.editor.revision => {
                 ui.set_form_review_count(*count as i32);
                 ui.set_form_review_partial(!*complete);
-                self.forms.browser = catalog.clone();
+                self.merge_browser_catalog(catalog);
                 self.forms.browser_loaded = true;
                 self.forms.browser_partial = !*complete;
                 self.rebuild_browser(ui);
@@ -2756,6 +2934,7 @@ impl State {
                 && self.forms.wanted.contains(page) =>
             {
                 self.forms.records.insert(*page, fields.clone());
+                self.remember_values();
                 if !self.forms.browser_loaded {
                     self.rebuild_browser(ui);
                 }
@@ -2895,6 +3074,7 @@ impl State {
             wanted.push(page);
         }
         if wanted != self.forms.wanted {
+            self.remember_values();
             let selected_page = self.forms.selected.map(|id| id.page);
             self.forms
                 .records
@@ -2947,6 +3127,7 @@ impl State {
         ui.set_form_edit_y(selected.map_or(0., |s| s.2));
         ui.set_form_edit_w(selected.map_or(0., |s| s.3));
         ui.set_form_edit_h(selected.map_or(0., |s| s.4));
+        let copy = crate::i18n::text(crate::i18n::locale_for_index(ui.get_form_locale()));
         let surfaces = self
             .forms
             .records
@@ -2967,7 +3148,8 @@ impl State {
                     y: p.y + r.top * scale,
                     w: (r.right - r.left) * scale,
                     h: (r.bottom - r.top) * scale,
-                    label: f.spec.label.as_str().into(),
+                    label: field_label(&f.spec.label, &f.spec.name, copy.field_fallback.as_str())
+                        .into(),
                     selected: Some(f.id) == self.forms.selected,
                     review: f.spec.review,
                     kind: kind_index(f.spec.kind),
@@ -3080,6 +3262,162 @@ mod field_map_tests {
             "{text}"
         );
         assert!(!text.contains("did not match"), "{text}");
+    }
+
+    #[test]
+    fn type_filter_matches_one_kind_and_both_signature_kinds() {
+        assert!(kind_matches_filter(FieldKind::Text, 0));
+        for (i, kind) in FieldKind::ALL.iter().enumerate() {
+            let filter = i as i32 + 1;
+            assert!(kind_matches_filter(*kind, filter));
+            for other in FieldKind::ALL.iter().filter(|other| *other != kind) {
+                assert!(!kind_matches_filter(*other, filter));
+            }
+        }
+        assert!(kind_matches_filter(
+            FieldKind::VisualSignature,
+            KIND_FILTER_SIGNATURES
+        ));
+        assert!(kind_matches_filter(
+            FieldKind::DigitalSignature,
+            KIND_FILTER_SIGNATURES
+        ));
+        assert!(!kind_matches_filter(
+            FieldKind::Text,
+            KIND_FILTER_SIGNATURES
+        ));
+        assert!(!kind_matches_filter(FieldKind::Text, 99));
+    }
+
+    #[test]
+    fn browser_values_stay_short_and_single_line() {
+        assert_eq!(short_text(" one\n  two "), "one two");
+        let short = short_text(&"a".repeat(40));
+        assert_eq!(short.chars().count(), 29);
+        assert!(short.ends_with('…'));
+    }
+
+    #[test]
+    fn empty_filter_treats_an_answered_radio_group_as_filled() {
+        let radio = |label: &str, value: &str, group: &str| FormField {
+            id: FieldRef {
+                field: 1,
+                widget: 1,
+                page: 0,
+            },
+            spec: FieldSpec {
+                page: 0,
+                name: group.into(),
+                label: label.into(),
+                kind: FieldKind::Radio,
+                rect: TextRect {
+                    left: 20.,
+                    top: 20.,
+                    right: 36.,
+                    bottom: 36.,
+                },
+                required: false,
+                read_only: false,
+                options: vec![],
+                group: group.into(),
+                review: false,
+                date_format: "YYYY-MM-DD".into(),
+                number_format: "1,234.56".into(),
+                currency: String::new(),
+                decimals: 2,
+            },
+            value: FormValue::Text(value.into()),
+            export_values: vec![label.into()],
+            export_value: label.into(),
+            editable: true,
+            signable: false,
+            authorable: false,
+            reason: String::new(),
+            detection: None,
+            password: false,
+            multi_select: false,
+        };
+        let yes = radio("Yes", "Yes", "choice");
+        let no = radio("No", "Off", "choice");
+        let mut far = radio("Maybe", "Off", "choice");
+        far.spec.page = 1;
+        let other = radio("Other", "Off", "other");
+        let answered =
+            answered_radio_groups(&[yes.clone(), no.clone(), far.clone(), other.clone()]);
+        assert!(!blank_for_empty_filter(&yes, &answered));
+        assert!(
+            !blank_for_empty_filter(&no, &answered),
+            "an unchosen member of an answered group is not a separate blank field"
+        );
+        assert!(
+            !blank_for_empty_filter(&far, &answered),
+            "a group stays filled across pages"
+        );
+        assert!(
+            blank_for_empty_filter(&other, &answered),
+            "an unanswered group is still blank"
+        );
+
+        let unanswered = answered_radio_groups(&[no.clone(), far.clone(), other.clone()]);
+        assert!(blank_for_empty_filter(&no, &unanswered));
+        assert!(blank_for_empty_filter(&far, &unanswered));
+        assert!(blank_for_empty_filter(&other, &unanswered));
+
+        let mut text = yes;
+        text.spec.kind = FieldKind::Text;
+        text.spec.group.clear();
+        text.value = FormValue::Text("  ".into());
+        assert!(
+            blank_for_empty_filter(&text, &answered),
+            "the radio rule must not change a blank text field"
+        );
+    }
+
+    #[test]
+    fn password_browser_values_are_hidden() {
+        let copy = crate::i18n::text(viewer_core::Locale::EnUs);
+        let field = FormField {
+            id: FieldRef {
+                field: 1,
+                widget: 1,
+                page: 0,
+            },
+            spec: FieldSpec {
+                page: 0,
+                name: "secret".into(),
+                label: "Secret".into(),
+                kind: FieldKind::Text,
+                rect: TextRect {
+                    left: 20.,
+                    top: 20.,
+                    right: 180.,
+                    bottom: 44.,
+                },
+                required: false,
+                read_only: false,
+                options: vec![],
+                group: String::new(),
+                review: false,
+                date_format: "YYYY-MM-DD".into(),
+                number_format: "1,234.56".into(),
+                currency: String::new(),
+                decimals: 2,
+            },
+            value: FormValue::Text("secret value".into()),
+            export_values: vec![],
+            export_value: String::new(),
+            editable: true,
+            signable: false,
+            authorable: false,
+            reason: String::new(),
+            detection: None,
+            password: true,
+            multi_select: false,
+        };
+        assert_eq!(browser_value(&copy, &field), ("Hidden".into(), false));
+        let mut blank = field;
+        blank.value = FormValue::Text(String::new());
+        assert_eq!(browser_value(&copy, &blank), ("Blank".into(), true));
     }
 
     #[test]

@@ -3,6 +3,7 @@
 //! Values and format names stay in the PDF's own metadata; this module only
 //! changes what the panel shows and what assistive technology announces.
 use crate::{AppWindow, FormText};
+use slint::SharedString;
 use viewer_core::{FieldKind, Locale};
 
 /// Languages offered in the panel. More locale formats exist in viewer-core,
@@ -18,6 +19,22 @@ pub fn locale_for_index(index: i32) -> Locale {
 
 pub fn apply(ui: &AppWindow, locale: Locale) {
     ui.set_form_text(text(locale));
+}
+
+/// Apply both the panel copy and the locale defaults for new fields.
+pub fn apply_defaults(ui: &AppWindow, locale: Locale) {
+    apply(ui, locale);
+    ui.set_form_number_format(locale.number_format().into());
+    ui.set_form_date(locale.date_format().into());
+    ui.set_form_currency(text(locale).currency_none);
+}
+
+/// A saved field with no currency stores an empty string, but the panel shows
+/// a translated "no currency" choice. Recognize either language's label.
+pub fn is_currency_none(value: &str) -> bool {
+    UI_LOCALES
+        .iter()
+        .any(|&locale| text(locale).currency_none.as_str() == value)
 }
 
 pub fn problem_label(locale: Locale, problem: viewer_core::FormProblem) -> &'static str {
@@ -210,20 +227,53 @@ pub fn status(locale: Locale, message: &str) -> String {
 
 /// Translated field-type name for panel status text. PDF metadata keeps the
 /// stable English name from `FieldKind::label`.
-pub fn kind_label(locale: Locale, kind: FieldKind) -> slint::SharedString {
-    let text = text(locale);
+pub fn kind_label(locale: Locale, kind: FieldKind) -> SharedString {
+    kind_name(kind, &text(locale))
+}
+
+fn kind_name(kind: FieldKind, copy: &FormText) -> SharedString {
     match kind {
-        FieldKind::Text => text.kind_text,
-        FieldKind::Multiline => text.kind_multiline,
-        FieldKind::Date => text.kind_date,
-        FieldKind::Number => text.kind_number,
-        FieldKind::Checkbox => text.kind_checkbox,
-        FieldKind::Radio => text.kind_radio,
-        FieldKind::Dropdown => text.kind_dropdown,
-        FieldKind::List => text.kind_list,
-        FieldKind::VisualSignature => text.kind_visual_signature,
-        FieldKind::DigitalSignature => text.kind_digital_signature,
+        FieldKind::Text => copy.kind_text.clone(),
+        FieldKind::Multiline => copy.kind_multiline.clone(),
+        FieldKind::Date => copy.kind_date.clone(),
+        FieldKind::Number => copy.kind_number.clone(),
+        FieldKind::Checkbox => copy.kind_checkbox.clone(),
+        FieldKind::Radio => copy.kind_radio.clone(),
+        FieldKind::Dropdown => copy.kind_dropdown.clone(),
+        FieldKind::List => copy.kind_list.clone(),
+        FieldKind::VisualSignature => copy.kind_visual_signature.clone(),
+        FieldKind::DigitalSignature => copy.kind_digital_signature.clone(),
     }
+}
+
+/// One ordered list for the Type ComboBox: each kind in `FieldKind::ALL` order,
+/// framed by All types and All signatures. Counts follow `FieldKind::ALL`.
+pub(crate) fn kind_filter_labels(
+    copy: &FormText,
+    counts: &[usize; FieldKind::ALL.len()],
+) -> Vec<SharedString> {
+    let total: usize = counts.iter().sum();
+    let signatures = FieldKind::ALL
+        .iter()
+        .enumerate()
+        .filter(|(_, kind)| {
+            matches!(
+                kind,
+                FieldKind::VisualSignature | FieldKind::DigitalSignature
+            )
+        })
+        .map(|(index, _)| counts[index])
+        .sum::<usize>();
+    let mut labels = Vec::with_capacity(FieldKind::ALL.len() + 2);
+    labels.push(format!("{} ({total})", copy.types_all).into());
+    labels.extend(
+        FieldKind::ALL
+            .iter()
+            .enumerate()
+            .map(|(index, kind)| format!("{} ({})", kind_name(*kind, copy), counts[index]).into()),
+    );
+    labels.push(format!("{} ({signatures})", copy.types_signatures).into());
+    labels
 }
 
 pub fn text(locale: Locale) -> FormText {
@@ -232,7 +282,7 @@ pub fn text(locale: Locale) -> FormText {
             title: "Formulario".into(),
             close: "Cerrar el panel del formulario".into(),
             language: "Idioma".into(),
-            help: "Haga clic en un campo de la página y escriba. Tab pasa al campo siguiente. Ctrl+Mayús+C comprueba el formulario.".into(),
+            help: "Haga clic en un campo de la página y escriba. En una lista, Tab y las flechas mueven entre opciones. En otros campos, Tab pasa al campo siguiente. F6 cambia entre la página y este panel. Ctrl+Mayús+C comprueba el formulario.".into(),
             check_form: "Comprobar formulario".into(),
             check_form_name: "Comprobar campos obligatorios o no válidos".into(),
             cancel: "Cancelar".into(),
@@ -296,6 +346,7 @@ pub fn text(locale: Locale) -> FormText {
             review_partial_many: "Al menos ".into(),
             field_prefix: "Campo del formulario: ".into(),
             review_suffix: "necesita revisión".into(),
+            review_badge: "Revisar".into(),
             value_for: "Valor de ".into(),
             password_for: "Contraseña de ".into(),
             move_field: "Mover campo ".into(),
@@ -311,12 +362,17 @@ pub fn text(locale: Locale) -> FormText {
             kind_visual_signature: "Firma visual".into(),
             kind_digital_signature: "Firma digital".into(),
             page_prefix: "Página ".into(),
-            field_fallback: "Campo".into(),
+            loading_field: "Cargando el campo seleccionado…".into(),
+            field_fallback: "Campo sin etiqueta".into(),
             fields: "Campos".into(),
             field_search: "Buscar campos".into(),
-            field_search_placeholder: "Buscar por etiqueta".into(),
+            field_search_placeholder: "Buscar etiqueta, nombre o sección".into(),
             field_filter: "Mostrar".into(),
+            field_type: "Tipo".into(),
+            types_all: "Todos los tipos".into(),
+            types_signatures: "Todas las firmas".into(),
             filter_all: "Todos los campos".into(),
+            filter_empty: "Vacíos".into(),
             filter_review: "Necesitan revisión".into(),
             filter_required: "Obligatorios".into(),
             group_by: "Agrupar por".into(),
@@ -326,6 +382,8 @@ pub fn text(locale: Locale) -> FormText {
             fields_empty: "Ningún campo coincide.".into(),
             fields_none: "Este formulario no tiene campos.".into(),
             fields_loading: "Cargando campos…".into(),
+            field_blank: "Vacío".into(),
+            field_hidden: "Oculto".into(),
             field_word_one: "campo".into(),
             field_word_many: "campos".into(),
             fields_zoom_hint: "Seleccione un campo para acercarlo.".into(),
@@ -336,7 +394,7 @@ pub fn text(locale: Locale) -> FormText {
             title: "Form".into(),
             close: "Close form panel".into(),
             language: "Language".into(),
-            help: "Click a field on the page and type. Tab moves to the next field. Ctrl+Shift+C checks the form.".into(),
+            help: "Click a field on the page and type. In a list, Tab and the arrow keys move between choices. Elsewhere, Tab moves to the next field. F6 moves between the page and this panel. Ctrl+Shift+C checks the form.".into(),
             check_form: "Check form".into(),
             check_form_name: "Check form for missing or invalid fields".into(),
             cancel: "Cancel".into(),
@@ -400,6 +458,7 @@ pub fn text(locale: Locale) -> FormText {
             review_partial_many: "At least ".into(),
             field_prefix: "Form field: ".into(),
             review_suffix: "needs review".into(),
+            review_badge: "Review".into(),
             value_for: "Value for ".into(),
             password_for: "Password for ".into(),
             move_field: "Move field ".into(),
@@ -415,12 +474,17 @@ pub fn text(locale: Locale) -> FormText {
             kind_visual_signature: "Visual signature".into(),
             kind_digital_signature: "Digital signature".into(),
             page_prefix: "Page ".into(),
-            field_fallback: "Field".into(),
+            loading_field: "Loading the selected field…".into(),
+            field_fallback: "Unlabelled field".into(),
             fields: "Fields".into(),
             field_search: "Search fields".into(),
-            field_search_placeholder: "Search by label".into(),
+            field_search_placeholder: "Search label, name, or section".into(),
             field_filter: "Show".into(),
+            field_type: "Type".into(),
+            types_all: "All types".into(),
+            types_signatures: "All signatures".into(),
             filter_all: "All fields".into(),
+            filter_empty: "Empty".into(),
             filter_review: "Needs review".into(),
             filter_required: "Required".into(),
             group_by: "Group by".into(),
@@ -430,6 +494,8 @@ pub fn text(locale: Locale) -> FormText {
             fields_empty: "No fields match.".into(),
             fields_none: "No fields in this form.".into(),
             fields_loading: "Loading fields…".into(),
+            field_blank: "Blank".into(),
+            field_hidden: "Hidden".into(),
             field_word_one: "field".into(),
             field_word_many: "fields".into(),
             fields_zoom_hint: "Select a field to zoom to it.".into(),
@@ -443,13 +509,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn english_copy_is_the_default_source() {
+        let english = text(Locale::EnUs);
+        assert_eq!(english.title, "Form");
+        assert_eq!(english.required, "Required");
+        assert_eq!(english.field_prefix, "Form field: ");
+    }
+
+    #[test]
+    fn type_filter_labels_follow_every_field_kind() {
+        for locale in UI_LOCALES {
+            let copy = text(locale);
+            let counts: [usize; FieldKind::ALL.len()] = std::array::from_fn(|index| index + 1);
+            let total: usize = counts.iter().sum();
+            let signatures = counts[counts.len() - 2] + counts[counts.len() - 1];
+            let labels = kind_filter_labels(&copy, &counts);
+            assert_eq!(labels.len(), FieldKind::ALL.len() + 2);
+            assert_eq!(labels[0].as_str(), format!("{} ({total})", copy.types_all));
+            for (i, kind) in FieldKind::ALL.iter().enumerate() {
+                assert_eq!(
+                    labels[i + 1].as_str(),
+                    format!("{} ({})", kind_name(*kind, &copy), i + 1)
+                );
+            }
+            assert_eq!(
+                labels.last().unwrap().as_str(),
+                format!("{} ({signatures})", copy.types_signatures)
+            );
+        }
+    }
+
+    #[test]
     fn spanish_copy_does_not_fall_back_to_english() {
         let spanish = text(Locale::EsEs);
         assert_eq!(spanish.title, "Formulario");
         assert_eq!(spanish.required, "Obligatorio");
         assert_eq!(spanish.fields, "Campos");
+        assert_eq!(spanish.filter_empty, "Vacíos");
         assert_eq!(spanish.filter_review, "Necesitan revisión");
+        assert_eq!(spanish.field_type, "Tipo");
+        assert_eq!(spanish.types_all, "Todos los tipos");
+        assert_eq!(spanish.types_signatures, "Todas las firmas");
+        assert_eq!(spanish.kind_visual_signature, "Firma visual");
+        assert_eq!(spanish.field_blank, "Vacío");
+        assert_eq!(spanish.field_hidden, "Oculto");
         assert_eq!(spanish.group_section, "Sección");
+        assert_eq!(spanish.review_badge, "Revisar");
+        assert_eq!(spanish.loading_field, "Cargando el campo seleccionado…");
+        assert!(is_currency_none(&spanish.currency_none));
+        assert!(!is_currency_none("USD"));
         assert_eq!(locale_for_index(1), Locale::EsEs);
         assert_eq!(locale_for_index(99), Locale::EnUs);
     }
