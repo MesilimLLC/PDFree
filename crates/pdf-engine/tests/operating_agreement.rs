@@ -70,11 +70,19 @@ fn flattened_operating_agreement_blanks_are_detected() {
     );
 
     let label = |text: &str| fields.iter().filter(|f| f.spec.label == text).count();
-    assert_eq!(label("Name"), 4);
-    assert_eq!(label("Percent"), 4);
-    // Four certification addresses plus two address lines on the
-    // executive-member page now share the heading name.
-    assert_eq!(label("Address"), 6);
+    let grouped = |suffix: &str| {
+        fields
+            .iter()
+            .filter(|f| f.spec.label.ends_with(suffix))
+            .count()
+    };
+    // The four member blocks have no printed column header. Their repeated
+    // Name, Percent, and X labels still group by member.
+    assert_eq!(grouped("· Name"), 4);
+    assert_eq!(grouped("· Percent"), 4);
+    assert_eq!(grouped("· Address"), 4);
+    // Two address lines on the executive-member page stay ungrouped.
+    assert_eq!(label("Address"), 2);
 
     // Each certification date line has three blanks: day, month, and year.
     for page in [4, 5, 6] {
@@ -113,7 +121,7 @@ fn flattened_operating_agreement_blanks_are_detected() {
     // The printed-name line under the chief executive signature is text. Its
     // caption sits below it, not above it.
     assert_eq!(signatures.len(), 13, "signature blanks: {signatures:#?}");
-    assert_eq!(signatures.iter().filter(|f| f.spec.label == "X").count(), 4);
+    assert_eq!(grouped("· X"), 4);
     assert_eq!(
         signatures
             .iter()

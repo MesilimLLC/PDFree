@@ -56,6 +56,11 @@ pub(crate) struct SourceStamp {
     digest: [u8; 32],
 }
 impl SourceStamp {
+    /// Content digest captured at open. Detection uses it to reuse only
+    /// results for the same file bytes.
+    pub(crate) fn digest(&self) -> [u8; 32] {
+        self.digest
+    }
     pub fn read(path: &Path) -> Result<Self> {
         let m = fs::metadata(path).map_err(err)?;
         if !m.is_file() {
@@ -654,8 +659,16 @@ mod platform {
 #[cfg(not(windows))]
 mod platform {
     use super::*;
-    pub(super) fn digest(_bytes: &[u8]) -> Result<[u8; 32]> {
-        Err("Certificate signing requires Windows.".into())
+    pub(super) fn digest(bytes: &[u8]) -> Result<[u8; 32]> {
+        // Signing is Windows-only. Detection still needs a stable local file
+        // identity on other platforms, so hash the bytes for its page cache.
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        bytes.hash(&mut hasher);
+        let mut out = [0; 32];
+        out[..8].copy_from_slice(&hasher.finish().to_le_bytes());
+        out[8..16].copy_from_slice(&(bytes.len() as u64).to_le_bytes());
+        Ok(out)
     }
     pub(super) struct Signer;
     impl Signer {

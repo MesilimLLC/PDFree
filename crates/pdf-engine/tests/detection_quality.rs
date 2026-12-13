@@ -86,6 +86,27 @@ fn fixture(index: usize) -> (PathBuf, Vec<(TextRect, FieldKind)>) {
         left + 26.,
         height - top - 10.
     ));
+    let notes_left = 150. + shift;
+    let notes_top = 500. + shift;
+    let notes_bottom = notes_top + 70.;
+    if notes_bottom <= height {
+        truth.push((
+            TextRect {
+                left: notes_left,
+                top: notes_top,
+                right: 390.,
+                bottom: notes_bottom,
+            },
+            FieldKind::Multiline,
+        ));
+        text.push_str(&format!(
+            "BT /F1 11 Tf 20 {} Td (Notes:) Tj ET {} {} {} 70 re S ",
+            height - notes_top - 16.,
+            notes_left,
+            height - notes_bottom,
+            390. - notes_left
+        ));
+    }
     let line = 333. + shift;
     truth.push((
         TextRect {
