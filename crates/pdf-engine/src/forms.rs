@@ -17,11 +17,20 @@ pub(crate) fn root(doc: &PdfDocument) -> Result<PdfObject> {
         .ok_or("Missing PDF catalog".into())
 }
 pub(crate) fn has_form(doc: &PdfDocument) -> bool {
-    root(doc)
-        .ok()
-        .and_then(|r| r.get_dict("AcroForm").ok())
-        .flatten()
-        .is_some()
+    let Ok(root) = root(doc) else {
+        return false;
+    };
+    let Ok(len) = root.dict_len() else {
+        return false;
+    };
+    for i in 0..len {
+        if let Ok(Some(key)) = root.get_dict_key(i as i32)
+            && key.as_name().is_ok_and(|name| name == b"AcroForm")
+        {
+            return true;
+        }
+    }
+    false
 }
 pub(crate) fn string(o: &PdfObject, key: &str) -> Result<String> {
     Ok(o.get_dict_inheritable(key)

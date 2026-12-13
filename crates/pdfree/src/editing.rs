@@ -44,6 +44,7 @@ pub(crate) struct Editor {
     pending_close: bool,
     pending_unload: bool,
     continue_after_save: bool,
+    pub(super) pending_rename: Option<String>,
     save_dialog: bool,
     tool_dialog: Option<ToolDialog>,
     dialog_pages: Vec<usize>,
@@ -365,6 +366,13 @@ impl State {
                 return;
             }
         };
+        self.editor.pending_rename = Some(name);
+        if !self.form_gate(ui, "rename") {
+            let name = self.editor.pending_rename.take().unwrap_or_default();
+            self.perform_rename(ui, name);
+        }
+    }
+    fn perform_rename(&mut self, ui: &AppWindow, name: String) {
         self.editor.operation += 1;
         self.file_started(
             ui,
@@ -431,6 +439,7 @@ impl State {
                 | "save"
                 | "save-as"
                 | "print"
+                | "rename"
                 | "rename-start"
                 | "rename-cancel"
                 | "cancel-note"
@@ -525,10 +534,17 @@ impl State {
                 ui.set_pending_open(false);
                 ui.set_pending_close(false);
             }
+            "rename" => {
+                if let Some(name) = self.editor.pending_rename.take() {
+                    self.perform_rename(ui, name);
+                }
+            }
             "pending-discard" => self.finish_pending(ui),
             "pending-save" => {
-                self.editor.continue_after_save = true;
-                self.save(ui);
+                if !self.form_gate(ui, "pending-save") {
+                    self.editor.continue_after_save = true;
+                    self.save(ui);
+                }
             }
             "rename-cancel" => {
                 ui.set_rename_active(false);
@@ -941,6 +957,7 @@ impl State {
                     kind,
                     FileAction::Save | FileAction::SaveAs | FileAction::Rename
                 ) {
+                    self.editor.pending_rename = None;
                     self.document.path = Some(path.clone());
                     ui.set_document_name(
                         path.file_name()
@@ -990,6 +1007,7 @@ impl State {
                 } else if self.forms.detection_scope.is_none() {
                     ui.set_file_message(message.as_str().into());
                 }
+                self.editor.pending_rename = None;
                 #[cfg(target_os = "linux")]
                 cleanup_print_directory(self.editor.print_directory.take().as_deref());
                 true
