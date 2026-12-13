@@ -1190,8 +1190,11 @@ impl State {
                             )
                     })
                 {
+                    let still_on_pending_page = self.viewport.current_page == *p;
                     self.forms.pending = None;
-                    self.form_select(ui, index as i32);
+                    if still_on_pending_page {
+                        self.form_select(ui, index as i32);
+                    }
                 }
                 self.form_overlays(ui);
                 if self.forms.pending.is_none()
@@ -1265,16 +1268,15 @@ impl State {
         }
         // A commit's follow-up must survive a viewport move so deferred actions can resume.
         let pending_page = self.forms.pending.as_ref().map(|(page, _, _)| *page);
-        let wanted = pending_page
-            .into_iter()
-            .chain(
-                pages
-                    .iter()
-                    .copied()
-                    .filter(|page| Some(*page) != pending_page),
-            )
-            .take(16)
-            .collect::<Vec<_>>();
+        let mut wanted = pages.iter().copied().take(16).collect::<Vec<_>>();
+        if let Some(page) = pending_page
+            && !wanted.contains(&page)
+        {
+            if wanted.len() == 16 {
+                wanted.pop();
+            }
+            wanted.push(page);
+        }
         if wanted != self.forms.wanted {
             let selected_page = self.forms.selected.map(|id| id.page);
             self.forms
