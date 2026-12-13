@@ -5979,6 +5979,10 @@ fn field_browser_searches_filters_groups_and_zooms_to_a_field() {
     );
     let text_rows = fields();
     assert_eq!(text_rows.len(), 3, "the Text filter still limits the list");
+    assert!(
+        text_rows.iter().all(|row| !row.title.contains("Signature")),
+        "the Text filter must not show a Signature row"
+    );
 
     ui.set_form_browser_kind(kind_filter(viewer_core::FieldKind::VisualSignature));
     refresh();
