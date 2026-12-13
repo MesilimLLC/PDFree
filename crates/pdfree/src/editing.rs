@@ -675,6 +675,7 @@ impl State {
                 self.tools.reset(ui);
                 ui.set_can_copy(info.can_copy);
                 ui.set_can_form(info.can_form);
+                ui.set_has_form(info.has_form);
                 ui.set_document_signed(info.signed);
                 ui.set_can_edit_forms(info.can_edit);
                 ui.set_can_annotate(info.can_annotate);

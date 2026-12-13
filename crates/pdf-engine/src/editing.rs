@@ -96,6 +96,7 @@ pub(crate) fn info(doc: &PdfDocument) -> Result<DocumentInfo, String> {
     let writable = !signed && !xfa;
     Ok(DocumentInfo {
         can_form: writable && permissions.contains(mupdf::pdf::Permission::FORM),
+        has_form: crate::forms::has_form(doc),
         can_edit: writable
             && permissions
                 .contains(mupdf::pdf::Permission::MODIFY | mupdf::pdf::Permission::ANNOTATE),

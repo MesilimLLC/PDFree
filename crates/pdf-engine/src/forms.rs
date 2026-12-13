@@ -16,6 +16,13 @@ pub(crate) fn root(doc: &PdfDocument) -> Result<PdfObject> {
         .map_err(err)?
         .ok_or("Missing PDF catalog".into())
 }
+pub(crate) fn has_form(doc: &PdfDocument) -> bool {
+    root(doc)
+        .ok()
+        .and_then(|r| r.get_dict("AcroForm").ok())
+        .flatten()
+        .is_some()
+}
 pub(crate) fn string(o: &PdfObject, key: &str) -> Result<String> {
     Ok(o.get_dict_inheritable(key)
         .map_err(err)?

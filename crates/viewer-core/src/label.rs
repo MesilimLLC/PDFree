@@ -2,8 +2,6 @@
 //! nearest section heading. These functions are pure so detection and the UI
 //! agree on what a weak label is.
 
-use crate::FieldKind;
-
 const FUNCTION_WORDS: &[&str] = &[
     "a", "an", "and", "as", "at", "by", "for", "from", "in", "of", "on", "or", "the", "to", "with",
     "that", "which", "who", "whom", "whose", "this", "these", "those", "it", "its", "is", "are",
@@ -224,34 +222,27 @@ pub fn suggestion(label: &str, heading: Option<&str>) -> Option<String> {
     Some(heading)
 }
 
-/// Pick a type from the weak text and its section. A non-text current type is
-/// kept; a checkbox must not become a text field because of its heading.
-pub fn suggested_kind(label: &str, heading: Option<&str>, current: FieldKind) -> FieldKind {
-    if !matches!(current, FieldKind::Text | FieldKind::Multiline) {
-        return current;
-    }
-    let context = format!("{} {}", label, heading.unwrap_or(""));
-    let lower = context.to_ascii_lowercase();
-    let tokens = words(&context);
-    let has = |word: &str| tokens.iter().any(|token| token.eq_ignore_ascii_case(word));
-    if has("signature") || lower.contains("signed by") {
-        FieldKind::VisualSignature
-    } else if has("date") || has("dob") || has("birth") || lower.contains("born on") {
-        FieldKind::Date
-    } else if label.contains('$')
-        || label.contains('€')
-        || label.contains('£')
-        || [
-            "amount", "total", "price", "fee", "cost", "payment", "balance", "quantity", "percent",
-            "age", "number",
-        ]
-        .iter()
-        .any(|word| has(word))
-    {
-        FieldKind::Number
-    } else {
-        current
-    }
+/// Words that name a table column in the sentence that introduces its rows.
+const COLUMN_WORDS: &[&str] = &[
+    "description",
+    "details",
+    "detail",
+    "name",
+    "amount",
+    "quantity",
+    "price",
+    "total",
+    "date",
+];
+
+/// The column name in a table's lead-in sentence, such as "Description" in
+/// "The description ... is as follows". Returns None when the sentence does
+/// not name a column, so the caller keeps its fallback name and review mark.
+pub fn lead_in_column(text: &str) -> Option<String> {
+    words(text)
+        .into_iter()
+        .find(|word| listed(word, COLUMN_WORDS))
+        .map(capitalize)
 }
 
 #[cfg(test)]
@@ -329,37 +320,20 @@ mod tests {
     }
 
     #[test]
-    fn section_context_can_supply_the_type() {
+    fn a_table_lead_in_names_its_column() {
         assert_eq!(
-            suggested_kind("$", Some("Total amount due"), FieldKind::Text),
-            FieldKind::Number
+            lead_in_column(
+                "The description and each individual portion of this initial contribution is as follows:"
+            ),
+            Some("Description".into())
         );
         assert_eq!(
-            suggested_kind("Field", Some("Effective date"), FieldKind::Text),
-            FieldKind::Date
+            lead_in_column("The quantity and price are as follows:"),
+            Some("Quantity".into())
         );
         assert_eq!(
-            suggested_kind("Field", Some("Signature of applicant"), FieldKind::Text),
-            FieldKind::VisualSignature
-        );
-        // Existing control types are not changed by a heading.
-        assert_eq!(
-            suggested_kind("as follows", Some("Payment amount"), FieldKind::Checkbox),
-            FieldKind::Checkbox
-        );
-        // Look at whole words: Page, Update, and Candidate are not a number,
-        // a date, or a signature.
-        assert_eq!(
-            suggested_kind("Field", Some("Page 2"), FieldKind::Text),
-            FieldKind::Text
-        );
-        assert_eq!(
-            suggested_kind("Field", Some("Update details"), FieldKind::Text),
-            FieldKind::Text
-        );
-        assert_eq!(
-            suggested_kind("Field", Some("Number of dependents"), FieldKind::Text),
-            FieldKind::Number
+            lead_in_column("The initial contribution is as follows:"),
+            None
         );
     }
 }

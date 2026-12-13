@@ -315,6 +315,7 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                 let info = DocumentInfo {
                     can_form: writable
                         && crate::forms::permissions(&doc).contains(Permission::FORM),
+                    has_form: crate::forms::has_form(&doc),
                     can_edit: writable
                         && !calculated
                         && crate::forms::permissions(&doc)

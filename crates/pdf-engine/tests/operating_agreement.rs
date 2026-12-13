@@ -81,8 +81,52 @@ fn flattened_operating_agreement_blanks_are_detected() {
     assert_eq!(grouped("· Name"), 4);
     assert_eq!(grouped("· Percent"), 4);
     assert_eq!(grouped("· Address"), 4);
-    // Two address lines on the executive-member page stay ungrouped.
-    assert_eq!(label("Address"), 2);
+    // The executive-member page has two address blocks of three lines each.
+    // Every line takes the Address caption of its block and stays ungrouped.
+    assert_eq!(label("Address"), 6);
+
+    // The capital-contributions table has no printed column header. Its
+    // lead-in sentence names the text and amount columns, so the rows do not
+    // repeat the section title. The inline total keeps the section title and
+    // its review mark.
+    let on_five = fields
+        .iter()
+        .filter(|f| f.spec.page == 5)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        on_five
+            .iter()
+            .filter(|f| f.spec.label == "Description")
+            .count(),
+        9
+    );
+    assert_eq!(
+        on_five.iter().filter(|f| f.spec.label == "Amount").count(),
+        9
+    );
+    assert!(
+        on_five
+            .iter()
+            .filter(|f| f.spec.label == "Description" || f.spec.label == "Amount")
+            .all(|f| !f.spec.review),
+        "named rows must not need review: {on_five:#?}"
+    );
+    assert_eq!(
+        on_five
+            .iter()
+            .filter(|f| f.spec.label == "CAPITAL CONTRIBUTIONS")
+            .count(),
+        1,
+        "only the inline total keeps the section name"
+    );
+    let inline = on_five
+        .iter()
+        .find(|f| f.spec.label == "CAPITAL CONTRIBUTIONS")
+        .expect("the inline total keeps the section name");
+    assert!(
+        inline.spec.review,
+        "a generic section name must keep its review mark"
+    );
 
     // Each certification date line has three blanks: day, month, and year.
     for page in [4, 5, 6] {
@@ -114,41 +158,53 @@ fn flattened_operating_agreement_blanks_are_detected() {
         );
     }
 
-    let signatures = fields
+    let signature_blanks = fields
         .iter()
-        .filter(|f| f.spec.kind == FieldKind::VisualSignature)
+        .filter(|f| f.spec.label.ends_with("· X") || f.spec.label.contains("Signature"))
         .collect::<Vec<_>>();
     // The printed-name line under the chief executive signature is text. Its
     // caption sits below it, not above it.
-    assert_eq!(signatures.len(), 13, "signature blanks: {signatures:#?}");
+    assert_eq!(
+        signature_blanks.len(),
+        13,
+        "signature blanks: {signature_blanks:#?}"
+    );
     assert_eq!(grouped("· X"), 4);
     assert_eq!(
-        signatures
+        signature_blanks
             .iter()
             .filter(|f| f.spec.label.contains("Signature"))
             .count(),
         9,
-        "caption labels: {signatures:#?}"
+        "caption labels: {signature_blanks:#?}"
     );
     assert!(
-        signatures.iter().all(|f| !f.spec.review),
-        "signature blanks must not need review: {signatures:#?}"
+        signature_blanks
+            .iter()
+            .all(|f| f.spec.kind == FieldKind::Text && !f.spec.review),
+        "a caption must not set the signature type: {signature_blanks:#?}"
     );
 }
 
 #[test]
 fn operating_agreement_signature_blanks_are_detected() {
     let (count, fields) = detect("operating-agreement.pdf");
-    let signatures = fields
+    let signature_blanks = fields
         .iter()
-        .filter(|f| f.spec.kind == FieldKind::VisualSignature)
+        .filter(|f| f.spec.label == "X" || f.spec.label.contains("Signature"))
         .collect::<Vec<_>>();
     assert_eq!(count, 14, "detected: {fields:#?}");
     assert_eq!(fields.len(), 65, "existing widgets plus detected fields");
-    assert_eq!(signatures.len(), 13, "signature blanks: {signatures:#?}");
+    assert_eq!(
+        signature_blanks.len(),
+        13,
+        "signature blanks: {signature_blanks:#?}"
+    );
     assert!(
-        signatures.iter().all(|f| !f.spec.review),
-        "signature blanks must not need review: {signatures:#?}"
+        signature_blanks
+            .iter()
+            .all(|f| f.spec.kind == FieldKind::Text && !f.spec.review),
+        "a caption must not set the signature type: {signature_blanks:#?}"
     );
 
     let on = |page: usize| {
@@ -159,39 +215,38 @@ fn operating_agreement_signature_blanks_are_detected() {
     };
     let x = on(4);
     assert_eq!(x.len(), 19);
-    assert_eq!(
-        x.iter()
-            .filter(|f| f.spec.kind == FieldKind::VisualSignature)
-            .count(),
-        4
-    );
+    let x_fields = x.iter().filter(|f| f.spec.label == "X").collect::<Vec<_>>();
+    assert_eq!(x_fields.len(), 4);
     assert!(
-        x.iter()
-            .filter(|f| f.spec.kind == FieldKind::VisualSignature)
-            .all(|f| f.spec.label == "X")
+        x_fields.iter().all(|f| f.spec.kind == FieldKind::Text),
+        "a caption must not set the signature type: {x_fields:#?}"
     );
 
     let page_six = on(5);
-    assert_eq!(
-        page_six
-            .iter()
-            .filter(|f| f.spec.kind == FieldKind::VisualSignature)
-            .count(),
-        4
-    );
+    let page_six_signatures = page_six
+        .iter()
+        .filter(|f| f.spec.label == "Signature of Member")
+        .collect::<Vec<_>>();
+    assert_eq!(page_six_signatures.len(), 4);
     assert!(
-        page_six
+        page_six_signatures
             .iter()
-            .filter(|f| f.spec.kind == FieldKind::VisualSignature)
-            .all(|f| f.spec.label == "Signature of Member")
+            .all(|f| f.spec.kind == FieldKind::Text),
+        "a caption must not set the signature type: {page_six_signatures:#?}"
     );
 
     let page_seven = on(6);
     let page_seven_signatures = page_seven
         .iter()
-        .filter(|f| f.spec.kind == FieldKind::VisualSignature)
+        .filter(|f| f.spec.label.contains("Signature"))
         .collect::<Vec<_>>();
     assert_eq!(page_seven_signatures.len(), 5);
+    assert!(
+        page_seven_signatures
+            .iter()
+            .all(|f| f.spec.kind == FieldKind::Text),
+        "a caption must not set the signature type: {page_seven_signatures:#?}"
+    );
     assert_eq!(
         page_seven_signatures
             .iter()

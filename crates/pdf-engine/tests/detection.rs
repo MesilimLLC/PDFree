@@ -120,10 +120,12 @@ fn run(scanned: bool) {
                     .collect::<Vec<_>>()
             );
             assert_eq!(fields.len(), 2);
+            assert!(fields.iter().any(|f| f.spec.label == "Date"));
             assert!(
                 fields
                     .iter()
-                    .any(|f| f.spec.kind == viewer_core::FieldKind::Date)
+                    .all(|f| f.spec.kind == viewer_core::FieldKind::Text),
+                "captions must not set a type: {fields:?}"
             );
             break;
         }
@@ -346,10 +348,12 @@ fn cached_detection_reuses_an_unchanged_file() {
         {
             assert_eq!(fields.len(), 2);
             assert!(fields.iter().any(|f| f.spec.label == "Name"));
+            assert!(fields.iter().any(|f| f.spec.label == "Date"));
             assert!(
                 fields
                     .iter()
-                    .any(|f| f.spec.kind == viewer_core::FieldKind::Date)
+                    .all(|f| f.spec.kind == viewer_core::FieldKind::Text),
+                "captions must not set a type: {fields:?}"
             );
             let names = fields
                 .iter()

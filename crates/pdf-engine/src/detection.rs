@@ -347,6 +347,14 @@ fn snapshot(doc: &PdfDocument, page: usize, name_prefix: String) -> Result<PageI
     // small images from detection; a full-page image is a scan, whose
     // fields are exactly what raster detection exists to find.
     let page_area = bounds.width() * bounds.height();
+    // A full-page image is a scan. Native text can be a small overlay or a
+    // stamp, so OCR the page instead of treating that text as its labels.
+    if images
+        .iter()
+        .any(|r| (r.right - r.left).max(0.) * (r.bottom - r.top).max(0.) > 0.5 * page_area)
+    {
+        words.clear();
+    }
     blocked.extend(images.into_iter().filter(|r| {
         let area = (r.right - r.left).max(0.) * (r.bottom - r.top).max(0.);
         area > 0. && area <= 0.20 * page_area
@@ -766,9 +774,49 @@ fn caption_below(words: &[Word], r: TextRect) -> Option<(String, f32)> {
     let width = caption.last().unwrap().rect.right - caption[0].rect.left;
     Some((text, width))
 }
-fn signature_caption(words: &[Word], r: TextRect) -> Option<(String, f32)> {
+/// A short caption printed on the blank's own line, to its right, such as
+/// "________ Address". A printed blank after the words means they name the
+/// next field on the row, not this one.
+fn right_caption(words: &[Word], r: TextRect) -> Option<String> {
+    let mut same = words
+        .iter()
+        .filter(|w| {
+            (w.rect.top - r.top).abs() < crate::constants::DIRECT_LABEL_VERTICAL_TOLERANCE
+                && w.rect.left >= r.right - 1.
+        })
+        .collect::<Vec<_>>();
+    same.sort_by(|a, b| a.rect.left.total_cmp(&b.rect.left));
+    let first = *same.first()?;
+    if first.rect.left - r.right > crate::constants::RIGHT_CAPTION_MAX_GAP {
+        return None;
+    }
+    // A printed underscore after the words is another blank, so the words
+    // name that blank. "Date ____ Taken by ____" must not label the date
+    // blank "Taken by".
+    let blank = |w: &Word| !w.text.is_empty() && w.text.chars().all(|c| c == '_');
+    if same.iter().skip(1).any(|w| blank(w)) {
+        return None;
+    }
+    let mut text = first.text.clone();
+    let mut right = first.rect.right;
+    for word in same.iter().skip(1) {
+        if text.split_whitespace().count() >= crate::constants::RIGHT_CAPTION_MAX_WORDS
+            || word.rect.left - right >= 12.
+        {
+            break;
+        }
+        text.push(' ');
+        text.push_str(&word.text);
+        right = word.rect.right;
+    }
+    if caption_fragment(&text) || viewer_core::label::is_weak(&text) {
+        return None;
+    }
+    Some(text)
+}
+fn signature_label(words: &[Word], r: TextRect) -> Option<(String, f32)> {
     // The line above a signature blank may be an unrelated date sentence.
-    // Only a caption that says "Signature" types the blank as a signature.
+    // Only a caption that says "Signature" names the blank.
     caption_below(words, r)
         .filter(|(text, _)| text.to_ascii_lowercase().contains("signature"))
         .map(|(text, _)| (text, 1.))
@@ -1049,6 +1097,9 @@ fn row_header(words: &[Word], r: TextRect) -> Option<String> {
                 .contains(&gap)
                 && word.rect.bottom > r.top + 1.
                 && word.rect.top < r.bottom
+                && (r.bottom - r.top < crate::constants::MULTILINE_MIN_HEIGHT
+                    || (word.rect.top + word.rect.bottom - r.top - r.bottom).abs()
+                        <= 2. * crate::constants::TABLE_ROW_LABEL_CENTER_TOLERANCE)
         })
         .max_by(|a, b| a.rect.right.total_cmp(&b.rect.right))?;
     let line_top = nearest.rect.top;
@@ -1084,6 +1135,104 @@ fn row_header(words: &[Word], r: TextRect) -> Option<String> {
     } else {
         Some(text.to_string())
     }
+}
+
+/// True when a currency mark starts the blank, as in "$____________".
+fn currency_before(words: &[Word], r: TextRect) -> bool {
+    words.iter().any(|word| {
+        (word.rect.top - r.top).abs() < crate::constants::DIRECT_LABEL_VERTICAL_TOLERANCE
+            && word.rect.left < r.left + 2.
+            && word.rect.right >= r.left - crate::constants::CURRENCY_MARK_MAX_GAP
+            && ['$', '€', '£'].iter().any(|mark| word.text.contains(*mark))
+    })
+}
+
+/// True when a printed word on the blank's own line, to its left, is a real
+/// caption such as "Name:". A currency mark is not a caption.
+fn row_caption_before(words: &[Word], r: TextRect) -> bool {
+    words.iter().any(|word| {
+        let gap = r.left - word.rect.right;
+        (-3. ..=crate::constants::DIRECT_LABEL_LEFT_MAX).contains(&gap)
+            && (word.rect.top - r.top).abs() < crate::constants::DIRECT_LABEL_VERTICAL_TOLERANCE
+            && word.text.chars().any(char::is_alphabetic)
+    })
+}
+
+/// True when another cell starts on the same line. A stack of single-column
+/// blanks is an answer block, not a table row.
+fn row_has_sibling(rects: &[Shape], r: TextRect) -> bool {
+    rects.iter().any(|other| {
+        (other.rect.top - r.top).abs() < crate::constants::GRID_TOLERANCE
+            && (other.rect.left - r.left).abs() >= crate::constants::GRID_TOLERANCE
+    })
+}
+
+/// The sentence that introduces a table above its first row, when it ends
+/// with "as follows". Printed blank rows often share such a lead-in, for
+/// example "The description ... is as follows:".
+fn lead_in_sentence(words: &[Word], table_top: f32) -> Option<String> {
+    let follows = words
+        .iter()
+        .filter(|word| {
+            let text = word.text.trim_matches(|c: char| !c.is_alphabetic());
+            text.eq_ignore_ascii_case("follows")
+                && word.rect.bottom <= table_top + 4.
+                && table_top - word.rect.bottom <= crate::constants::TABLE_LEAD_IN_MAX_GAP
+        })
+        .max_by(|a, b| a.rect.bottom.total_cmp(&b.rect.bottom))?;
+    let line_top = follows.rect.top;
+    // The phrase must be "as follows" at the end of its line, not a word in
+    // the middle of a sentence.
+    let mut same_line = words
+        .iter()
+        .filter(|word| (word.rect.top - line_top).abs() < crate::constants::SAME_LINE_TOLERANCE)
+        .collect::<Vec<_>>();
+    same_line.sort_by(|a, b| a.rect.left.total_cmp(&b.rect.left));
+    let index = same_line
+        .iter()
+        .position(|word| std::ptr::eq(*word, follows))?;
+    if index == 0 || !same_line[index - 1].text.eq_ignore_ascii_case("as") {
+        return None;
+    }
+    if same_line[index + 1..]
+        .iter()
+        .any(|word| word.text.chars().any(char::is_alphabetic))
+    {
+        return None;
+    }
+    let mut line = words
+        .iter()
+        .filter(|word| {
+            word.rect.top >= line_top - crate::constants::TABLE_LEAD_IN_LINE_REACH
+                && word.rect.top <= line_top + 14.
+        })
+        .collect::<Vec<_>>();
+    line.sort_by(|a, b| {
+        a.rect
+            .top
+            .total_cmp(&b.rect.top)
+            .then(a.rect.left.total_cmp(&b.rect.left))
+    });
+    let text = line
+        .iter()
+        .map(|word| word.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let sentence = text
+        .rsplit_once(". ")
+        .map_or(text.as_str(), |(_, after)| after);
+    let sentence = sentence.trim();
+    (!sentence.is_empty()).then(|| sentence.to_string())
+}
+
+/// Name a table column from its lead-in sentence. A currency mark names an
+/// amount column; other columns take a clear noun from the sentence.
+fn table_column_name(words: &[Word], table_top: f32, r: TextRect) -> Option<String> {
+    if currency_before(words, r) {
+        return Some("Amount".into());
+    }
+    let sentence = lead_in_sentence(words, table_top)?;
+    viewer_core::label::lead_in_column(&sentence)
 }
 
 /// A table cell label groups its row with the column header. The caller
@@ -1813,7 +1962,7 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
             });
         // Table rows can be farther apart than the nearby grid check allows.
         // Count aligned cells in the whole column, not only the next 100 points.
-        let table_rows = rects
+        let stacked = rects
             .iter()
             .map(|other| other.rect)
             .filter(|other| {
@@ -1824,7 +1973,9 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
                     && (other.top - r.top).abs() > crate::constants::GRID_TOLERANCE
                     && (other.top - r.top).abs() <= crate::constants::TABLE_ROW_MAX_SPAN
             })
-            .count();
+            .collect::<Vec<_>>();
+        let table_rows = stacked.len();
+        let table_top = stacked.iter().map(|other| other.top).fold(r.top, f32::min);
         // Normal table cells need repeated aligned rows. A tall cell can stand
         // alone, because its height marks it as an answer area rather than a
         // layout line.
@@ -1836,6 +1987,21 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
             None
         };
         let nearby = label(words, r, check, !shape.closed && shape.blank.is_none());
+        // A repeated column of printed blanks can take a name from the
+        // sentence that introduces the table, such as "The description ...
+        // is as follows:". This keeps its rows distinct from the section.
+        // A row with its own printed caption keeps that caption, and a
+        // single-column stack is not a table.
+        let column = if shape.blank.is_some()
+            && table.is_none()
+            && table_rows >= crate::constants::GRID_MIN_ROWS
+            && !row_caption_before(words, r)
+            && row_has_sibling(&rects, r)
+        {
+            table_column_name(words, table_top, r)
+        } else {
+            None
+        };
         // A word printed on the blank's own line, to its left, is its caption.
         // A caption below is only used when the line has none.
         let same_line_caption = words.iter().any(|word| {
@@ -1851,17 +2017,32 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
                         && r.left - word.rect.right <= crate::constants::CHECKBOX_LEFT_MAX))
         });
         let caption = if shape.blank.is_some() {
-            signature_caption(words, r)
+            signature_label(words, r)
         } else {
             None
         };
         // A short caption under a printed blank names it. This keeps the
         // printed-name line under a signature caption from inheriting that
         // caption from the line above.
+        // A line of underscores under a printed blank is the next blank in
+        // the block, not its caption.
         let below = if shape.blank.is_some() && !same_line_caption {
             caption_below(words, r)
-                .filter(|(_, width)| *width <= crate::constants::BELOW_CAPTION_MAX_WIDTH)
+                .filter(|(text, width)| {
+                    // A line of underscores is the next printed blank, not a
+                    // caption. A real caption can also contain a blank.
+                    let blank_line = text.contains('_') && !text.chars().any(char::is_alphabetic);
+                    *width <= crate::constants::BELOW_CAPTION_MAX_WIDTH && !blank_line
+                })
                 .map(|(text, _)| (text, 1.))
+        } else {
+            None
+        };
+        // A caption printed to the right of a printed blank names it when
+        // the line has no caption of its own. An address block prints
+        // "Address" this way. Vector lines and boxes keep their old rules.
+        let right = if shape.blank.is_some() && !same_line_caption {
+            right_caption(words, r)
         } else {
             None
         };
@@ -1874,12 +2055,16 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
             || table.is_some()
             || caption.is_some()
             || below.is_some()
+            || right.is_some()
+            || column.is_some()
             || nearby.is_some();
         let (label, ocr_conf) = date_part
             .map(|label| (label.to_string(), 1.))
             .or_else(|| table.clone().map(|label| (label, 1.)))
-            .or(caption)
-            .or(below)
+            .or(caption.clone())
+            .or(below.clone())
+            .or_else(|| right.clone().map(|label| (label, 1.)))
+            .or_else(|| column.clone().map(|label| (label, 1.)))
             .or_else(|| nearby.clone())
             .unwrap_or(("Field".into(), 0.4));
         // A prose or generic caption needs a name from its section. Keep a
@@ -1965,9 +2150,6 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
         {
             continue;
         }
-        let tokens = lower
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .collect::<Vec<_>>();
         let group = if check && shape.round {
             explicit_radio_group(words, r, &input.name_prefix)
                 .or_else(|| inferred_radio_group(&rects, words, r, &input.name_prefix))
@@ -1979,43 +2161,54 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
         if shape.round && group.is_none() {
             continue;
         }
-        let kind = if date_part.is_some() {
-            // A date split into day, month, and year parts is text, not a
-            // full date with one format.
-            FieldKind::Text
-        } else if group.is_some() {
+        // A caption never chooses a type. Shapes set checkbox, radio, and
+        // multi-line types. A currency mark is the only text signal that sets
+        // Number; every other text field starts as Text and can be retyped in
+        // review.
+        let kind = if group.is_some() {
             FieldKind::Radio
         } else if check {
             FieldKind::Checkbox
-        } else if lower.contains("signature")
-            || lower.contains("signed by")
-            || (shape.blank.is_some() && lower.trim() == "x")
-        {
-            FieldKind::VisualSignature
-        } else if lower.contains("date")
-            || tokens.contains(&"dob")
-            || lower.contains("birth")
-            || lower.contains("born on")
-        {
-            FieldKind::Date
-        } else if ["amount", "quantity", "price", "total", "age"]
-            .iter()
-            .any(|s| tokens.contains(s))
-            || lower.contains("number of")
+        } else if currency_before(words, r)
+            || ['$', '€', '£'].iter().any(|mark| label.contains(*mark))
         {
             FieldKind::Number
         } else {
             FieldKind::Text
         };
-        let (label, kind) = if weak {
-            let kind = viewer_core::label::suggested_kind(&label, heading.as_deref(), kind);
-            let label = viewer_core::label::suggestion(&label, heading.as_deref()).unwrap_or(label);
-            (label, kind)
+        let label = if weak {
+            viewer_core::label::suggestion(&label, heading.as_deref()).unwrap_or(label)
         } else {
-            (label, kind)
+            label
         };
-        // A tall closed box or table cell holds more than one line. Keep
-        // date, number, signature, and choice types; their meaning is explicit.
+        // A blank line stacked directly under one of the same width belongs
+        // to the same answer block. The second and third address lines have
+        // no caption of their own, so they take the caption of the first.
+        let label = if right.is_none()
+            && below.is_none()
+            && caption.is_none()
+            && !same_line_caption
+            && shape.blank.is_some()
+        {
+            found
+                .iter()
+                .rev()
+                .find(|f| {
+                    (f.spec.rect.left - r.left).abs() < 2.
+                        && (f.spec.rect.right - r.right).abs() < 2.
+                        && r.top - f.spec.rect.top > 0.
+                        && r.top - f.spec.rect.top <= crate::constants::STACKED_LINE_MAX_STEP
+                        && f.spec.kind == FieldKind::Text
+                        && !viewer_core::label::is_weak(&f.spec.label)
+                })
+                .map(|f| f.spec.label.clone())
+                .unwrap_or(label)
+        } else {
+            label
+        };
+        // A tall closed box or table cell holds more than one line. A Number
+        // set by a currency mark keeps its meaning; a text box becomes
+        // Multi-line.
         let tall_box = !check
             && date_part.is_none()
             && shape.closed
@@ -2428,6 +2621,155 @@ mod tests {
         );
     }
     #[test]
+    fn capital_contribution_rows_take_their_column_names() {
+        let doc = crate::files::open(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tests/corpus/operating-agreement-flat.pdf"),
+            None,
+        )
+        .unwrap();
+        let input = snapshot(&doc, 5, "test".into()).unwrap();
+        let found = candidates(&input, &input.words);
+        let rows = found
+            .iter()
+            .filter(|f| f.spec.label == "Description" || f.spec.label == "Amount")
+            .collect::<Vec<_>>();
+        assert_eq!(rows.len(), 18, "{rows:#?}");
+        assert_eq!(
+            rows.iter()
+                .filter(|f| f.spec.label == "Description")
+                .count(),
+            9
+        );
+        assert_eq!(rows.iter().filter(|f| f.spec.label == "Amount").count(), 9);
+        assert!(
+            rows.iter().all(|f| !f.spec.review),
+            "a clear column name needs no review: {rows:#?}"
+        );
+        assert!(
+            rows.iter()
+                .filter(|f| f.spec.label == "Amount")
+                .all(|f| f.spec.kind == FieldKind::Number),
+            "amount rows keep their number type: {rows:#?}"
+        );
+        // The inline total before the table is not a repeated row. It keeps
+        // the section name and its review mark.
+        let inline = found
+            .iter()
+            .find(|f| (f.spec.rect.top - 110.39).abs() < 1.)
+            .expect("inline total");
+        assert_eq!(inline.spec.label, "CAPITAL CONTRIBUTIONS");
+        assert_eq!(
+            inline.spec.kind,
+            FieldKind::Number,
+            "a currency mark sets the number type"
+        );
+        assert!(
+            inline.spec.review,
+            "a generic section name must stay in review"
+        );
+    }
+    #[test]
+    fn a_table_lead_in_names_its_column_or_keeps_the_section() {
+        let word = |text: &str, left: f32, top: f32| Word {
+            text: text.into(),
+            rect: TextRect {
+                left,
+                top,
+                right: left + 60.,
+                bottom: top + 14.,
+            },
+            confidence: 1.,
+        };
+        let r = TextRect {
+            left: 40.,
+            top: 104.,
+            right: 300.,
+            bottom: 122.,
+        };
+        let lead_in = vec![
+            word("The", 40., 70.),
+            word("description", 62., 70.),
+            word("is", 140., 70.),
+            word("as", 40., 86.),
+            word("follows:", 54., 86.),
+        ];
+        assert_eq!(
+            table_column_name(&lead_in, 104., r),
+            Some("Description".into())
+        );
+        let generic = vec![
+            word("The", 40., 70.),
+            word("initial", 62., 70.),
+            word("contribution", 120., 70.),
+            word("is", 200., 70.),
+            word("as", 40., 86.),
+            word("follows:", 54., 86.),
+        ];
+        assert_eq!(table_column_name(&generic, 104., r), None);
+        let mid_sentence = vec![
+            word("as", 40., 86.),
+            word("follows.", 54., 86.),
+            word("The", 120., 86.),
+        ];
+        assert_eq!(table_column_name(&mid_sentence, 104., r), None);
+        let amount = vec![word("$____", 30., 100.)];
+        assert_eq!(table_column_name(&amount, 104., r), Some("Amount".into()));
+        // A real left caption keeps its role; a currency mark is not one.
+        assert!(row_caption_before(&[word("Name", -20., 100.)], r));
+        assert!(!row_caption_before(&[word("$____", -20., 100.)], r));
+    }
+    #[test]
+    fn right_caption_stops_at_another_blank() {
+        let word = |text: &str, left: f32, right: f32| Word {
+            text: text.into(),
+            rect: TextRect {
+                left,
+                top: 100.,
+                right,
+                bottom: 112.,
+            },
+            confidence: 1.,
+        };
+        let blank = TextRect {
+            left: 40.,
+            top: 96.,
+            right: 180.,
+            bottom: 114.,
+        };
+        // "Date ____ Taken by ____" must not label the first blank.
+        let words = [
+            word("Taken", 184., 214.),
+            word("by", 216., 226.),
+            word("____", 230., 300.),
+        ];
+        assert_eq!(right_caption(&words, blank), None);
+        // The same words alone on the row name the blank.
+        assert_eq!(right_caption(&words[..2], blank), Some("Taken by".into()));
+    }
+    #[test]
+    fn stacked_address_lines_take_the_first_caption() {
+        let doc = crate::files::open(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tests/corpus/operating-agreement-flat.pdf"),
+            None,
+        )
+        .unwrap();
+        let input = snapshot(&doc, 6, "test".into()).unwrap();
+        let found = candidates(&input, &input.words);
+        let label_at = |top: f32| {
+            found
+                .iter()
+                .find(|f| (f.spec.rect.top - top).abs() < 1.)
+                .map(|f| f.spec.label.as_str())
+        };
+        // Both three-line address blocks name every line from the caption
+        // printed beside the first line.
+        for top in [246.29, 262.19, 418.09, 433.89] {
+            assert_eq!(label_at(top), Some("Address"), "line at {top}");
+        }
+    }
+    #[test]
     fn labeled_blank_box_is_detected_and_existing_fields_are_excluded() {
         let r = TextRect {
             left: 280.,
@@ -2459,7 +2801,8 @@ mod tests {
         };
         let result = candidates(&input, &input.words);
         assert_eq!(result.len(), 1);
-        assert_eq!(result[0].spec.kind, FieldKind::Date);
+        assert_eq!(result[0].spec.label, "Date");
+        assert_eq!(result[0].spec.kind, FieldKind::Text);
         assert!(!result[0].spec.review);
         input.blocked.push(r);
         assert!(candidates(&input, &input.words).is_empty());
@@ -2649,13 +2992,9 @@ mod tests {
             assert!(labels.contains(&expected), "missing {expected}: {labels:?}");
         }
         assert_eq!(found[0].spec.name, "p1_member_1_name");
-        assert_eq!(found[0].spec.kind, FieldKind::Text);
-        assert_eq!(found[1].spec.kind, FieldKind::Number);
         assert!(
-            found
-                .iter()
-                .any(|f| f.spec.name == "p1_member_1_amount" && f.spec.kind == FieldKind::Number),
-            "the amount column keeps its number type: {found:#?}"
+            found.iter().all(|f| f.spec.kind == FieldKind::Text),
+            "a table header word must not set a type: {found:#?}"
         );
     }
     #[test]
@@ -2746,8 +3085,8 @@ mod tests {
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(
             found[0].spec.kind,
-            FieldKind::Date,
-            "a tall date field keeps its date type"
+            FieldKind::Multiline,
+            "a tall box is multiline; its type comes from review"
         );
 
         input.words.clear();
@@ -3190,7 +3529,7 @@ mod tests {
         assert!(!footer_label("page 1 of"));
     }
     #[test]
-    fn signature_caption_below_a_blank_names_it() {
+    fn signature_label_below_a_blank_names_it() {
         let rect = |left, top, right, bottom| TextRect {
             left,
             top,
@@ -3224,8 +3563,12 @@ mod tests {
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
-        assert_eq!(found[0].spec.kind, FieldKind::VisualSignature);
         assert_eq!(found[0].spec.label, "Signature of Member");
+        assert_eq!(
+            found[0].spec.kind,
+            FieldKind::Text,
+            "a signature caption must not set the type"
+        );
         assert!(!found[0].spec.review);
     }
     #[test]
@@ -3262,7 +3605,11 @@ mod tests {
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].spec.label, "Quantity");
-        assert_eq!(found[0].spec.kind, FieldKind::Number);
+        assert_eq!(
+            found[0].spec.kind,
+            FieldKind::Text,
+            "a quantity caption must not set the type"
+        );
 
         input.words.retain(|w| w.text != "Quantity:");
         let found = candidates(&input, &input.words);
@@ -3270,6 +3617,80 @@ mod tests {
             found.is_empty(),
             "a header alone must not label a line: {found:?}"
         );
+    }
+    #[test]
+    fn currency_symbol_in_the_caption_sets_number() {
+        let input = PageInput {
+            page: 0,
+            width: 800,
+            height: 500,
+            gray: vec![255; 800 * 500],
+            scale: 2.,
+            words: vec![Word {
+                text: "Amount ($):".into(),
+                rect: TextRect {
+                    left: 20.,
+                    top: 288.,
+                    right: 125.,
+                    bottom: 302.,
+                },
+                confidence: 1.,
+            }],
+            vectors: vec![TextRect {
+                left: 150.,
+                top: 300.,
+                right: 390.,
+                bottom: 300.,
+            }],
+            blanks: vec![],
+            circles: vec![],
+            blocked: vec![],
+            name_prefix: "currency".into(),
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(
+            found[0].spec.kind,
+            FieldKind::Number,
+            "a currency symbol in the caption sets number"
+        );
+    }
+    #[test]
+    fn a_tall_notes_box_keeps_its_own_caption() {
+        let rect = |left, top, right, bottom| TextRect {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let word = |text: &str, left, top, right, bottom| Word {
+            text: text.into(),
+            rect: rect(left, top, right, bottom),
+            confidence: 1.,
+        };
+        // A decorative table header above the box must not become its
+        // column. The box's own caption sits at the box top, not at its
+        // vertical center, so it is not a table row label.
+        let input = PageInput {
+            page: 0,
+            width: 800,
+            height: 500,
+            gray: vec![255; 800 * 500],
+            scale: 2.,
+            words: vec![
+                word("Item", 160., 200., 180., 214.),
+                word("Notes", 20., 288., 75., 302.),
+            ],
+            vectors: vec![rect(150., 300., 390., 380.)],
+            blanks: vec![],
+            circles: vec![],
+            blocked: vec![],
+            name_prefix: "notes".into(),
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert_eq!(found[0].spec.label, "Notes");
+        assert_eq!(found[0].spec.kind, FieldKind::Multiline);
     }
     #[test]
     fn printed_blank_wins_when_a_vector_box_overlaps_it() {

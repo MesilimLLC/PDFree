@@ -403,6 +403,7 @@ impl State {
         ui.set_form_browser_group(0);
         ui.set_form_browser_summary("".into());
         ui.set_can_form(false);
+        ui.set_has_form(false);
         ui.set_can_edit_forms(false);
     }
     fn browser_source(&self) -> Vec<FieldSpec> {
@@ -437,9 +438,10 @@ impl State {
         if self.forms.check_skipped
             || ui.get_file_busy()
             || !ui.get_ready()
-            // A document that cannot hold fields has nothing to check. This
-            // keeps a routine save on a plain PDF as fast as before.
-            || !ui.get_can_form()
+            // A plain PDF has no form to check. A damaged form tree cannot
+            // hold fields either, but its check must still run and hold the
+            // action instead of letting it through.
+            || (!ui.get_can_form() && !ui.get_has_form())
             || self.dialog_open
             || (ui.get_note_visible() && !ui.get_note_read_only())
         {
