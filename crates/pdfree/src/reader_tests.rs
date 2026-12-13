@@ -4299,15 +4299,55 @@ fn form_browser_radio_rows_use_field_identity() {
         (rows[1].field, rows[1].widget),
         "radio members must keep different identities"
     );
-    let first = rows
-        .iter()
-        .find(|row| row.title == "Standard")
-        .expect("the first radio option");
-    ui.invoke_form_browser_select(first.page, first.field, first.widget);
+    assert_eq!(
+        rows.iter()
+            .map(|row| row.title.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Standard", "Express"],
+        "the second radio row is Express"
+    );
+
+    // A real pointer click on the second row must keep that row's identity.
+    // Lay the list out, so the row can be found in window coordinates.
+    assert_eq!(
+        ui.window().scale_factor(),
+        1.0,
+        "the click position is a window coordinate at 100% scale"
+    );
+    ui.window().request_redraw();
+    let mut buffer = vec![slint::Rgb8Pixel::default(); 1180 * 850];
+    window.draw_if_needed(|renderer| {
+        renderer.render(&mut buffer, 1180);
+    });
+    // Row heights and spacing match the field list in app.slint.
+    let mut row_top = ui.get_form_browser_list_top();
+    assert!(row_top > 0.0, "the field list must be on screen");
+    let mut click = None;
+    for index in 0..ui.get_form_browser_rows().row_count() {
+        let row = ui.get_form_browser_rows().row_data(index).unwrap();
+        let height = if row.kind == 0 { 24.0 } else { 46.0 };
+        if row.kind == 1 && row.title == "Express" {
+            click = Some(slint::LogicalPosition::new(
+                ui.get_form_browser_list_left() + 24.0,
+                row_top + height / 2.0,
+            ));
+            break;
+        }
+        row_top += height + 2.0;
+    }
+    let click = click.expect("the Express row must be in the list");
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position: click,
+        button: PointerEventButton::Left,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position: click,
+        button: PointerEventButton::Left,
+    });
     wait(&mut state.borrow_mut(), &ui, |s, u| {
         s.forms.records.contains_key(&1)
             && u.get_form_selected()
-            && u.get_form_label() == "Standard"
+            && u.get_form_label() == "Express"
             && selected_rows(u).len() == 1
     });
     assert_eq!(
@@ -4315,25 +4355,26 @@ fn form_browser_radio_rows_use_field_identity() {
             .iter()
             .map(|row| row.title.as_str())
             .collect::<Vec<_>>(),
-        vec!["Standard"],
-        "only the first row must be selected"
+        vec!["Express"],
+        "only the clicked row must be selected"
     );
 
-    let second = rows
+    // A catalog selection on the loaded page keeps the same identity rule.
+    let first = rows
         .iter()
-        .find(|row| row.title == "Express")
-        .expect("the second radio option");
-    ui.invoke_form_browser_select(second.page, second.field, second.widget);
+        .find(|row| row.title == "Standard")
+        .expect("the first radio option");
+    ui.invoke_form_browser_select(first.page, first.field, first.widget);
     wait(&mut state.borrow_mut(), &ui, |_, u| {
-        u.get_form_selected() && u.get_form_label() == "Express" && selected_rows(u).len() == 1
+        u.get_form_selected() && u.get_form_label() == "Standard" && selected_rows(u).len() == 1
     });
     assert_eq!(
         selected_rows(&ui)
             .iter()
             .map(|row| row.title.as_str())
             .collect::<Vec<_>>(),
-        vec!["Express"],
-        "only the second row must be selected"
+        vec!["Standard"],
+        "only the selected row must be selected"
     );
 }
 
