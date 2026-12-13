@@ -35,6 +35,8 @@ fn field(
             group: String::new(),
             review: false,
             date_format: "YYYY-MM-DD".into(),
+            number_format: "1,234.56".into(),
+            currency: String::new(),
             decimals: 2,
         },
         value,

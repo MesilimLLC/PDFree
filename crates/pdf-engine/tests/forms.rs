@@ -62,6 +62,8 @@ fn field(kind: FieldKind, name: &str, y: f32) -> FieldSpec {
         },
         review: false,
         date_format: "YYYY-MM-DD".into(),
+        number_format: "1,234.56".into(),
+        currency: String::new(),
         decimals: 2,
     }
 }
@@ -265,6 +267,8 @@ fn fields_create_fill_undo_save_and_reopen() {
         group: String::new(),
         review: false,
         date_format: "YYYY-MM-DD".into(),
+        number_format: "1,234.56".into(),
+        currency: String::new(),
         decimals: 2,
     };
     assert!(e.edit(1, 0, 1, 2, EditCommand::Form(FormEdit::Create(vec![spec]))));

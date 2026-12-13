@@ -18,6 +18,8 @@ fn spec(kind: FieldKind) -> FieldSpec {
         group: String::new(),
         review: false,
         date_format: "YYYY-MM-DD".into(),
+        number_format: "1,234.56".into(),
+        currency: String::new(),
         decimals: 2,
     }
 }
@@ -111,10 +113,11 @@ fn typed_values_reject_invalid_input_without_coercion() {
             .validate_value(&FormValue::Text("NaN".into()))
             .is_err()
     );
+    // A comma with one or two trailing digits is a local decimal marker.
     assert!(
         number
             .validate_value(&FormValue::Text("1,23".into()))
-            .is_err()
+            .is_ok()
     );
     assert!(
         number
@@ -131,6 +134,57 @@ fn typed_values_reject_invalid_input_without_coercion() {
             .is_ok()
     );
     assert!(date.validate_value(&FormValue::Text(String::new())).is_ok());
+}
+
+#[test]
+fn local_date_number_and_currency_formats_are_accepted() {
+    let mut date = spec(FieldKind::Date);
+    date.date_format = "DD.MM.YYYY".into();
+    assert!(
+        date.validate_value(&FormValue::Text("31.12.2026".into()))
+            .is_ok()
+    );
+    assert!(
+        date.validate_value(&FormValue::Text("31/12/2026".into()))
+            .is_ok()
+    );
+    assert!(
+        date.validate_value(&FormValue::Text("2026-12-31".into()))
+            .is_ok()
+    );
+    assert!(
+        date.validate_value(&FormValue::Text("31.02.2026".into()))
+            .is_err()
+    );
+
+    let mut money = spec(FieldKind::Number);
+    money.number_format = "1.234,56".into();
+    money.currency = "EUR".into();
+    assert!(money.validate().is_ok());
+    assert!(
+        money
+            .validate_value(&FormValue::Text("1.234,56 €".into()))
+            .is_ok()
+    );
+    assert!(
+        money
+            .validate_value(&FormValue::Text("€ 1.234,567".into()))
+            .is_err()
+    );
+    assert!(
+        money
+            .validate_value(&FormValue::Text("1234.56".into()))
+            .is_ok()
+    );
+
+    let malformed = viewer_core::display_number("not-a-number", &money, viewer_core::Locale::EsEs);
+    assert_eq!(malformed, "not-a-number");
+
+    money.number_format = "nonsense".into();
+    assert!(money.validate().is_err());
+    money.number_format = "1.234,56".into();
+    money.currency = "XYZ".into();
+    assert!(money.validate().is_err());
 }
 
 #[test]

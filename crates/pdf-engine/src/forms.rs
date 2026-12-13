@@ -464,6 +464,8 @@ pub(crate) fn page(doc: &PdfDocument, index: usize) -> Result<Vec<FormField>> {
                 s if !s.is_empty() => s,
                 _ => crate::constants::DEFAULT_DATE_FORMAT.into(),
             },
+            number_format: "1,234.56".into(),
+            currency: String::new(),
             decimals: f
                 .get_dict("PDFreeDecimals")
                 .map_err(err)?
