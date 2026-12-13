@@ -62,6 +62,8 @@ pub struct UiSettings {
     pub motion_mode: MotionMode,
     pub recents_enabled: bool,
     pub recent_paths: Vec<String>,
+    pub high_contrast: bool,
+    pub locale: String,
 }
 
 impl Default for UiSettings {
@@ -76,6 +78,8 @@ impl Default for UiSettings {
             motion_mode: MotionMode::FollowSystem,
             recents_enabled: false,
             recent_paths: Vec::new(),
+            high_contrast: false,
+            locale: "en-US".into(),
         }
     }
 }
@@ -167,6 +171,17 @@ fn decode(value: &serde_json::Value) -> UiSettings {
         } else {
             Vec::new()
         },
+        high_contrast: flag("high_contrast", defaults.high_contrast),
+        locale: value
+            .get("locale")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+            .filter(|locale| {
+                crate::i18n::UI_LOCALES
+                    .iter()
+                    .any(|candidate| candidate.code() == locale)
+            })
+            .unwrap_or(defaults.locale),
     }
 }
 
@@ -191,6 +206,8 @@ fn encode(settings: &UiSettings) -> serde_json::Value {
         "motion_mode": settings.motion_mode.value(),
         "recents_enabled": settings.recents_enabled,
         "recent_paths": settings.recent_paths,
+        "high_contrast": settings.high_contrast,
+        "locale": settings.locale,
     })
 }
 
@@ -211,6 +228,18 @@ pub fn apply(ui: &AppWindow, settings: &UiSettings) {
             .map(|p| p.as_str().into())
             .collect(),
     );
+    ui.set_high_contrast(settings.high_contrast);
+    let locale = viewer_core::Locale::from_code(&settings.locale);
+    ui.set_form_locale(
+        crate::i18n::UI_LOCALES
+            .iter()
+            .position(|candidate| *candidate == locale)
+            .unwrap_or(0) as i32,
+    );
+    ui.set_form_number_format(locale.number_format().into());
+    ui.set_form_date(locale.date_format().into());
+    crate::i18n::apply(ui, locale);
+    ui.set_form_currency(crate::i18n::text(locale).currency_none);
 }
 
 pub fn snapshot(ui: &AppWindow) -> UiSettings {
@@ -231,6 +260,10 @@ pub fn snapshot(ui: &AppWindow) -> UiSettings {
         } else {
             Vec::new()
         },
+        high_contrast: ui.get_high_contrast(),
+        locale: crate::i18n::locale_for_index(ui.get_form_locale())
+            .code()
+            .into(),
     }
 }
 
