@@ -66,6 +66,17 @@ impl State {
             .find(|f| Some(f.id) == self.forms.selected)
             .cloned()
     }
+    fn form_page_visible(&self, ui: &AppWindow, page: usize) -> bool {
+        let view = viewer_core::Viewport {
+            width: (ui.get_view_width() - 14.).max(1.),
+            height: ui.get_view_height().max(1.),
+            scroll_x: (-ui.get_scroll_x()).max(0.),
+            scroll_y: (-ui.get_scroll_y()).max(0.),
+            zoom: self.viewport.zoom,
+            dpi: 1.0,
+        };
+        self.viewport.layout.visible_pages(view).contains(&page)
+    }
     fn form_error(&self, ui: &AppWindow, message: impl Into<String>) {
         ui.set_form_status(message.into().into());
     }
@@ -556,7 +567,7 @@ impl State {
                 format!("{} · page {}", f.spec.kind.label(), f.spec.page + 1)
             },
         );
-        if self.viewport.current_page != f.spec.page {
+        if !self.form_page_visible(ui, f.spec.page) {
             self.navigate(ui, f.spec.page);
         }
         self.form_overlays(ui);
@@ -1190,15 +1201,7 @@ impl State {
                             )
                     })
                 {
-                    let view = viewer_core::Viewport {
-                        width: (ui.get_view_width() - 14.).max(1.),
-                        height: ui.get_view_height().max(1.),
-                        scroll_x: (-ui.get_scroll_x()).max(0.),
-                        scroll_y: (-ui.get_scroll_y()).max(0.),
-                        zoom: self.viewport.zoom,
-                        dpi: 1.0,
-                    };
-                    let pending_page_visible = self.viewport.layout.visible_pages(view).contains(p);
+                    let pending_page_visible = self.form_page_visible(ui, *p);
                     self.forms.pending = None;
                     if pending_page_visible {
                         self.form_select(ui, index as i32);
