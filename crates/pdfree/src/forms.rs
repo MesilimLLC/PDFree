@@ -1618,6 +1618,7 @@ impl State {
                 operation,
                 count,
                 review_pages,
+                ..
             } if *document == self.document.document && *operation == self.editor.operation => {
                 ui.set_file_busy(false);
                 ui.set_form_detecting(false);
@@ -1856,6 +1857,7 @@ impl State {
                 revision,
                 count,
                 complete,
+                ..
             } if *document == self.document.document && *revision == self.editor.revision => {
                 ui.set_form_review_count(*count as i32);
                 ui.set_form_review_partial(!*complete);
