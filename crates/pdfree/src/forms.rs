@@ -267,6 +267,13 @@ fn import_report(plan: &viewer_core::SheetImport, truncated: bool, complete: boo
             sample(&plan.unmatched)
         ));
     }
+    if !plan.blocked.is_empty() {
+        text.push_str(&format!(
+            " {} cannot be filled: {}.",
+            plural(plan.blocked.len(), "field", "fields"),
+            sample(&plan.blocked)
+        ));
+    }
     if !plan.invalid.is_empty() {
         text.push_str(&format!(
             " {} cannot be used: {}.",
@@ -2957,6 +2964,26 @@ impl State {
 #[cfg(test)]
 mod field_map_tests {
     use super::*;
+
+    #[test]
+    fn import_report_names_fields_that_cannot_be_filled() {
+        let plan = viewer_core::SheetImport {
+            values: Vec::new(),
+            unmatched: Vec::new(),
+            blocked: vec![viewer_core::sheet::SheetProblem {
+                line: 2,
+                detail: "page 1 · Secret: the field is a password".into(),
+            }],
+            invalid: Vec::new(),
+        };
+        let text = import_report(&plan, false, true);
+        assert!(text.contains("1 field cannot be filled"), "{text}");
+        assert!(
+            text.contains("line 2: page 1 · Secret: the field is a password"),
+            "{text}"
+        );
+        assert!(!text.contains("did not match"), "{text}");
+    }
 
     #[test]
     fn saved_field_maps_keep_local_format_metadata() {

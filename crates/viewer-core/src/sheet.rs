@@ -21,6 +21,33 @@ fn exchangeable(field: &FormField) -> bool {
             ))
 }
 
+/// Why a field that matched a row cannot take its value. `None` means the
+/// field can be filled from the file.
+fn blocked_reason(field: &FormField) -> Option<String> {
+    if field.password {
+        return Some("the field is a password".into());
+    }
+    if !field.editable {
+        // The engine names the real cause; keep the panel and this report
+        // in agreement instead of calling every locked field read-only.
+        return Some(match field.reason.as_str() {
+            "" | "Read-only field" => "the field is read-only".into(),
+            "Digital signature field" => "a signature field is not in the values file".into(),
+            other => format!("the field cannot be edited: {other}"),
+        });
+    }
+    if matches!(
+        field.spec.kind,
+        FieldKind::VisualSignature | FieldKind::DigitalSignature
+    ) {
+        Some("a signature field is not in the values file".into())
+    } else if !exchangeable(field) {
+        Some("this field type is not in the values file".into())
+    } else {
+        None
+    }
+}
+
 /// The visible label of a field, or its stable name when the page has no label.
 pub fn field_label(field: &FormField) -> &str {
     let label = field.spec.label.trim();
@@ -212,6 +239,9 @@ pub struct SheetImport {
     pub values: Vec<FormValueEdit>,
     /// Rows that match no field of the document.
     pub unmatched: Vec<SheetProblem>,
+    /// Rows that match a field that cannot take a value from this file, such
+    /// as a read-only, password, or signature field.
+    pub blocked: Vec<SheetProblem>,
     /// Rows that match a field but hold a value it cannot take.
     pub invalid: Vec<SheetProblem>,
 }
@@ -386,26 +416,17 @@ pub fn import(fields: &[FormField], text: &str) -> Result<SheetImport, String> {
         }
         let by_name = !name.is_empty();
         let field = if by_name {
-            if seen_names.contains(&(page - 1, name.clone())) {
-                plan.unmatched.push(SheetProblem {
-                    line: row.line,
-                    detail: format!("page {page} · {name} (more than one row)"),
-                });
-                continue;
-            }
-            let field = fields
+            fields
                 .iter()
-                .find(|f| f.spec.page == page - 1 && exchangeable(f) && field_name(f) == name);
-            if field.is_some() {
-                seen_names.insert((page - 1, name.clone()));
-            }
-            field
+                .find(|f| f.spec.page == page - 1 && field_name(f) == name)
         } else {
+            // Count every field with this label, so a read-only or password
+            // field keeps its place in document order.
             let key = (page - 1, label.clone());
             let occurrence = *taken.get(&key).unwrap_or(&0);
             let field = fields
                 .iter()
-                .filter(|f| f.spec.page == page - 1 && exchangeable(f) && field_label(f) == label)
+                .filter(|f| f.spec.page == page - 1 && field_label(f) == label)
                 .nth(occurrence);
             if field.is_some() {
                 taken.insert(key, occurrence + 1);
@@ -421,6 +442,23 @@ pub fn import(fields: &[FormField], text: &str) -> Result<SheetImport, String> {
             continue;
         };
         let shown = if by_name { &name } else { &label };
+        if let Some(reason) = blocked_reason(field) {
+            plan.blocked.push(SheetProblem {
+                line: row.line,
+                detail: format!("page {page} · {shown}: {reason}"),
+            });
+            continue;
+        }
+        if by_name {
+            if seen_names.contains(&(page - 1, name.clone())) {
+                plan.unmatched.push(SheetProblem {
+                    line: row.line,
+                    detail: format!("page {page} · {name} (more than one row)"),
+                });
+                continue;
+            }
+            seen_names.insert((page - 1, name.clone()));
+        }
         let buttons = if matches!(field.spec.kind, FieldKind::Checkbox | FieldKind::Radio) {
             button_choices(fields, field)
         } else {
