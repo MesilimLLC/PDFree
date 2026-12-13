@@ -187,11 +187,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     let browser_state = state.clone();
     let browser_ui = ui.as_weak();
-    ui.on_form_browser_select(move |page, name| {
+    ui.on_form_browser_select(move |page, field, widget| {
         if let Some(ui) = browser_ui.upgrade() {
             browser_state
                 .borrow_mut()
-                .form_browser_select(&ui, page, name.as_str());
+                .form_browser_select(&ui, page, field, widget);
         }
     });
     let form_state = state.clone();

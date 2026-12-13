@@ -12,7 +12,7 @@ export struct FormSurface { index: int, x: float, y: float, w: float, h: float, 
 export struct FormOption { label: string, selected: bool }
 export struct FormIssueRow { index: int, title: string, detail: string }
 // A flat field-browser row: 0 is a group heading, 1 is a selectable field.
-export struct FormBrowserRow { kind: int, page: int, name: string, title: string, detail: string, value: string, blank: bool, selected: bool, review: bool }
+export struct FormBrowserRow { kind: int, page: int, field: int, widget: int, name: string, title: string, detail: string, value: string, blank: bool, selected: bool, review: bool }
 // Form-panel text is data so the same panel can use a translated copy.
 export struct FormText {
     title: string,
@@ -562,7 +562,7 @@ export component AppWindow inherits Window {
     in-out property <int> form-browser-kind: 0;
     in-out property <int> form-browser-group: 1;
     in-out property <string> form-browser-summary;
-    callback form-browser-select(int, string);
+    callback form-browser-select(int, int, int);
     callback form-issue-select(int);
     in-out property <int> form-choice: -1;
     in-out property <[string]> form-choice-labels;
@@ -1017,10 +1017,10 @@ export component AppWindow inherits Window {
                                             focus-on-click: false;
                                             accessible-role: AccessibleRole.button;
                                             accessible-label: row.title + ". " + row.value + ". " + row.detail;
-                                            accessible-action-default => { root.form-browser-select(row.page, row.name); }
+                                            accessible-action-default => { root.form-browser-select(row.page, row.field, row.widget); }
                                             key-pressed(event) => {
                                                 if event.text == " " || event.text == Key.Return {
-                                                    root.form-browser-select(row.page, row.name);
+                                                    root.form-browser-select(row.page, row.field, row.widget);
                                                     return accept;
                                                 }
                                                 return reject;
@@ -1028,7 +1028,7 @@ export component AppWindow inherits Window {
                                             TouchArea {
                                                 mouse-cursor: pointer;
                                                 enabled: !root.file-busy;
-                                                clicked => { root.form-browser-select(row.page, row.name); }
+                                                clicked => { root.form-browser-select(row.page, row.field, row.widget); }
                                             }
                                         }
 
