@@ -285,6 +285,143 @@ fn radio_group_is_one_row_with_one_key() {
 }
 
 #[test]
+fn import_reports_read_only_password_and_signature_fields_as_blocked() {
+    let mut read_only = field(
+        0,
+        1,
+        "fixed",
+        "Fixed",
+        FieldKind::Text,
+        FormValue::Text("keep".into()),
+    );
+    read_only.editable = false;
+    let mut password = field(
+        0,
+        2,
+        "secret",
+        "Password",
+        FieldKind::Text,
+        FormValue::Text("hidden".into()),
+    );
+    password.password = true;
+    let signature = field(
+        0,
+        3,
+        "sign",
+        "Signature",
+        FieldKind::VisualSignature,
+        FormValue::Text(String::new()),
+    );
+    let name = field(
+        0,
+        4,
+        "name",
+        "Name",
+        FieldKind::Text,
+        FormValue::Text(String::new()),
+    );
+    let csv = "Page,Field,Name,Type,Value\r\n\
+               1,Fixed,fixed,Text,x\r\n\
+               1,Password,,Text,x\r\n\
+               1,Password,secret,Text,y\r\n\
+               1,Signature,sign,Text,x\r\n\
+               1,Name,name,Text,Ada\r\n\
+               1,Ghost,ghost,Text,x\r\n";
+    let plan = sheet::import(&[read_only, password, signature, name], csv).unwrap();
+    assert_eq!(plan.values.len(), 1, "only the fillable row applies");
+    assert_eq!(plan.values[0].id.widget, 4);
+    assert_eq!(plan.values[0].value, FormValue::Text("Ada".into()));
+    assert_eq!(plan.blocked.len(), 4, "repeated blocked rows also say so");
+    assert_eq!(
+        plan.blocked[0].detail,
+        "page 1 · fixed: the field is read-only"
+    );
+    assert_eq!(
+        plan.blocked[1].detail,
+        "page 1 · Password: the field is a password"
+    );
+    assert_eq!(
+        plan.blocked[2].detail,
+        "page 1 · secret: the field is a password"
+    );
+    assert_eq!(
+        plan.blocked[3].detail,
+        "page 1 · sign: a signature field is not in the values file"
+    );
+    assert_eq!(plan.unmatched.len(), 1);
+    assert_eq!(plan.unmatched[0].detail, "page 1 · ghost");
+    assert!(plan.invalid.is_empty());
+}
+
+#[test]
+fn import_uses_the_engine_reason_for_other_locked_fields() {
+    let mut scripted = field(
+        0,
+        1,
+        "total",
+        "Total",
+        FieldKind::Number,
+        FormValue::Text("10".into()),
+    );
+    scripted.editable = false;
+    scripted.reason = "Scripted or calculated field".into();
+    let mut signed = field(
+        0,
+        2,
+        "name",
+        "Name",
+        FieldKind::Text,
+        FormValue::Text("Ada".into()),
+    );
+    signed.editable = false;
+    signed.reason = "Signed document".into();
+    let csv = "Page,Name,Value\r\n1,total,20\r\n1,name,Ada\r\n";
+    let plan = sheet::import(&[scripted, signed], csv).unwrap();
+    assert!(plan.values.is_empty());
+    assert_eq!(
+        plan.blocked[0].detail,
+        "page 1 · total: the field cannot be edited: Scripted or calculated field"
+    );
+    assert_eq!(
+        plan.blocked[1].detail,
+        "page 1 · name: the field cannot be edited: Signed document"
+    );
+    assert!(plan.unmatched.is_empty());
+}
+
+#[test]
+fn import_keeps_a_blocked_field_in_label_order() {
+    let mut first = field(
+        0,
+        1,
+        "p1_notes",
+        "Notes",
+        FieldKind::Text,
+        FormValue::Text(String::new()),
+    );
+    first.editable = false;
+    let second = field(
+        0,
+        2,
+        "p1_notes_2",
+        "Notes",
+        FieldKind::Text,
+        FormValue::Text(String::new()),
+    );
+    let csv = "Page,Field,Value\r\n1,Notes,one\r\n1,Notes,two\r\n";
+    let plan = sheet::import(&[first, second], csv).unwrap();
+    assert_eq!(plan.values.len(), 1);
+    assert_eq!(plan.values[0].id.widget, 2);
+    assert_eq!(plan.values[0].value, FormValue::Text("two".into()));
+    assert_eq!(plan.blocked.len(), 1);
+    assert_eq!(plan.blocked[0].line, 2);
+    assert_eq!(
+        plan.blocked[0].detail,
+        "page 1 · Notes: the field is read-only"
+    );
+}
+
+#[test]
 fn import_reports_duplicate_stable_names() {
     let fields = [field(
         0,
