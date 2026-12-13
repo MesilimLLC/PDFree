@@ -296,6 +296,30 @@ fn browser_value(copy: &FormText, field: &FormField) -> (String, bool) {
     }
 }
 
+/// Merge a review scan into the catalog. A complete scan drops fields that it
+/// did not see. A partial scan keeps known fields from unreadable pages. The
+/// caller adds back fields from loaded pages after this merge.
+fn merge_catalog(
+    mut known: BTreeMap<FieldRef, FormField>,
+    catalog: &[FormField],
+    complete: bool,
+) -> BTreeMap<FieldRef, FormField> {
+    let mut merged: BTreeMap<FieldRef, FormField> = catalog
+        .iter()
+        .cloned()
+        .map(|mut field| {
+            if let Some(current) = known.remove(&field.id) {
+                field.value = current.value;
+            }
+            (field.id, field)
+        })
+        .collect();
+    if !complete {
+        merged.extend(known);
+    }
+    merged
+}
+
 /// List a few problem rows and count the rest.
 fn sample(problems: &[viewer_core::SheetProblem]) -> String {
     const SHOWN: usize = 4;
@@ -446,9 +470,9 @@ pub(crate) struct Forms {
     browser: BTreeMap<FieldRef, FormField>,
     browser_loaded: bool,
     browser_partial: bool,
-    // A browser target chosen while a draft was being saved. The edit clears
-    // page records, so apply this target after the new revision arrives.
-    browser_pending: Option<(FieldRef, String, TextRect)>,
+    // A browser target chosen while a draft was being saved. The exact id
+    // makes a name fallback unnecessary. Apply it after the new revision.
+    browser_pending: Option<(FieldRef, TextRect)>,
 }
 impl State {
     pub(super) fn reset_forms(&mut self, ui: &AppWindow) {
@@ -502,52 +526,13 @@ impl State {
             self.forms.browser.insert(record.id, record.clone());
         }
     }
-    /// Keep the catalog value current as soon as an edit is submitted.
-    fn remember_edit_value(&mut self, id: FieldRef, value: &FormValue) {
-        if !self.forms.browser_loaded {
-            return;
-        }
-        let Some(record) = self
-            .forms
-            .records
-            .values()
-            .flatten()
-            .find(|field| field.id == id)
-        else {
-            return;
-        };
-        if let Some(field) = self.forms.browser.get_mut(&record.id) {
-            field.value = value.clone();
-        }
-    }
-    /// Add new catalog fields and refresh metadata. Keep values already known
-    /// from edits or loaded pages, because a review scan can be older.
-    fn merge_browser_catalog(&mut self, catalog: &[FormField]) {
-        let merged = catalog
-            .iter()
-            .cloned()
-            .map(|mut field| {
-                if self.forms.browser_loaded
-                    && let Some(current) = self.forms.browser.get(&field.id)
-                {
-                    field.value = current.value.clone();
-                }
-                (field.id, field)
-            })
-            .collect::<BTreeMap<_, _>>();
-        self.forms.browser = merged;
+    /// Replace the catalog with the review scan. A complete scan drops removed
+    /// fields, but a loaded page still supplies its current fields and values.
+    /// A partial scan can miss a page that was evicted first, so keep them.
+    fn merge_browser_catalog(&mut self, catalog: &[FormField], complete: bool) {
+        let known = std::mem::take(&mut self.forms.browser);
+        self.forms.browser = merge_catalog(known, catalog, complete);
         self.remember_values();
-    }
-    fn remember_edit(&mut self, edit: &FormEdit) {
-        match edit {
-            FormEdit::SetValue { id, value } => self.remember_edit_value(*id, value),
-            FormEdit::SetValues(values) => {
-                for value in values {
-                    self.remember_edit_value(value.id, &value.value);
-                }
-            }
-            _ => {}
-        }
     }
     fn selected_form(&self) -> Option<FormField> {
         self.forms
@@ -817,12 +802,17 @@ impl State {
             widget,
             page: page as usize,
         };
-        let Some(spec) = self
-            .browser_source()
-            .into_iter()
-            .find(|field| field.id == id)
-            .map(|field| field.spec)
-        else {
+        let spec = if self.forms.browser_loaded {
+            self.forms.browser.get(&id).map(|field| field.spec.clone())
+        } else {
+            self.forms
+                .records
+                .values()
+                .flatten()
+                .find(|field| field.id == id)
+                .map(|field| field.spec.clone())
+        };
+        let Some(spec) = spec else {
             return;
         };
         let loaded = self
@@ -837,7 +827,7 @@ impl State {
         } else {
             if self.form_commit(ui) {
                 if ui.get_file_busy() {
-                    self.forms.browser_pending = Some((id, spec.name.clone(), spec.rect));
+                    self.forms.browser_pending = Some((id, spec.rect));
                 }
                 self.rebuild_browser(ui);
                 return;
@@ -845,7 +835,7 @@ impl State {
             self.forms.pending = Some(PendingSelection {
                 page: spec.page,
                 name: spec.name.clone(),
-                widget: Some(id.widget),
+                widget: None,
                 id: Some(id),
                 reveal: true,
             });
@@ -1207,11 +1197,8 @@ impl State {
     }
     fn form_submit(&mut self, ui: &AppWindow, edit: FormEdit) {
         if !ui.get_file_busy() {
-            let remember = edit.clone();
             self.submit_edit(ui, EditCommand::Form(edit));
-            if ui.get_file_busy() {
-                self.remember_edit(&remember);
-            } else {
+            if !ui.get_file_busy() {
                 // The edit did not start, so no selection will be restored.
                 self.forms.pending = None;
             }
@@ -2624,11 +2611,11 @@ impl State {
                 self.rebuild_browser(ui);
                 self.forms.last_surfaces.borrow_mut().clear();
                 ui.set_form_surfaces(ModelRc::default());
-                if let Some((id, name, rect)) = browser_target {
+                if let Some((id, rect)) = browser_target {
                     self.forms.pending = Some(PendingSelection {
                         page: id.page,
-                        name,
-                        widget: Some(id.widget),
+                        name: String::new(),
+                        widget: None,
                         id: Some(id),
                         reveal: true,
                     });
@@ -2882,7 +2869,7 @@ impl State {
             } if *document == self.document.document && *revision == self.editor.revision => {
                 ui.set_form_review_count(*count as i32);
                 ui.set_form_review_partial(!*complete);
-                self.merge_browser_catalog(catalog);
+                self.merge_browser_catalog(catalog, *complete);
                 self.forms.browser_loaded = true;
                 self.forms.browser_partial = !*complete;
                 self.rebuild_browser(ui);
@@ -2997,6 +2984,7 @@ impl State {
                 self.forms.signature_pending = false;
                 self.forms.pending_action = None;
                 self.forms.pending = None;
+                self.forms.browser_pending = None;
                 self.forms.pending_properties = None;
                 self.forms.close_after_commit = false;
                 self.forms.open_after_commit = None;
@@ -3245,6 +3233,73 @@ mod field_map_tests {
         let short = short_text(&"a".repeat(40));
         assert_eq!(short.chars().count(), 29);
         assert!(short.ends_with('…'));
+    }
+
+    #[test]
+    fn partial_catalog_merge_keeps_known_fields_missing_from_the_scan() {
+        let field = |id: FieldRef, name: &str, value: &str| FormField {
+            id,
+            spec: FieldSpec {
+                page: id.page,
+                name: name.into(),
+                label: name.into(),
+                kind: FieldKind::Text,
+                rect: TextRect {
+                    left: 20.,
+                    top: 20.,
+                    right: 180.,
+                    bottom: 44.,
+                },
+                required: false,
+                read_only: false,
+                options: vec![],
+                group: String::new(),
+                review: false,
+                date_format: "YYYY-MM-DD".into(),
+                number_format: "1,234.56".into(),
+                currency: String::new(),
+                decimals: 2,
+            },
+            value: FormValue::Text(value.into()),
+            export_values: vec![],
+            export_value: String::new(),
+            editable: true,
+            signable: false,
+            authorable: false,
+            reason: String::new(),
+            detection: None,
+            password: false,
+            multi_select: false,
+        };
+        let evicted = FieldRef {
+            field: 1,
+            widget: 1,
+            page: 0,
+        };
+        let scanned = FieldRef {
+            field: 2,
+            widget: 2,
+            page: 1,
+        };
+        let known = BTreeMap::from([
+            (evicted, field(evicted, "kept", "Preserved")),
+            (scanned, field(scanned, "scanned", "Old value")),
+        ]);
+        let scan = vec![field(scanned, "scanned", "New scan value")];
+
+        let partial = merge_catalog(known.clone(), &scan, false);
+        assert_eq!(partial.len(), 2, "a partial scan keeps known fields");
+        assert_eq!(partial[&evicted].value.text(), "Preserved");
+        assert_eq!(
+            partial[&scanned].value.text(),
+            "Old value",
+            "a known page value wins over the review scan"
+        );
+
+        let complete = merge_catalog(known, &scan, true);
+        assert_eq!(complete.len(), 1, "a complete scan drops removed fields");
+        assert!(!complete.contains_key(&evicted));
+        assert_eq!(complete[&scanned].value.text(), "Old value");
     }
 
     #[test]
