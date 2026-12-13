@@ -31,6 +31,10 @@ fn transform(r: TextRect, angle: f32, cx: f32, cy: f32) -> TextRect {
     b
 }
 fn fixture(index: usize) -> (PathBuf, Vec<(TextRect, FieldKind)>) {
+    if index == 144 {
+        let (path, truth, _) = weak_caption_scan_case();
+        return (path, truth);
+    }
     let category = index % 6;
     // Keep the authored layout on the page for every index. The reserved
     // indices use four repeated vertical positions, not one that pushes the
@@ -243,6 +247,123 @@ fn fixture(index: usize) -> (PathBuf, Vec<(TextRect, FieldKind)>) {
     pdf.save(path.to_str().unwrap()).unwrap();
     (path, truth)
 }
+
+/// A held-out scan of the weak-caption rule. A 12 pt checkbox sits beside a
+/// long consent sentence and stays a review checkbox. A 20 pt decorative
+/// square under weak prose must not become a field.
+fn weak_caption_scan_case() -> (PathBuf, Vec<(TextRect, FieldKind)>, TextRect) {
+    let (width, height) = (440., 620.);
+    let mut pdf = PdfDocument::new();
+    pdf.new_page((width, height)).unwrap();
+    let font = pdf
+        .new_object_from_str("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+        .unwrap();
+    let font = pdf.add_object(&font).unwrap();
+    let mut fonts = pdf.new_dict().unwrap();
+    fonts.dict_put("F1", font).unwrap();
+    let mut resources = pdf.new_dict().unwrap();
+    resources.dict_put("Font", fonts).unwrap();
+    let mut text = "0.8 w ".to_string();
+    let mut truth = vec![];
+
+    let checkbox = TextRect {
+        left: 40.,
+        top: 120.,
+        right: 52.,
+        bottom: 132.,
+    };
+    truth.push((checkbox, FieldKind::Checkbox));
+    text.push_str(&format!(
+        "{} {} 12 12 re S BT /F1 8 Tf 64 {} Td (I agree to the terms and conditions in this privacy notice and consent to data use.) Tj ET ",
+        checkbox.left,
+        height - checkbox.bottom,
+        height - checkbox.top - 9.
+    ));
+
+    // Weak prose over a larger square. The square is decorative.
+    text.push_str(&format!(
+        "BT /F1 10 Tf 160 {} Td (The following space is for office use only.) Tj ET ",
+        height - 220.
+    ));
+    let decorative = TextRect {
+        left: 250.,
+        top: 260.,
+        right: 270.,
+        bottom: 280.,
+    };
+    text.push_str(&format!(
+        "{} {} {} {} re S ",
+        decorative.left,
+        height - decorative.bottom,
+        decorative.right - decorative.left,
+        decorative.bottom - decorative.top
+    ));
+
+    let notes = TextRect {
+        left: 160.,
+        top: 500.,
+        right: 420.,
+        bottom: 570.,
+    };
+    truth.push((notes, FieldKind::Multiline));
+    text.push_str(&format!(
+        "BT /F1 11 Tf 20 {} Td (Notes) Tj ET {} {} {} {} re S ",
+        height - 512.,
+        notes.left,
+        height - notes.bottom,
+        notes.right - notes.left,
+        notes.bottom - notes.top
+    ));
+
+    let stream = pdf
+        .add_stream(&Buffer::from_bytes(text.as_bytes()).unwrap(), None, false)
+        .unwrap();
+    let mut page = pdf.find_page(0).unwrap();
+    page.dict_put("Resources", resources).unwrap();
+    page.dict_put("Contents", stream).unwrap();
+
+    let pix = pdf
+        .load_page(0)
+        .unwrap()
+        .to_pixmap(
+            &Matrix::new_scale(3., 3.),
+            &Colorspace::device_rgb(),
+            false,
+            false,
+        )
+        .unwrap();
+    let image = Image::from_pixmap(&pix).unwrap();
+    let mut scan = PdfDocument::new();
+    scan.new_page((width, height)).unwrap();
+    let image = scan.add_image(&image).unwrap();
+    let mut x = scan.new_dict().unwrap();
+    x.dict_put("Scan", image).unwrap();
+    let mut scan_resources = scan.new_dict().unwrap();
+    scan_resources.dict_put("XObject", x).unwrap();
+    let content = format!("q {width} 0 0 {height} 0 0 cm /Scan Do Q ");
+    let stream = scan
+        .add_stream(
+            &Buffer::from_bytes(content.as_bytes()).unwrap(),
+            None,
+            false,
+        )
+        .unwrap();
+    let mut page = scan.find_page(0).unwrap();
+    page.dict_put("Resources", scan_resources).unwrap();
+    page.dict_put("Contents", stream).unwrap();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!(
+        "pdfree-held-out-weak-caption-{}-{stamp}.pdf",
+        std::process::id()
+    ));
+    assert!(!path.exists());
+    scan.save(path.to_str().unwrap()).unwrap();
+    (path, truth, decorative)
+}
+
 fn detect_page(path: &Path, page: usize) -> Vec<viewer_core::FormField> {
     let e = Engine::spawn(1);
     e.open(1, 1, path.to_path_buf());
@@ -686,6 +807,33 @@ fn assert_layout_variant(scanned: bool) {
 }
 
 #[test]
+fn held_out_scan_keeps_a_small_weak_caption_checkbox_only() {
+    let (path, truth, decorative) = weak_caption_scan_case();
+    let fields = detect_page(&path, 0);
+    assert_eq!(fields.len(), truth.len(), "{fields:#?}");
+    let checkbox = fields
+        .iter()
+        .find(|field| field.spec.kind == FieldKind::Checkbox)
+        .unwrap_or_else(|| panic!("the small consent checkbox is missing: {fields:#?}"));
+    assert!(
+        checkbox.spec.review,
+        "a weak caption must stay in review: {checkbox:#?}"
+    );
+    let label = checkbox.spec.label.to_ascii_lowercase();
+    assert!(
+        label.contains("agree") || label.contains("terms"),
+        "the side sentence must name the checkbox: {checkbox:#?}"
+    );
+    assert!(
+        !fields
+            .iter()
+            .any(|field| iou(field.spec.rect, decorative) >= 0.3),
+        "the decorative square became a field: {fields:#?}"
+    );
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn held_out_english_forms_meet_detection_precision_and_recall_gate() {
     let mut true_positive = 0;
     let mut predicted = 0;
@@ -705,7 +853,7 @@ fn held_out_english_forms_meet_detection_precision_and_recall_gate() {
                 .map(|v| v.parse::<usize>().unwrap())
                 .collect::<Vec<_>>()
         })
-        .unwrap_or_else(|| (120..144).collect());
+        .unwrap_or_else(|| (120..145).collect());
     for index in indices.iter().copied() {
         let (path, truth) = fixture(index);
         let e = Engine::spawn(1);
@@ -795,7 +943,19 @@ fn held_out_english_forms_meet_detection_precision_and_recall_gate() {
         correct_types += typed;
         predicted += fields.len();
         expected += truth.len();
-        cases.push(serde_json::json!({"case":index,"category":(["native","scan","skew_clockwise","skew_counterclockwise","low_contrast","mixed"][index%6]),"expected":truth.len(),"predicted":fields.len(),"matched":matched,"correct_types":typed,"detections":fields.iter().map(|f|serde_json::json!({"label":f.spec.label,"kind":format!("{:?}",f.spec.kind),"rect":[f.spec.rect.left,f.spec.rect.top,f.spec.rect.right,f.spec.rect.bottom],"score":f.detection.as_ref().map(|c|c.score)})).collect::<Vec<_>>()}));
+        let category = if index == 144 {
+            "weak_caption_scan"
+        } else {
+            [
+                "native",
+                "scan",
+                "skew_clockwise",
+                "skew_counterclockwise",
+                "low_contrast",
+                "mixed",
+            ][index % 6]
+        };
+        cases.push(serde_json::json!({"case":index,"category":category,"expected":truth.len(),"predicted":fields.len(),"matched":matched,"correct_types":typed,"detections":fields.iter().map(|f|serde_json::json!({"label":f.spec.label,"kind":format!("{:?}",f.spec.kind),"rect":[f.spec.rect.left,f.spec.rect.top,f.spec.rect.right,f.spec.rect.bottom],"score":f.detection.as_ref().map(|c|c.score)})).collect::<Vec<_>>()}));
         drop(e);
         std::fs::remove_file(path).unwrap();
     }
