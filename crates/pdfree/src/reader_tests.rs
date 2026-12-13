@@ -5068,12 +5068,16 @@ fn form_browser_radio_rows_use_field_identity() {
             .borrow_mut()
             .form_browser_select(&weak.upgrade().unwrap(), page, field, widget)
     });
-    state.borrow_mut().open(&ui, fixture("blank.pdf"));
-    wait(&mut state.borrow_mut(), &ui, |_, u| u.get_ready());
+    state.borrow_mut().open(&ui, fixture("office.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_ready() && u.get_page_count() > 1
+    });
     state.borrow_mut().action(&ui, "form-prepare");
+    // Keep page 1 out of the active layout so the catalog must supply its rows.
+    state.borrow_mut().action(&ui, "view-single");
 
     let radio = |name: &str, label: &str, top: f32| viewer_core::FieldSpec {
-        page: 0,
+        page: 1,
         name: name.into(),
         label: label.into(),
         kind: viewer_core::FieldKind::Radio,
@@ -5100,27 +5104,31 @@ fn form_browser_radio_rows_use_field_identity() {
             radio("option_express", "Express", 160.),
         ])),
     );
-    wait(&mut state.borrow_mut(), &ui, |s, u| {
-        !u.get_file_busy()
-            && s.forms
-                .records
-                .values()
-                .flatten()
-                .filter(|f| f.spec.kind == viewer_core::FieldKind::Radio)
-                .count()
-                == 2
-    });
-    state.borrow_mut().action(&ui, "form-browser-refresh");
+    wait(&mut state.borrow_mut(), &ui, |_, u| !u.get_file_busy());
+    // Move the page records away from page 1, then keep only page 0 resident.
+    state.borrow_mut().form_refresh(&ui, &[1]);
+    state.borrow_mut().form_refresh(&ui, &[0]);
 
-    let radio_rows = || {
+    let radio_rows = |ui: &AppWindow| {
         (0..ui.get_form_browser_rows().row_count())
             .filter_map(|i| ui.get_form_browser_rows().row_data(i))
             .filter(|row| row.kind == 1 && row.detail.contains("Radio button"))
             .collect::<Vec<_>>()
     };
-    wait(&mut state.borrow_mut(), &ui, |_, _| radio_rows().len() == 2);
-    let rows = radio_rows();
-    assert_eq!(rows.len(), 2);
+    let selected_rows = |ui: &AppWindow| {
+        (0..ui.get_form_browser_rows().row_count())
+            .filter_map(|i| ui.get_form_browser_rows().row_data(i))
+            .filter(|row| row.kind == 1 && row.selected)
+            .collect::<Vec<_>>()
+    };
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_form_browser_summary() == "2 fields" && radio_rows(u).len() == 2
+    });
+    let rows = radio_rows(&ui);
+    assert!(
+        !state.borrow().forms.records.contains_key(&1),
+        "the radio page starts unloaded"
+    );
     assert_eq!(
         rows[0].name, rows[1].name,
         "radio members share their group name"
@@ -5135,21 +5143,20 @@ fn form_browser_radio_rows_use_field_identity() {
         .find(|row| row.title == "Standard")
         .expect("the first radio option");
     ui.invoke_form_browser_select(first.page, first.field, first.widget);
-    wait(&mut state.borrow_mut(), &ui, |_, u| {
-        u.get_form_selected()
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        s.forms.records.contains_key(&1)
+            && u.get_form_selected()
             && u.get_form_label() == "Standard"
-            && (0..u.get_form_browser_rows().row_count())
-                .filter_map(|i| u.get_form_browser_rows().row_data(i))
-                .filter(|row| row.kind == 1 && row.selected)
-                .count()
-                == 1
+            && selected_rows(u).len() == 1
     });
-    let selected = (0..ui.get_form_browser_rows().row_count())
-        .filter_map(|i| ui.get_form_browser_rows().row_data(i))
-        .filter(|row| row.kind == 1 && row.selected)
-        .collect::<Vec<_>>();
-    assert_eq!(selected.len(), 1, "only the first row must be selected");
-    assert_eq!(selected[0].title, "Standard");
+    assert_eq!(
+        selected_rows(&ui)
+            .iter()
+            .map(|row| row.title.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Standard"],
+        "only the first row must be selected"
+    );
 
     let second = rows
         .iter()
@@ -5157,20 +5164,16 @@ fn form_browser_radio_rows_use_field_identity() {
         .expect("the second radio option");
     ui.invoke_form_browser_select(second.page, second.field, second.widget);
     wait(&mut state.borrow_mut(), &ui, |_, u| {
-        u.get_form_selected()
-            && u.get_form_label() == "Express"
-            && (0..u.get_form_browser_rows().row_count())
-                .filter_map(|i| u.get_form_browser_rows().row_data(i))
-                .filter(|row| row.kind == 1 && row.selected)
-                .count()
-                == 1
+        u.get_form_selected() && u.get_form_label() == "Express" && selected_rows(u).len() == 1
     });
-    let selected = (0..ui.get_form_browser_rows().row_count())
-        .filter_map(|i| ui.get_form_browser_rows().row_data(i))
-        .filter(|row| row.kind == 1 && row.selected)
-        .collect::<Vec<_>>();
-    assert_eq!(selected.len(), 1, "only the second row must be selected");
-    assert_eq!(selected[0].title, "Express");
+    assert_eq!(
+        selected_rows(&ui)
+            .iter()
+            .map(|row| row.title.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Express"],
+        "only the second row must be selected"
+    );
 }
 
 #[test]
@@ -5878,11 +5881,15 @@ fn field_browser_searches_filters_groups_and_zooms_to_a_field() {
     ui.set_form_browser_group(1);
     state.borrow_mut().form_refresh(&ui, &[0, 1]);
     refresh();
+    let text_filter = kind_filter(viewer_core::FieldKind::Text) as usize;
     wait(&mut state.borrow_mut(), &ui, |_, u| {
         let labels = u.get_form_kind_filter_labels();
         labels
             .row_data(labels.row_count() - 1)
             .is_some_and(|label| label.as_str() == "All signatures (2)")
+            && labels
+                .row_data(text_filter)
+                .is_some_and(|label| label.as_str() == "Text (3)")
     });
     assert_eq!(
         ui.get_form_browser_kind(),
