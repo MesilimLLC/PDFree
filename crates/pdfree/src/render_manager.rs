@@ -156,6 +156,7 @@ impl RenderManager {
         ui.set_previews(ModelRc::new(VecModel::from(previews)));
         ui.set_zoom_percent((zoom * 100.0).round() as i32);
         ui.set_page_entry((first + 1).to_string().into());
+        ui.set_current_page_number((first + 1) as i32);
         ui.set_status(
             format!(
                 "Page {} of {}   •   Raster cache {:.1} MiB / 128 MiB",

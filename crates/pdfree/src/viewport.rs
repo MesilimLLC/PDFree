@@ -89,6 +89,7 @@ impl ViewportManager {
             self.dirty = true;
         }
         ui.set_page_entry((page + 1).to_string().into());
+        ui.set_current_page_number((page + 1) as i32);
         ui.set_scroll_y(
             -self.layout.pages[page]
                 .y
