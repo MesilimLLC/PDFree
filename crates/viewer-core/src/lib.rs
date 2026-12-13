@@ -53,6 +53,7 @@ mod forms;
 pub use format::*;
 pub mod label;
 pub mod names;
+pub mod sections;
 pub mod sheet;
 pub use forms::*;
 pub use sheet::*;
