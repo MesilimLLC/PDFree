@@ -50,6 +50,24 @@ fn export(doc: &PdfDocument, name: &str) {
     }
 }
 #[test]
+fn a_broken_acroform_still_counts_as_a_form() {
+    let mut d = blank();
+    assert!(!has_form(&d));
+    apply(
+        &mut d,
+        &FormEdit::Create(vec![spec(FieldKind::Text, "field", 40.)]),
+    )
+    .unwrap();
+    assert!(has_form(&d));
+    let mut catalog = root(&d).unwrap();
+    catalog.dict_put("AcroForm", d.new_int(1).unwrap()).unwrap();
+    assert!(
+        has_form(&d),
+        "an invalid AcroForm value must still hold the check"
+    );
+}
+
+#[test]
 fn multiline_fields_keep_their_flag_and_line_breaks() {
     let mut d = blank();
     let mut notes = spec(FieldKind::Multiline, "notes", 40.);

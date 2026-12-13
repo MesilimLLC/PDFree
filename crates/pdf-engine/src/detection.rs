@@ -801,7 +801,7 @@ fn right_caption(words: &[Word], r: TextRect) -> Option<String> {
     let mut right = first.rect.right;
     for word in same.iter().skip(1) {
         if text.split_whitespace().count() >= crate::constants::RIGHT_CAPTION_MAX_WORDS
-            || word.rect.left - right >= 12.
+            || word.rect.left - right >= crate::constants::RIGHT_CAPTION_MAX_GAP
         {
             break;
         }

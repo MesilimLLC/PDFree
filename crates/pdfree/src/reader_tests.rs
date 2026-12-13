@@ -2659,6 +2659,7 @@ fn save_waits_for_the_completion_check_and_shows_the_count() {
     let target = std::env::temp_dir().join(format!("pdfree-save-gate-{}.pdf", std::process::id()));
     let _ = std::fs::remove_file(&target);
     std::fs::copy(fixture("blank.pdf"), &target).unwrap();
+    let original = std::fs::read(&target).unwrap();
     state.borrow_mut().open(&ui, target.clone());
     wait(&mut state.borrow_mut(), &ui, |_, u| u.get_ready());
     state.borrow_mut().action(&ui, "form-prepare");
@@ -2746,6 +2747,69 @@ fn save_waits_for_the_completion_check_and_shows_the_count() {
         "{}",
         ui.get_form_check_summary()
     );
+
+    // Saving from the close prompt must use the same gate. The dialog stays
+    // open, and the file stays unchanged, until the check allows the save.
+    assert!(!state.borrow_mut().request_close(&ui));
+    assert!(ui.get_pending_open());
+    state.borrow_mut().action(&ui, "pending-save");
+    assert!(
+        ui.get_file_busy(),
+        "the pending save must start the completion check"
+    );
+    assert_eq!(ui.get_form_check_action(), "Save");
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        !u.get_form_checking() && u.get_form_issues().row_count() > 0
+    });
+    assert_eq!(ui.get_form_check_action(), "Save");
+    assert!(
+        ui.get_form_check_summary()
+            .contains("1 required field is empty"),
+        "{}",
+        ui.get_form_check_summary()
+    );
+    assert!(ui.get_pending_open(), "the close prompt must stay open");
+    assert!(!state.borrow_mut().take_close_request());
+    assert_eq!(
+        std::fs::read(&target).unwrap(),
+        original,
+        "the held pending save must not write the file"
+    );
+    state.borrow_mut().action(&ui, "form-check-cancel");
+    assert!(ui.get_pending_open());
+    state.borrow_mut().action(&ui, "pending-cancel");
+    assert!(!ui.get_pending_open());
+
+    // Rename saves the document too, so it must wait for the same check.
+    state.borrow_mut().action(&ui, "rename-start");
+    let renamed = target.with_file_name("blocked rename.pdf");
+    ui.set_rename_text("blocked rename".into());
+    state.borrow_mut().rename(&ui, "blocked rename".into());
+    assert!(ui.get_file_busy(), "the rename gate must hold the rename");
+    assert_eq!(ui.get_form_check_action(), "Rename");
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        !u.get_form_checking() && u.get_form_issues().row_count() > 0
+    });
+    assert_eq!(ui.get_form_check_action(), "Rename");
+    assert!(
+        ui.get_form_check_summary()
+            .contains("1 required field is empty"),
+        "{}",
+        ui.get_form_check_summary()
+    );
+    assert!(
+        !renamed.exists(),
+        "the held rename must not write a new file"
+    );
+    assert_eq!(
+        std::fs::read(&target).unwrap(),
+        original,
+        "the held rename must not rewrite the original"
+    );
+    state.borrow_mut().action(&ui, "form-check-cancel");
+    assert!(state.borrow().editor.pending_rename.is_none());
+    state.borrow_mut().action(&ui, "rename-cancel");
+
     drop(state);
     drop(ui);
     let _ = std::fs::remove_file(&target);
@@ -3266,6 +3330,47 @@ fn open_saved_sign_form(
         .flatten()
         .position(|f| f.spec.kind == viewer_core::FieldKind::DigitalSignature)
         .expect("the saved form has a signature field")
+}
+
+#[test]
+fn an_open_note_blocks_signing_before_the_check() {
+    let dir = std::env::temp_dir().join(format!("pdfree-note-sign-gate-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = saved_sign_form(&dir, false);
+
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window,
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180., 850.));
+    ui.show().unwrap();
+    let mut state = State::new(Trace::new(Instant::now(), None).unwrap(), false);
+    let signature = open_saved_sign_form(&mut state, &ui, path, 1);
+    state.form_select(&ui, signature as i32);
+    assert!(ui.get_form_signable());
+
+    ui.set_note_visible(true);
+    ui.set_note_read_only(false);
+    state.action(&ui, "certificate-select");
+    state.tick(&ui);
+    assert!(state.take_certificate_request().is_none());
+    assert!(!ui.get_file_busy());
+    assert!(!ui.get_form_checking());
+    assert_eq!(ui.get_form_check_action(), "");
+    assert!(!ui.get_digital_visible());
+    assert!(
+        ui.get_form_status().contains("open note"),
+        "{}",
+        ui.get_form_status()
+    );
+
+    drop(state);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]

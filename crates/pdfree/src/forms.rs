@@ -1259,6 +1259,7 @@ impl State {
                 let during_check = ui.get_form_checking();
                 self.forms.check_action = None;
                 self.forms.check_skipped = false;
+                self.editor.pending_rename = None;
                 ui.set_file_busy(false);
                 ui.set_file_message("".into());
                 ui.set_form_check_action("".into());
@@ -1281,6 +1282,12 @@ impl State {
         // runs first, then the certificate dialog.
         if action == "certificate-select" {
             if self.dialog_open || ui.get_file_busy() || !self.certificate_can_import(ui) {
+                return true;
+            }
+            // A note is a separate draft. Saving the form must not bypass
+            // that draft, and signing must not start with the note open.
+            if ui.get_note_visible() && !ui.get_note_read_only() {
+                self.form_error(ui, "Save or cancel the open note first.");
                 return true;
             }
             if !self.form_gate(ui, action) {

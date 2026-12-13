@@ -32,7 +32,7 @@ pub fn problem_label(locale: Locale, problem: viewer_core::FormProblem) -> &'sta
 pub fn action_label(locale: Locale, action: Option<&str>) -> &'static str {
     let spanish = locale == Locale::EsEs;
     match action {
-        Some("save") => {
+        Some("save" | "pending-save") => {
             if spanish {
                 "Guardar"
             } else {
@@ -51,6 +51,13 @@ pub fn action_label(locale: Locale, action: Option<&str>) -> &'static str {
                 "Imprimir"
             } else {
                 "Print"
+            }
+        }
+        Some("rename") => {
+            if spanish {
+                "Cambiar nombre"
+            } else {
+                "Rename"
             }
         }
         Some("certificate-select") => {
