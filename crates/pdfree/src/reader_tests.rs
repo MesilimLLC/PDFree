@@ -3683,6 +3683,105 @@ fn print_waits_for_the_completion_check_and_each_issue_row_jumps_to_its_field() 
 }
 
 #[test]
+fn form_issue_rows_select_the_radio_member_they_name() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window,
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = new_window().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180., 850.));
+    ui.show().unwrap();
+    let state = Rc::new(RefCell::new(State::new(
+        Trace::new(Instant::now(), None).unwrap(),
+        false,
+    )));
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_action(move |action| {
+        callback
+            .borrow_mut()
+            .action(&weak.upgrade().unwrap(), action.as_str())
+    });
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_form_issue_select(move |index| {
+        callback
+            .borrow_mut()
+            .form_issue_select(&weak.upgrade().unwrap(), index)
+    });
+    state.borrow_mut().open(&ui, fixture("office.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |_, u| u.get_ready());
+    state.borrow_mut().action(&ui, "form-prepare");
+    let radio = |name: &str, label: &str, top: f32| viewer_core::FieldSpec {
+        page: 1,
+        name: name.into(),
+        label: label.into(),
+        kind: viewer_core::FieldKind::Radio,
+        rect: viewer_core::TextRect {
+            left: 40.,
+            top,
+            right: 56.,
+            bottom: top + 16.,
+        },
+        required: true,
+        read_only: false,
+        options: vec![],
+        group: "choice".into(),
+        review: false,
+        date_format: "YYYY-MM-DD".into(),
+        number_format: "1,234.56".into(),
+        currency: String::new(),
+        decimals: 2,
+    };
+    state.borrow_mut().submit_edit(
+        &ui,
+        pdf_engine::EditCommand::Form(viewer_core::FormEdit::Create(vec![
+            radio("option_standard", "Standard", 120.),
+            radio("option_express", "Express", 160.),
+        ])),
+    );
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy() && s.forms.records.contains_key(&1)
+    });
+    // Clear the new selection before the check runs.
+    state.borrow_mut().action(&ui, "form-close");
+    state.borrow_mut().action(&ui, "form-prepare");
+    // An unanswered radio group reports one issue for each member.
+    state.borrow_mut().action(&ui, "form-check");
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        !u.get_form_checking() && u.get_form_issues().row_count() == 2
+    });
+    let issues = ui.get_form_issues();
+    assert_eq!(issues.row_data(0).unwrap().title, "Page 2 · Standard");
+    assert_eq!(issues.row_data(1).unwrap().title, "Page 2 · Express");
+    // Evict the radio page, so its issues must keep the member identity.
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&1)
+    });
+
+    // The second issue must select the second member, not the first field
+    // with the shared group name. Its page loads again first.
+    ui.invoke_form_issue_select(1);
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        s.forms.records.contains_key(&1) && u.get_form_selected() && u.get_form_label() == "Express"
+    });
+    assert_eq!(state.borrow().viewport.current_page, 1);
+
+    // A loaded page selects the named member directly, in both directions.
+    ui.invoke_form_issue_select(0);
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_form_selected() && u.get_form_label() == "Standard"
+    });
+    ui.invoke_form_issue_select(1);
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_form_selected() && u.get_form_label() == "Express"
+    });
+}
+
+#[test]
 fn a_late_check_result_does_not_reopen_a_closed_form_panel() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -4579,7 +4678,7 @@ fn sign_gate_holds_for_other_fields_and_cancel_releases_it() {
         .flatten()
         .cloned()
         .collect::<Vec<_>>();
-    let issues = viewer_core::page_issues(0, &fields);
+    let issues = viewer_core::page_issues(&fields);
     assert!(issues.iter().any(|i| i.name == "witness"));
     assert!(
         issues.iter().any(|i| i.name == "signature"),
@@ -4694,7 +4793,7 @@ fn sign_gate_holds_for_other_fields_and_cancel_releases_it() {
         .cloned()
         .collect::<Vec<_>>();
     assert!(
-        viewer_core::page_issues(0, &fields)
+        viewer_core::page_issues(&fields)
             .iter()
             .any(|i| i.name == "signature"),
         "the checker reports the unsigned signature"

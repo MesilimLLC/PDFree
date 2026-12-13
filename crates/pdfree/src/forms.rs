@@ -631,7 +631,7 @@ impl State {
                 let name = field_label(&issue.label, &issue.name, copy.field_fallback.as_str());
                 FormIssueRow {
                     index: index as i32,
-                    title: format!("{}{} · {name}", copy.page_prefix, issue.page + 1).into(),
+                    title: format!("{}{} · {name}", copy.page_prefix, issue.id.page + 1).into(),
                     detail: issue_detail(locale, issue).into(),
                 }
             })
@@ -976,21 +976,21 @@ impl State {
             .values()
             .flatten()
             .enumerate()
-            .find(|(_, f)| f.spec.page == issue.page && f.spec.name == issue.name);
+            .find(|(_, f)| f.id == issue.id);
         if let Some((index, _)) = loaded {
             self.form_select(ui, index as i32);
             return;
         }
-        // The page is not loaded yet. Keep the field as the next selection
-        // and go to its page; the field list arrives with the page.
+        // The page is not loaded yet. Keep the exact field as the next
+        // selection and go to its page; radio members share a name.
         self.forms.pending = Some(PendingSelection {
-            page: issue.page,
-            name: issue.name.clone(),
+            page: issue.id.page,
+            name: String::new(),
             widget: None,
-            id: None,
+            id: Some(issue.id),
             reveal: true,
         });
-        self.navigate(ui, issue.page);
+        self.navigate(ui, issue.id.page);
         self.forms.wanted.clear();
         let copy = crate::i18n::text(crate::i18n::locale_for_index(ui.get_form_locale()));
         self.form_error(
@@ -998,7 +998,7 @@ impl State {
             format!(
                 "{}{} · {}",
                 copy.page_prefix,
-                issue.page + 1,
+                issue.id.page + 1,
                 copy.loading_field
             ),
         );
@@ -2839,7 +2839,7 @@ impl State {
                 if held.as_deref() == Some("certificate-select")
                     && let Some(f) = self.selected_form()
                 {
-                    problems.retain(|i| !(i.page == f.spec.page && i.name == f.spec.name));
+                    problems.retain(|i| i.id != f.id);
                 }
                 if problems.is_empty() && held.is_some() && !*complete {
                     // The check could not read every page. Keep the save,

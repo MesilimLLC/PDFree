@@ -32,7 +32,7 @@ fn completion_check_lists_missing_required_and_invalid_values() {
             id: FieldRef {
                 field: 1,
                 widget: 1,
-                page: 0,
+                page: 2,
             },
             spec: FieldSpec {
                 name: name.into(),
@@ -92,10 +92,17 @@ fn completion_check_lists_missing_required_and_invalid_values() {
             false,
         ),
     ];
-    let issues = page_issues(2, &fields);
+    let issues = page_issues(&fields);
     assert_eq!(issues.len(), 3);
     assert_eq!(issues[0].name, "name");
-    assert_eq!(issues[0].page, 2);
+    assert_eq!(
+        issues[0].id,
+        FieldRef {
+            field: 1,
+            widget: 1,
+            page: 2,
+        }
+    );
     assert_eq!(issues[0].problem, FormProblem::MissingRequired);
     assert!(issues[0].detail.is_empty());
     assert_eq!(issues[1].name, "spaces");
@@ -103,6 +110,47 @@ fn completion_check_lists_missing_required_and_invalid_values() {
     assert_eq!(issues[2].name, "when");
     assert_eq!(issues[2].problem, FormProblem::InvalidValue);
     assert!(issues[2].detail.contains("date"), "{}", issues[2].detail);
+}
+
+#[test]
+fn radio_group_issues_keep_each_member_identity() {
+    use viewer_core::{FieldRef, FormField, page_issues};
+    let member = |widget: i32, label: &str| FormField {
+        id: FieldRef {
+            field: 7,
+            widget,
+            page: 1,
+        },
+        spec: FieldSpec {
+            page: 1,
+            name: "choice".into(),
+            label: label.into(),
+            kind: FieldKind::Radio,
+            group: "choice".into(),
+            required: true,
+            ..spec(FieldKind::Radio)
+        },
+        value: FormValue::Text("Off".into()),
+        export_values: vec![],
+        export_value: "Off".into(),
+        editable: true,
+        signable: true,
+        authorable: true,
+        reason: String::new(),
+        detection: None,
+        password: false,
+        multi_select: false,
+    };
+    let issues = page_issues(&[member(1, "Standard"), member(2, "Express")]);
+    assert_eq!(issues.len(), 2, "each unanswered member is one issue");
+    assert_eq!(
+        issues[0].name, issues[1].name,
+        "radio members share their group name"
+    );
+    assert_eq!(issues[0].label, "Standard");
+    assert_eq!(issues[1].label, "Express");
+    assert_eq!(issues[0].id.widget, 1);
+    assert_eq!(issues[1].id.widget, 2);
 }
 
 #[test]

@@ -119,7 +119,7 @@ fn completion_check_finds_required_fields_that_are_empty() {
             assert!(complete && !truncated);
             assert!(scanned >= 1);
             assert_eq!(issues.len(), 1);
-            assert_eq!(issues[0].page, 0);
+            assert_eq!(issues[0].id.page, 0);
             assert_eq!(issues[0].name, "required_name");
             assert_eq!(issues[0].problem, viewer_core::FormProblem::MissingRequired);
         }
