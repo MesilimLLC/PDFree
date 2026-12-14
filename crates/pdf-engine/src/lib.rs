@@ -204,6 +204,9 @@ pub enum Event {
         /// False when a page could not be read, so `count` and `catalog` are
         /// only a lower bound.
         complete: bool,
+        /// Pages whose geometry was read successfully. Used to keep stale
+        /// catalog entries only for pages a partial scan could not see.
+        pages: Vec<usize>,
     },
     /// Every fillable field of the document, for the values file.
     FormValues {

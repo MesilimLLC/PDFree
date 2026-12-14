@@ -93,7 +93,7 @@ fn layout_field(field: &FormField) -> bool {
 fn encode_field_map(fields: &[FormField]) -> String {
     let saved = fields
         .iter()
-        .filter(|field| layout_field(field))
+        .filter(|field| layout_field(field) && field.spec.validate().is_ok())
         .map(|field| {
             let s = &field.spec;
             serde_json::json!({
@@ -287,7 +287,15 @@ fn short_text(text: &str) -> String {
 
 /// Show a short single-line value, or a translated marker for a blank field.
 fn browser_value(copy: &FormText, field: &FormField) -> (String, bool) {
-    if field_blank(field) {
+    // A radio group stores its selected value on the parent field. Only the
+    // member whose export value matches is actually chosen.
+    if field.spec.kind == FieldKind::Radio {
+        if field.value.text() == field.export_value {
+            (short_text(&field.value.text()), false)
+        } else {
+            (copy.field_blank.to_string(), true)
+        }
+    } else if field_blank(field) {
         (copy.field_blank.to_string(), true)
     } else if field.password {
         (copy.field_hidden.to_string(), false)
@@ -307,6 +315,7 @@ fn merge_catalog(
     catalog: &[FormField],
     complete: bool,
     keep_known_values: bool,
+    scanned_pages: &[usize],
 ) -> BTreeMap<FieldRef, FormField> {
     let mut merged: BTreeMap<FieldRef, FormField> = catalog
         .iter()
@@ -321,7 +330,11 @@ fn merge_catalog(
         })
         .collect();
     if !complete {
-        merged.extend(known);
+        merged.extend(
+            known
+                .into_iter()
+                .filter(|(_, field)| !scanned_pages.contains(&field.spec.page)),
+        );
     }
     merged
 }
@@ -454,6 +467,9 @@ pub(crate) struct Forms {
     // that waits for the result.
     issues: Vec<FormIssue>,
     check_action: Option<String>,
+    // True only while a completion check owns the shared busy flag. A
+    // cancelled scan must not clear a later edit's busy state.
+    check_busy: bool,
     // Set by cancel. A stale result must not start another check.
     check_cancelled: bool,
     // True while the issue rows are on screen, so a form edit refreshes them.
@@ -461,7 +477,10 @@ pub(crate) struct Forms {
     // Set while a checked action runs, so it is not held a second time.
     check_skipped: bool,
     // A certificate dialog request for the window loop, after the check.
+    // The original signature field stays with the held action so selecting an
+    // issue cannot retarget signing at another field.
     certificate_request: Option<u64>,
+    certificate_target: Option<FieldRef>,
     // Values file exchange: a pending file dialog, the export target, and the
     // import text waiting for the whole-document field list.
     values_dialog: Option<ValuesDialog>,
@@ -469,12 +488,16 @@ pub(crate) struct Forms {
     values_import: Option<String>,
     // One retry when an edit lands while the field list is read.
     values_stale: bool,
+    // True from a values request until its FormValues event is handled. The
+    // tick retries a held import once the file operation has finished.
+    values_requested: bool,
     // Saved field-list exchange: a pending file dialog, the save target, and
     // the parsed layout waiting for the whole-document field list.
     field_map_dialog: Option<FieldMapDialog>,
     field_map_save: Option<PathBuf>,
     field_map_load: Option<Vec<FieldSpec>>,
     field_map_stale: bool,
+    field_map_requested: bool,
     // Whole-document fields from the review scan, keyed by field identity.
     // The key keeps radio members apart, and each field keeps its last value.
     // The catalog outlives one revision: a reload shows the known fields until
@@ -506,6 +529,7 @@ impl State {
         ui.set_document_signed(false);
         ui.set_form_mode(0);
         ui.set_form_selected(false);
+        ui.set_form_value_preview("".into());
         ui.set_form_label("".into());
         ui.set_form_section("".into());
         ui.set_form_name("".into());
@@ -538,16 +562,33 @@ impl State {
     /// Replace the catalog with the review scan. A complete scan drops removed
     /// fields, but a loaded page still supplies its current fields and values.
     /// A partial scan can miss a page that was evicted first, so keep them.
-    fn merge_browser_catalog(&mut self, catalog: &[FormField], complete: bool) {
+    fn merge_browser_catalog(&mut self, catalog: &[FormField], complete: bool, pages: &[usize]) {
         let known = std::mem::take(&mut self.forms.browser);
         let keep_known_values = !self.forms.browser_values_stale;
-        self.forms.browser = merge_catalog(known, catalog, complete, keep_known_values);
+        self.forms.browser = merge_catalog(known, catalog, complete, keep_known_values, pages);
+        // A stale catalog row may have been deleted in the revision being
+        // scanned. Do not let its pending selection block later restores.
+        if let Some(pending) = &self.forms.pending
+            && let Some(id) = pending.id
+            && !self.forms.browser.contains_key(&id)
+            && !self
+                .forms
+                .records
+                .values()
+                .flatten()
+                .any(|field| field.id == id)
+        {
+            self.forms.pending = None;
+        }
         // A partial scan does not read every page, so its values stay stale
         // until a complete scan supplies the rest.
         if complete {
             self.forms.browser_values_stale = false;
         }
         self.remember_values();
+        // Values in the just-scanned page records are now authoritative;
+        // later partial scans must not overwrite them with the stale cache.
+        self.forms.browser_values_stale = false;
     }
     fn selected_form(&self) -> Option<FormField> {
         self.forms
@@ -594,6 +635,7 @@ impl State {
         // A save or print is in progress even while the pages are checked.
         // The busy state keeps the toolbar and other file actions honest.
         ui.set_file_busy(true);
+        self.forms.check_busy = true;
         true
     }
     /// Ask the engine for a completion check of every page at this revision.
@@ -942,6 +984,7 @@ impl State {
         self.forms.pending_properties = None;
         self.forms.selected = None;
         ui.set_form_selected(false);
+        ui.set_form_value_preview("".into());
         ui.set_form_mode(1);
         ui.set_form_draw(false);
         self.forms.wanted.clear();
@@ -1061,10 +1104,20 @@ impl State {
                 }
             }
         }
+        if self.forms.field_map_save.is_some() || self.forms.field_map_load.is_some() {
+            self.forms.field_map_requested = true;
+        }
         self.engine
             .form_values(self.document.document, self.editor.revision);
     }
     fn apply_field_map(&mut self, ui: &AppWindow, saved: Vec<FieldSpec>, existing: &[FormField]) {
+        if self.form_commit(ui) {
+            if ui.get_file_busy() {
+                self.forms.field_map_load = Some(saved);
+                self.forms.field_map_requested = true;
+            }
+            return;
+        }
         let page_count = self.viewport.sizes.len();
         let mut used = existing
             .iter()
@@ -1203,6 +1256,9 @@ impl State {
                 }
             }
         }
+        if self.forms.values_import.is_some() {
+            self.forms.values_requested = true;
+        }
         self.engine
             .form_values(self.document.document, self.editor.revision);
     }
@@ -1215,6 +1271,29 @@ impl State {
             reveal,
             focus: reveal,
         });
+    }
+    pub(super) fn cancel_held_action(&mut self) {
+        self.forms.check_action = None;
+    }
+    pub(super) fn retry_deferred(&mut self, ui: &AppWindow) {
+        if ui.get_file_busy() {
+            return;
+        }
+        if !self.forms.values_requested && self.forms.values_import.is_some() {
+            self.forms.values_stale = false;
+            self.forms.values_requested = true;
+            self.engine
+                .form_values(self.document.document, self.editor.revision);
+            return;
+        }
+        if !self.forms.field_map_requested
+            && (self.forms.field_map_save.is_some() || self.forms.field_map_load.is_some())
+        {
+            self.forms.field_map_stale = false;
+            self.forms.field_map_requested = true;
+            self.engine
+                .form_values(self.document.document, self.editor.revision);
+        }
     }
     fn form_submit(&mut self, ui: &AppWindow, edit: FormEdit) {
         if !ui.get_file_busy() {
@@ -1415,6 +1494,30 @@ impl State {
             } else if crate::i18n::is_currency_none(ui.get_form_currency().as_str()) {
                 ui.set_form_currency(crate::i18n::text(locale).currency_none);
             }
+            self.set_issue_rows(ui);
+            if ui.get_form_checking() {
+                self.form_error(ui, "Checking every page for missing or invalid fields…");
+                ui.set_form_check_summary(
+                    crate::i18n::status(
+                        locale,
+                        "Checking every page for missing or invalid fields…",
+                    )
+                    .into(),
+                );
+            } else if self.forms.issues_shown {
+                ui.set_form_check_summary(
+                    issue_summary(
+                        locale,
+                        &self.forms.issues,
+                        true,
+                        self.forms.issues.len() > MAX_ISSUE_ROWS,
+                    )
+                    .into(),
+                );
+            }
+            if let Some(action) = self.forms.check_action.as_deref() {
+                ui.set_form_check_action(crate::i18n::action_label(locale, Some(action)).into());
+            }
             self.rebuild_browser(ui);
             return true;
         }
@@ -1428,11 +1531,15 @@ impl State {
         if action == "form-check-cancel" {
             if self.forms.check_action.take().is_some() {
                 let during_check = ui.get_form_checking();
+                let owns_busy = self.forms.check_busy;
+                self.forms.check_busy = false;
                 self.forms.check_cancelled = true;
                 self.forms.check_skipped = false;
                 self.editor.pending_rename = None;
-                ui.set_file_busy(false);
-                ui.set_file_message("".into());
+                if owns_busy {
+                    ui.set_file_busy(false);
+                    ui.set_file_message("".into());
+                }
                 ui.set_form_check_action("".into());
                 let locale = crate::i18n::locale_for_index(ui.get_form_locale());
                 ui.set_form_check_summary(
@@ -1452,6 +1559,27 @@ impl State {
         // Signing needs a complete form and a clean, saved document. The check
         // runs first, then the certificate dialog.
         if action == "certificate-select" {
+            // A held sign resumes against the field it started with, not the
+            // issue row the reader happened to select while fixing problems.
+            if let Some(target) = self.forms.certificate_target {
+                if self.forms.selected != Some(target) {
+                    let index = self
+                        .forms
+                        .records
+                        .values()
+                        .flatten()
+                        .position(|field| field.id == target);
+                    if let Some(index) = index {
+                        self.form_select_inner(ui, index as i32, false, false);
+                    } else {
+                        self.form_error(ui, "The signature field is no longer available.");
+                        return true;
+                    }
+                }
+                if self.forms.selected != Some(target) {
+                    return true;
+                }
+            }
             if self.dialog_open || ui.get_file_busy() || !self.certificate_can_import(ui) {
                 return true;
             }
@@ -1463,6 +1591,8 @@ impl State {
             }
             if !self.form_gate(ui, action) {
                 self.forms.certificate_request = Some(self.document.document);
+            } else {
+                self.forms.certificate_target = self.selected_form().map(|field| field.id);
             }
             return true;
         }
@@ -1577,6 +1707,7 @@ impl State {
                     self.forms.pending_action = None;
                     self.forms.selected = None;
                     ui.set_form_selected(false);
+                    ui.set_form_value_preview("".into());
                     ui.set_form_browser_query("".into());
                     ui.set_form_browser_filter(0);
                     ui.set_form_browser_kind(0);
@@ -1602,6 +1733,7 @@ impl State {
                     self.forms.pending = None;
                     self.forms.selected = None;
                     ui.set_form_selected(false);
+                    ui.set_form_value_preview("".into());
                     ui.set_form_mode(0);
                     ui.set_form_draw(false);
                     self.forms.last_surfaces.borrow_mut().clear();
@@ -1622,6 +1754,7 @@ impl State {
                 if !self.form_commit_then(ui, action) {
                     self.forms.selected = None;
                     ui.set_form_selected(false);
+                    ui.set_form_value_preview("".into());
                     ui.set_form_draw(true);
                     ui.set_form_name("".into());
                     self.form_error(
@@ -1761,6 +1894,12 @@ impl State {
                     self.form_error(ui, "This field cannot be copied.");
                     return true;
                 }
+                if self.form_commit(ui) {
+                    if ui.get_file_busy() {
+                        self.forms.pending_action = Some(action.into());
+                    }
+                    return true;
+                }
                 let all = self
                     .forms
                     .records
@@ -1845,6 +1984,11 @@ impl State {
                 let Some(action) = self.forms.check_action.take() else {
                     return true;
                 };
+                if ui.get_form_checking() {
+                    // The result for the latest edit is still in flight.
+                    self.forms.check_action = Some(action);
+                    return true;
+                }
                 // The reader has seen the problems and chose to go on.
                 self.forms.issues_shown = false;
                 self.forms.issues.clear();
@@ -1884,7 +2028,14 @@ impl State {
         let changed = self.forms.selected != Some(f.id);
         if changed && self.form_commit(ui) {
             if ui.get_file_busy() {
-                self.form_pending(f.spec.page, f.spec.name, Some(f.id.widget), true);
+                self.forms.pending = Some(PendingSelection {
+                    page: f.spec.page,
+                    name: f.spec.name,
+                    widget: Some(f.id.widget),
+                    id: None,
+                    reveal,
+                    focus,
+                });
             }
             return;
         }
@@ -1899,6 +2050,7 @@ impl State {
             // must not commit the old draft into the new field.
             self.forms.selected = None;
             ui.set_form_selected(false);
+            ui.set_form_value_preview("".into());
         }
         self.forms.selected = Some(f.id);
         // Only an explicit selection that wants the editor may take keyboard
@@ -1928,7 +2080,14 @@ impl State {
                 ui.set_form_value_focus_index(ui.get_form_value_focus_index().min(last));
             }
             if value_focus {
-                ui.set_form_list_focus(f.spec.kind == FieldKind::List);
+                ui.set_form_list_focus(true);
+            } else if matches!(
+                f.spec.kind,
+                FieldKind::Checkbox | FieldKind::Radio | FieldKind::Dropdown
+            ) {
+                // Like the list, these controls restore focus after the
+                // rebuild caused by toggling or selecting with the keyboard.
+                // Keep the existing latch.
             } else if reveal || f.spec.kind != FieldKind::List {
                 // An internal reselect after an edit keeps list focus.
                 ui.set_form_list_focus(false);
@@ -2018,6 +2177,8 @@ impl State {
                 )
             },
         );
+        // A selection in an already-visible spread needs no navigation. Internal
+        // edit restores (reveal=false) must not move the document at all.
         if reveal && !self.form_page_visible(ui, f.spec.page) {
             self.navigate(ui, f.spec.page);
         }
@@ -2412,6 +2573,48 @@ impl State {
             }
         }
     }
+    pub fn form_key_move(&mut self, ui: &AppWindow, index: i32, dx: f32, dy: f32, resize: bool) {
+        if ui.get_form_mode() == 0 || ui.get_file_busy() {
+            return;
+        }
+        let Some(f) = self
+            .forms
+            .records
+            .values()
+            .flatten()
+            .nth(index as usize)
+            .cloned()
+        else {
+            return;
+        };
+        if !f.authorable {
+            return;
+        }
+        // Keyboard deltas are PDF units, not screen pixels. Convert them to
+        // the current zoom so one unit moves even at 100% zoom.
+        let scale = self.viewport.zoom * 96. / 72.;
+        let mut spec = f.spec;
+        let mut r = spec.rect;
+        if resize {
+            r.right = (r.right + dx).max(r.left + 1.);
+            r.bottom = (r.bottom + dy).max(r.top + 1.);
+        } else {
+            r.left += dx;
+            r.right += dx;
+            r.top += dy;
+            r.bottom += dy;
+        }
+        spec.rect = r;
+        if spec.validate().is_err() {
+            return;
+        }
+        ui.set_form_draft_x(spec.rect.left * scale);
+        ui.set_form_draft_y(spec.rect.top * scale);
+        ui.set_form_draft_w((spec.rect.right - spec.rect.left) * scale);
+        ui.set_form_draft_h((spec.rect.bottom - spec.rect.top) * scale);
+        self.form_pending(spec.page, spec.name.clone(), None, false);
+        self.form_submit(ui, FormEdit::Update { id: f.id, spec });
+    }
     pub fn form_drag(
         &mut self,
         ui: &AppWindow,
@@ -2660,6 +2863,7 @@ impl State {
                 self.forms.wanted.clear();
                 self.forms.selected = None;
                 ui.set_form_selected(false);
+                ui.set_form_value_preview("".into());
                 ui.set_form_edit_focus_pending(false);
                 // Keep the catalog as the merge base. A partial scan keeps
                 // known fields from unloaded pages; a complete scan drops
@@ -2667,7 +2871,10 @@ impl State {
                 // supplies them.
                 self.forms.browser_loaded = false;
                 self.forms.browser_partial = false;
-                self.forms.browser_values_stale = true;
+                self.forms.browser_values_stale = false;
+                // Revision ids can return after undo. Force a fresh review
+                // scan instead of reusing a request recorded for this id.
+                self.forms.review_requested = None;
                 self.rebuild_browser(ui);
                 self.forms.last_surfaces.borrow_mut().clear();
                 ui.set_form_surfaces(ModelRc::default());
@@ -2735,9 +2942,21 @@ impl State {
                 }
                 self.forms.field_map_stale = false;
                 self.forms.values_stale = false;
+                self.forms.values_requested = false;
+                self.forms.field_map_requested = false;
                 if let Some(path) = self.forms.field_map_save.take() {
+                    if *truncated {
+                        self.form_error(
+                            ui,
+                            "The form has too many fields for one field list. Nothing was saved.",
+                        );
+                        return true;
+                    }
                     let text = encode_field_map(fields);
-                    let count = fields.iter().filter(|field| layout_field(field)).count();
+                    let count = fields
+                        .iter()
+                        .filter(|field| layout_field(field) && field.spec.validate().is_ok())
+                        .count();
                     let mut message = match std::fs::write(&path, text) {
                         Ok(()) => format!(
                             "Saved {} to {}.",
@@ -2753,7 +2972,9 @@ impl State {
                         }
                     };
                     if count < fields.len() {
-                        message.push_str(" Password and multi-select fields are not saved.");
+                        message.push_str(
+                            " Password, multi-select, and unsupported fields are not saved.",
+                        );
                     }
                     if !*complete {
                         message.push_str(" Some pages could not be read.");
@@ -2761,9 +2982,25 @@ impl State {
                     self.form_error(ui, message);
                     return true;
                 }
-                if let Some(specs) = self.forms.field_map_load.take() {
-                    self.apply_field_map(ui, specs, fields);
-                    return true;
+                if self.forms.field_map_load.is_some() {
+                    if ui.get_file_busy() {
+                        // Keep the layout until the current edit/save finishes;
+                        // retry_deferred asks for fresh field records then.
+                        self.forms.field_map_requested = false;
+                        return true;
+                    }
+                    if *truncated || !*complete {
+                        self.forms.field_map_load = None;
+                        self.form_error(
+                            ui,
+                            "The whole form must be readable before a field list can be applied.",
+                        );
+                        return true;
+                    }
+                    if let Some(specs) = self.forms.field_map_load.take() {
+                        self.apply_field_map(ui, specs, fields);
+                        return true;
+                    }
                 }
                 if let Some(path) = self.forms.values_export.take() {
                     let rows = viewer_core::sheet::export_rows(fields);
@@ -2789,7 +3026,15 @@ impl State {
                         message.push_str(" The form has more fields than one file can hold.");
                     }
                     self.form_error(ui, message);
-                } else if let Some(text) = self.forms.values_import.take() {
+                } else if self.forms.values_import.is_some() {
+                    if ui.get_file_busy() {
+                        // Keep the file until the current edit/save finishes;
+                        // retry_deferred asks for a fresh field list then.
+                        return true;
+                    }
+                    let Some(text) = self.forms.values_import.take() else {
+                        return true;
+                    };
                     match viewer_core::sheet::import(fields, &text) {
                         Ok(plan) => {
                             self.form_error(ui, import_report(&plan, *truncated, *complete));
@@ -2826,15 +3071,22 @@ impl State {
                 }
                 self.forms.check_cancelled = false;
                 ui.set_form_checking(false);
-                ui.set_file_busy(false);
+                let check_owned_busy = self.forms.check_busy;
+                self.forms.check_busy = false;
+                if check_owned_busy {
+                    ui.set_file_busy(false);
+                }
                 let held = self.forms.check_action.take();
                 let mut problems = issues.clone();
                 // Signing fills the selected signature field. It counts as
                 // done for this check, and every other field must pass.
+                // Signing fills the original signature field, so its issues count as
+                // done for this check. Compare field identity because one field
+                // may have several widget annotations.
                 if held.as_deref() == Some("certificate-select")
-                    && let Some(f) = self.selected_form()
+                    && let Some(target) = self.forms.certificate_target
                 {
-                    problems.retain(|i| i.id != f.id);
+                    problems.retain(|issue| issue.id.field != target.field);
                 }
                 if problems.is_empty() && held.is_some() && !*complete {
                     // The check could not read every page. Keep the save,
@@ -2927,10 +3179,11 @@ impl State {
                 count,
                 catalog,
                 complete,
+                pages,
             } if *document == self.document.document && *revision == self.editor.revision => {
                 ui.set_form_review_count(*count as i32);
                 ui.set_form_review_partial(!*complete);
-                self.merge_browser_catalog(catalog, *complete);
+                self.merge_browser_catalog(catalog, *complete, pages);
                 self.forms.browser_loaded = true;
                 self.forms.browser_partial = !*complete;
                 self.rebuild_browser(ui);
@@ -2998,6 +3251,9 @@ impl State {
                     // The target page is loaded. If the field is gone, do
                     // not keep a pending selection that blocks later actions.
                     self.forms.pending = None;
+                    // form_select_inner only navigates for reveal=true, so an
+                    // internal restore loads its field without moving a reader
+                    // who has scrolled away.
                     if let Some(index) = index {
                         self.form_select_inner(ui, index as i32, pending.reveal, pending.focus);
                     }
@@ -3042,8 +3298,11 @@ impl State {
                 ui.set_form_checking(false);
                 ui.set_form_check_action("".into());
                 self.forms.check_action = None;
+                self.forms.check_busy = false;
                 self.forms.check_cancelled = false;
                 self.forms.check_skipped = false;
+                self.forms.values_requested = false;
+                self.forms.field_map_requested = false;
                 self.forms.signature_pending = false;
                 self.forms.pending_action = None;
                 self.forms.pending = None;
@@ -3369,7 +3628,7 @@ mod field_map_tests {
         ]);
         let scan = vec![field(scanned, "scanned", "New scan value")];
 
-        let partial = merge_catalog(known.clone(), &scan, false, true);
+        let partial = merge_catalog(known.clone(), &scan, false, true, &[1]);
         assert_eq!(partial.len(), 2, "a partial scan keeps known fields");
         assert_eq!(partial[&evicted].value.text(), "Preserved");
         assert_eq!(
@@ -3378,12 +3637,12 @@ mod field_map_tests {
             "a known page value wins over the review scan"
         );
 
-        let complete = merge_catalog(known.clone(), &scan, true, true);
+        let complete = merge_catalog(known.clone(), &scan, true, true, &[1]);
         assert_eq!(complete.len(), 1, "a complete scan drops removed fields");
         assert!(!complete.contains_key(&evicted));
         assert_eq!(complete[&scanned].value.text(), "Old value");
 
-        let partial_fresh = merge_catalog(known.clone(), &scan, false, false);
+        let partial_fresh = merge_catalog(known.clone(), &scan, false, false, &[1]);
         assert_eq!(
             partial_fresh.len(),
             2,
@@ -3396,7 +3655,7 @@ mod field_map_tests {
             "a partial scan of a new revision supplies the value it reads"
         );
 
-        let fresh = merge_catalog(known, &scan, true, false);
+        let fresh = merge_catalog(known, &scan, true, false, &[1]);
         assert_eq!(
             fresh[&scanned].value.text(),
             "New scan value",

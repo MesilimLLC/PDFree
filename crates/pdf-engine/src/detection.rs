@@ -219,6 +219,12 @@ impl Detection {
                     used.push(field.spec.name);
                 }
             }
+            // Recheck may have improved labels after the candidate pass.
+            // Regenerate names from final labels before enforcing uniqueness.
+            for field in &mut self.found {
+                field.spec.name =
+                    viewer_core::names::for_field(field.spec.page, &field.spec.label, &used);
+            }
             clear_names(&mut self.found, &mut used);
             self.found.sort_by(|a, b| {
                 a.spec
@@ -397,9 +403,12 @@ fn snapshot(doc: &PdfDocument, page: usize, name_prefix: String) -> Result<PageI
     let page_area = bounds.width() * bounds.height();
     // A full-page image is a scan. Native text can be a small overlay or a
     // stamp, so OCR the page instead of treating that text as its labels.
+    // A digital form can also use a large background image, so only discard
+    // the text layer when it is too sparse to describe a real document.
     if images
         .iter()
         .any(|r| (r.right - r.left).max(0.) * (r.bottom - r.top).max(0.) > 0.5 * page_area)
+        && words.len() < 12
     {
         words.clear();
     }
@@ -745,6 +754,15 @@ fn deskew(input: &mut PageInput, cancel: &AtomicBool) -> Result<f32> {
     for word in &mut input.words {
         word.rect = rotate_rect(word.rect, angle, cx, cy);
     }
+    for r in &mut input.vectors {
+        *r = rotate_rect(*r, angle, cx, cy);
+    }
+    for r in &mut input.blanks {
+        *r = rotate_rect(*r, angle, cx, cy);
+    }
+    for r in &mut input.circles {
+        *r = rotate_rect(*r, angle, cx, cy);
+    }
     for r in &mut input.blocked {
         *r = rotate_rect(*r, angle, cx, cy);
     }
@@ -864,16 +882,35 @@ fn certification_date_label(
 ) -> Option<&'static str> {
     let mut row = blanks
         .iter()
-        .filter(|b| (b.top - baseline).abs() < crate::constants::DATE_PART_ROW_TOLERANCE)
+        .filter(|b| {
+            (b.top - baseline).abs() < crate::constants::DATE_PART_ROW_TOLERANCE
+                // Keep the current blank'"'"'s own local row; another date
+                // field on the same line must not change its label.
+                && (b.left - r.left).abs() < 400.
+        })
         .collect::<Vec<_>>();
     row.sort_by(|a, b| a.left.total_cmp(&b.left));
-    if row.len() != 3 {
-        return None;
-    }
-    let index = row.iter().position(|b| {
+    // Keep only the contiguous group around the current blank. Separate
+    // date rows can share a baseline in different columns.
+    let current = row.iter().position(|b| {
         (b.left - r.left).abs() < crate::constants::DATE_PART_ROW_TOLERANCE
             && (b.right - r.right).abs() < crate::constants::DATE_PART_ROW_TOLERANCE
     })?;
+    let width = (r.right - r.left).max(10.);
+    let gap_limit = (width * 4.).max(40.);
+    let mut start = current;
+    while start > 0 && row[start].left - row[start - 1].right <= gap_limit {
+        start -= 1;
+    }
+    let mut end = current + 1;
+    while end < row.len() && row[end].left - row[end - 1].right <= gap_limit {
+        end += 1;
+    }
+    let group = &row[start..end];
+    let index = current - start;
+    if group.len() != 3 {
+        return None;
+    }
     let on_line =
         |w: &Word| (w.rect.top - baseline).abs() < crate::constants::DATE_PART_LINE_TOLERANCE;
     let word_after = |text: &str, x: f32, gap: f32| {
@@ -886,10 +923,10 @@ fn certification_date_label(
             on_line(w) && w.text.eq_ignore_ascii_case(text) && (w.rect.right - x).abs() < gap
         })
     };
-    let day = word_after("day", row[0].right, crate::constants::DATE_PART_DAY_GAP);
-    let of = word_before("of", row[1].left, crate::constants::DATE_PART_OF_GAP);
-    let year = word_before("20", row[2].left, crate::constants::DATE_PART_YEAR_GAP)
-        || word_before("19", row[2].left, crate::constants::DATE_PART_YEAR_GAP);
+    let day = word_after("day", group[0].right, crate::constants::DATE_PART_DAY_GAP);
+    let of = word_before("of", group[1].left, crate::constants::DATE_PART_OF_GAP);
+    let year = word_before("20", group[2].left, crate::constants::DATE_PART_YEAR_GAP)
+        || word_before("19", group[2].left, crate::constants::DATE_PART_YEAR_GAP);
     (day && of && year).then_some(["Date (day)", "Date (month)", "Date (year)"][index])
 }
 /// The printed caption directly below a blank, if one starts under its left
@@ -936,17 +973,28 @@ fn caption_below(words: &[Word], r: TextRect) -> Option<(String, f32)> {
 /// A short caption printed on the blank's own line, to its right, such as
 /// "________ Address". A printed blank after the words means they name the
 /// next field on the row, not this one.
-fn right_caption(words: &[Word], r: TextRect) -> Option<String> {
+fn right_caption(words: &[Word], r: TextRect, blanks: &[TextRect]) -> Option<String> {
     let mut same = words
         .iter()
         .filter(|w| {
             (w.rect.top - r.top).abs() < crate::constants::DIRECT_LABEL_VERTICAL_TOLERANCE
+                && w.rect.bottom >= r.bottom - 4.
                 && w.rect.left >= r.right - 1.
         })
         .collect::<Vec<_>>();
     same.sort_by(|a, b| a.rect.left.total_cmp(&b.rect.left));
     let first = *same.first()?;
     if first.rect.left - r.right > crate::constants::RIGHT_CAPTION_MAX_GAP {
+        return None;
+    }
+    // Underscore runs are stored separately from words. A following blank
+    // on this line means the caption belongs to the next field.
+    let next_blank = blanks.iter().any(|blank| {
+        (blank.top - r.top).abs() < crate::constants::DIRECT_LABEL_VERTICAL_TOLERANCE
+            && blank.left >= r.right - 1.
+            && blank.left - r.left > crate::constants::DIRECT_LABEL_VERTICAL_TOLERANCE
+    });
+    if next_blank {
         return None;
     }
     // A printed underscore after the words is another blank, so the words
@@ -1312,7 +1360,12 @@ fn row_has_sibling(rects: &[Shape], r: TextRect) -> bool {
 /// The sentence that introduces a table above its first row, when it ends
 /// with "as follows". Printed blank rows often share such a lead-in, for
 /// example "The description ... is as follows:".
-fn lead_in_sentence(words: &[Word], table_top: f32) -> Option<String> {
+fn lead_in_sentence(
+    words: &[Word],
+    table_top: f32,
+    table_left: f32,
+    table_right: f32,
+) -> Option<String> {
     let follows = words
         .iter()
         .filter(|word| {
@@ -1320,6 +1373,8 @@ fn lead_in_sentence(words: &[Word], table_top: f32) -> Option<String> {
             text.eq_ignore_ascii_case("follows")
                 && word.rect.bottom <= table_top + 4.
                 && table_top - word.rect.bottom <= crate::constants::TABLE_LEAD_IN_MAX_GAP
+                && word.rect.right >= table_left
+                && word.rect.left <= table_right
         })
         .max_by(|a, b| a.rect.bottom.total_cmp(&b.rect.bottom))?;
     let line_top = follows.rect.top;
@@ -1347,6 +1402,8 @@ fn lead_in_sentence(words: &[Word], table_top: f32) -> Option<String> {
         .filter(|word| {
             word.rect.top >= line_top - crate::constants::TABLE_LEAD_IN_LINE_REACH
                 && word.rect.top <= line_top + 14.
+                && word.rect.left >= table_left - 2.
+                && word.rect.right <= table_right + 2.
         })
         .collect::<Vec<_>>();
     line.sort_by(|a, b| {
@@ -1369,12 +1426,32 @@ fn lead_in_sentence(words: &[Word], table_top: f32) -> Option<String> {
 
 /// Name a table column from its lead-in sentence. A currency mark names an
 /// amount column; other columns take a clear noun from the sentence.
-fn table_column_name(words: &[Word], table_top: f32, r: TextRect) -> Option<String> {
+fn table_column_name(
+    words: &[Word],
+    table_top: f32,
+    r: TextRect,
+    table_left: f32,
+    table_right: f32,
+) -> Option<String> {
     if currency_before(words, r) {
         return Some("Amount".into());
     }
-    let sentence = lead_in_sentence(words, table_top)?;
-    viewer_core::label::lead_in_column(&sentence)
+    let sentence = lead_in_sentence(words, table_top, table_left, table_right)?;
+    let named = viewer_core::label::lead_in_column(&sentence)?;
+    // A sentence names the column it mentions; do not copy it to every
+    // column in the table. With several unnamed columns only the first
+    // text column receives it.
+    let first_text_column = words.iter().any(|word| {
+        word.rect.right >= table_left - 2.
+            && word.rect.right <= r.left
+            && (word.rect.top - r.top).abs() < crate::constants::DIRECT_LABEL_VERTICAL_TOLERANCE
+            && word.text.chars().any(char::is_alphabetic)
+    });
+    if first_text_column && !named.eq_ignore_ascii_case("Amount") {
+        None
+    } else {
+        Some(named)
+    }
 }
 
 /// A table cell label groups its row with the column header. The caller
@@ -2013,22 +2090,6 @@ fn inferred_radio_group(
         // already has distinct option labels.
         (run.len() >= 2).then_some(run)
     };
-    if let Some(run) = cluster(true) {
-        let top = run
-            .iter()
-            .map(|(rect, _)| rect.top)
-            .fold(f32::INFINITY, f32::min);
-        let left = run
-            .iter()
-            .map(|(rect, _)| rect.left)
-            .fold(f32::INFINITY, f32::min);
-        return Some(format!(
-            "{}_radio_{}_{}",
-            prefix,
-            top.round() as i32,
-            left.round() as i32
-        ));
-    }
     if let Some(run) = cluster(false) {
         let left = run
             .iter()
@@ -2043,6 +2104,22 @@ fn inferred_radio_group(
             prefix,
             left.round() as i32,
             top.round() as i32
+        ));
+    }
+    if let Some(run) = cluster(true) {
+        let top = run
+            .iter()
+            .map(|(rect, _)| rect.top)
+            .fold(f32::INFINITY, f32::min);
+        let left = run
+            .iter()
+            .map(|(rect, _)| rect.left)
+            .fold(f32::INFINITY, f32::min);
+        return Some(format!(
+            "{}_radio_{}_{}",
+            prefix,
+            top.round() as i32,
+            left.round() as i32
         ));
     }
     None
@@ -2231,7 +2308,18 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
             && !row_caption_before(words, r)
             && row_has_sibling(&rects, r)
         {
-            table_column_name(words, table_top, r)
+            let (row_left, row_right) = rects
+                .iter()
+                .filter(|other| {
+                    other.rect.top.abs() >= 0.
+                        && (other.rect.top - r.top).abs() < crate::constants::GRID_TOLERANCE
+                        && (other.rect.bottom - other.rect.top - (r.bottom - r.top)).abs()
+                            < crate::constants::GRID_HEIGHT_TOLERANCE
+                })
+                .fold((r.left, r.right), |(left, right), other| {
+                    (left.min(other.rect.left), right.max(other.rect.right))
+                });
+            table_column_name(words, table_top, r, row_left, row_right)
         } else {
             None
         };
@@ -2240,6 +2328,11 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
         let same_line_caption = words.iter().any(|word| {
             r.left - word.rect.right >= -3.
                 && r.left - word.rect.right <= crate::constants::DIRECT_LABEL_LEFT_MAX
+                // The caption must share the blank'"'"'s vertical band. A
+                // preceding line can have nearly the same top after the
+                // blank is expanded, but it does not overlap the baseline.
+                && word.rect.bottom > r.top
+                && word.rect.top < r.bottom
                 && (word.rect.top - r.top).abs() < crate::constants::DIRECT_LABEL_VERTICAL_TOLERANCE
         });
         let side_caption = words.iter().any(|word| {
@@ -2275,7 +2368,7 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
         // the line has no caption of its own. An address block prints
         // "Address" this way. Vector lines and boxes keep their old rules.
         let right = if shape.blank.is_some() && !same_line_caption {
-            right_caption(words, r)
+            right_caption(words, r, &input.blanks)
         } else {
             None
         };
@@ -2551,9 +2644,47 @@ fn group_capital_contribution_rows(found: &mut [DetectedField], words: &[Word]) 
     if !heading("capital") || !heading("contribution") || !follows {
         return;
     }
+    // Scope the table to the first description'"'"'s aligned column, not every
+    // Description label on the page.
+    let table_left = found[descriptions[0]].spec.rect.left;
+    let first_height =
+        found[descriptions[0]].spec.rect.bottom - found[descriptions[0]].spec.rect.top;
+    let row_step = crate::constants::TABLE_ROW_MAX_SPAN.max(first_height * 6.);
+    let table_bottom = descriptions
+        .iter()
+        .map(|index| found[*index].spec.rect.top)
+        .fold(f32::INFINITY, f32::min);
+    let mut previous = table_bottom;
+    let mut in_table = true;
+    descriptions.retain(|index| {
+        let top = found[*index].spec.rect.top;
+        if !in_table
+            || (found[*index].spec.rect.left - table_left).abs() >= crate::constants::GRID_TOLERANCE
+            || top - previous > row_step
+        {
+            in_table = false;
+            return false;
+        }
+        previous = top;
+        true
+    });
+    let table_top = descriptions
+        .iter()
+        .map(|index| found[*index].spec.rect.top)
+        .fold(f32::INFINITY, f32::min);
+    let table_bottom = descriptions
+        .iter()
+        .map(|index| found[*index].spec.rect.bottom)
+        .fold(f32::NEG_INFINITY, f32::max);
+    amounts.retain(|index| {
+        let amount = &found[*index].spec.rect;
+        found[*index].spec.page == found[descriptions[0]].spec.page
+            && amount.top >= table_top - crate::constants::GRID_TOLERANCE
+            && amount.top <= table_bottom + row_step
+    });
     let mut used = vec![false; amounts.len()];
-    let mut rows = Vec::new();
-    for (rank, description) in descriptions.into_iter().enumerate() {
+    let mut rows: Vec<(usize, usize, usize)> = Vec::new();
+    for description in descriptions {
         let field = &found[description];
         let Some((position, _)) = amounts
             .iter()
@@ -2570,7 +2701,7 @@ fn group_capital_contribution_rows(found: &mut [DetectedField], words: &[Word]) 
             continue;
         };
         used[position] = true;
-        rows.push((description, amounts[position], rank + 1));
+        rows.push((description, amounts[position], rows.len() + 1));
     }
     // One missed amount must not drop the whole table. Three pairs still
     // prove a repeated capital row, and the paired rows keep their order.
@@ -2855,7 +2986,12 @@ fn recognize(mut input: PageInput, cancel: &AtomicBool) -> Result<Vec<DetectedFi
                 .max_by(|a, b| a.confidence.score.total_cmp(&b.confidence.score))
                 && rechecked.confidence.score > field.confidence.score
             {
-                field.spec.label = rechecked.spec.label.clone();
+                // Preserve the pre-recheck label: the second OCR pass is
+                // only a confidence check, not a source for naming. Keep a
+                // better name only when the original was a bare fallback.
+                if field.spec.label == "Field" && rechecked.spec.label != "Field" {
+                    field.spec.label = rechecked.spec.label.clone();
+                }
                 field.spec.kind = rechecked.spec.kind;
                 field.confidence.score = rechecked.confidence.score;
                 // A field that needed a check keeps that mark; only the review
@@ -3155,7 +3291,7 @@ mod tests {
             word("follows:", 54., 86.),
         ];
         assert_eq!(
-            table_column_name(&lead_in, 104., r),
+            table_column_name(&lead_in, 104., r, 20., 280.),
             Some("Description".into())
         );
         let generic = vec![
@@ -3166,15 +3302,18 @@ mod tests {
             word("as", 40., 86.),
             word("follows:", 54., 86.),
         ];
-        assert_eq!(table_column_name(&generic, 104., r), None);
+        assert_eq!(table_column_name(&generic, 104., r, 20., 280.), None);
         let mid_sentence = vec![
             word("as", 40., 86.),
             word("follows.", 54., 86.),
             word("The", 120., 86.),
         ];
-        assert_eq!(table_column_name(&mid_sentence, 104., r), None);
+        assert_eq!(table_column_name(&mid_sentence, 104., r, 20., 280.), None);
         let amount = vec![word("$____", 30., 100.)];
-        assert_eq!(table_column_name(&amount, 104., r), Some("Amount".into()));
+        assert_eq!(
+            table_column_name(&amount, 104., r, 20., 280.),
+            Some("Amount".into())
+        );
         // A real left caption keeps its role; a currency mark is not one.
         assert!(row_caption_before(&[word("Name", -20., 100.)], r));
         assert!(!row_caption_before(&[word("$____", -20., 100.)], r));
@@ -3203,9 +3342,12 @@ mod tests {
             word("by", 216., 226.),
             word("____", 230., 300.),
         ];
-        assert_eq!(right_caption(&words, blank), None);
+        assert_eq!(right_caption(&words, blank, &[]), None);
         // The same words alone on the row name the blank.
-        assert_eq!(right_caption(&words[..2], blank), Some("Taken by".into()));
+        assert_eq!(
+            right_caption(&words[..2], blank, &[]),
+            Some("Taken by".into())
+        );
     }
     #[test]
     fn stacked_address_lines_take_the_first_caption() {

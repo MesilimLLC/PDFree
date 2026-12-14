@@ -470,7 +470,13 @@ impl State {
         ) {
             return false;
         }
-        if ui.get_file_busy() || self.dialog_open {
+        // Prompt cancel/discard and rename cancel must stay live while a
+        // completion check is running; otherwise the held action fires later.
+        let prompt_control = matches!(
+            action,
+            "pending-cancel" | "pending-discard" | "pending-save" | "rename-cancel"
+        );
+        if (ui.get_file_busy() || self.dialog_open) && !prompt_control {
             return true;
         }
         match action {
@@ -525,28 +531,36 @@ impl State {
                 ui.set_highlight_visible(false);
                 ui.invoke_focus_document();
             }
-            "pending-cancel" => {
-                self.editor.pending_open = None;
-                self.editor.pending_close = false;
-                self.editor.pending_unload = false;
-                ui.set_pending_unload(false);
-                self.editor.continue_after_save = false;
-                ui.set_pending_open(false);
-                ui.set_pending_close(false);
+            "pending-cancel" | "pending-discard" => {
+                self.cancel_held_action();
+                if action == "pending-discard" {
+                    self.finish_pending(ui);
+                } else {
+                    self.editor.pending_open = None;
+                    self.editor.pending_close = false;
+                    self.editor.pending_unload = false;
+                    ui.set_pending_unload(false);
+                    self.editor.continue_after_save = false;
+                    ui.set_pending_open(false);
+                    ui.set_pending_close(false);
+                }
             }
             "rename" => {
                 if let Some(name) = self.editor.pending_rename.take() {
                     self.perform_rename(ui, name);
                 }
             }
-            "pending-discard" => self.finish_pending(ui),
+            // pending-discard is handled together with pending-cancel above.
+            // The unsaved-changes prompt acts on the reader'"'"'s explicit
+            // choice. Save must not open the completion review behind the
+            // modal; regular Save/Save As still run the check.
             "pending-save" => {
-                if !self.form_gate(ui, "pending-save") {
-                    self.editor.continue_after_save = true;
-                    self.save(ui);
-                }
+                self.editor.continue_after_save = true;
+                self.save(ui);
             }
             "rename-cancel" => {
+                self.cancel_held_action();
+                self.editor.pending_rename = None;
                 ui.set_rename_active(false);
                 ui.set_file_message("".into());
                 ui.invoke_focus_document();
@@ -891,6 +905,7 @@ impl State {
                     ui.set_file_message("Change applied. Ctrl+S to save.".into());
                 }
                 self.viewport.generation = self.viewport.generation.max(*generation);
+                let old_anchor = self.viewport.layout.anchor(-ui.get_scroll_y());
                 self.viewport.sizes = vec![info.first_page; info.pages];
                 self.tools.reset(ui);
                 ui.set_can_copy(info.can_copy);
@@ -910,15 +925,26 @@ impl State {
                 ui.set_tiles(ModelRc::default());
                 ui.set_previews(ModelRc::default());
                 ui.set_annotations(ModelRc::default());
-                self.viewport.layout = Layout::new(
+                self.viewport.layout = Layout::with_mode(
                     &self.viewport.sizes,
                     self.viewport.zoom,
                     (ui.get_view_width() - 14.0).max(1.0),
+                    self.viewport.mode,
+                    self.viewport.reading_page,
                 );
-                // A missing focus page means the edit keeps the current view:
-                // history steps and form edits.
                 if let Some(focus_page) = focus_page {
                     self.navigate(ui, (*focus_page).min(info.pages - 1));
+                } else {
+                    // History and form edits keep the reader'"'"'s place. The
+                    // replacement layout may have different page sizes, so
+                    // restore the old page/fraction instead of reusing pixels.
+                    // If the edit removed the page under the reader (an
+                    // appended page on undo), keep the last remaining page
+                    // rather than resolving an out-of-range anchor to page 0.
+                    let anchor = (old_anchor.0.min(info.pages.saturating_sub(1)), old_anchor.1);
+                    let y = self.viewport.layout.resolve_anchor(anchor);
+                    let max_scroll = (self.viewport.layout.height - ui.get_view_height()).max(0.);
+                    ui.set_scroll_y(-y.clamp(0., max_scroll));
                 }
                 self.viewport.previous_view = None;
                 self.viewport.dirty = true;

@@ -33,11 +33,25 @@ if [[ ! -x "$ocr_dir/env/bin/tesseract" ]]; then
             exit 1
             ;;
     esac
+    case "$platform" in
+        linux-64) micromamba_sha=9a97976244929bbae28fb1fae504e74a3e7e6d1932870e3a03321f01b7fbd07b ;;
+        linux-aarch64) micromamba_sha=890bc4906e6ab17f1b393f0da21547f75e000078e573a156316ec925b92a4a4c ;;
+        osx-64) micromamba_sha=17b20c4271d65c030a5c86788f5ca86eb575187209f626edabdb8c6a875c6838 ;;
+        osx-arm64) micromamba_sha=acef4eaab19ec2174ad5a449e5aad981ca326270db819502ff096a92fc31caa6 ;;
+        *) echo "Unsupported micromamba platform: $platform" >&2; exit 1 ;;
+    esac
     if [[ ! -x "$micromamba" ]]; then
-        echo "Downloading micromamba..."
+        echo "Downloading micromamba 2.10.0..."
         mkdir -p "$root/.tools"
-        curl -Ls "https://micro.mamba.pm/api/micromamba/$platform/latest" |
-            tar -xj -C "$root/.tools" bin/micromamba
+        archive="$root/.tools/micromamba.tar.bz2"
+        curl -LfsS "https://micro.mamba.pm/api/micromamba/$platform/2.10.0" -o "$archive"
+        if [[ $(hash_file "$archive") != "$micromamba_sha" ]]; then
+            echo "Micromamba checksum mismatch: $archive" >&2
+            rm -f "$archive"
+            exit 1
+        fi
+        tar -xj -C "$root/.tools" -f "$archive" bin/micromamba
+        rm -f "$archive"
     fi
     "$micromamba" --version
     echo "Installing Tesseract 5.5.0 into $ocr_dir..."

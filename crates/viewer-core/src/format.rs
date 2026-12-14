@@ -138,38 +138,61 @@ pub fn normalize_number(input: &str, format: &str, decimals: u8) -> Result<Strin
             separators(format).0
         )
     };
-    let mut text = input.trim().replace(['\u{2212}', '\u{2013}'], "-");
+    let text = input.trim().replace(['\u{2212}', '\u{2013}'], "-");
     if text.is_empty() {
         return Ok(String::new());
     }
-    // Remove a currency code or symbol around the number. Codes may be lower
-    // case. Symbols are unambiguous here because only digits and separators
-    // can remain.
-    for code in ["USD", "EUR", "GBP", "JPY"] {
-        text = text.replace(code, "");
-        text = text.replace(&code.to_ascii_lowercase(), "");
-    }
-    for symbol in ['$', '€', '£', '¥'] {
-        text = text.replace(symbol, "");
-    }
-    text.retain(|c| !c.is_whitespace() || c == ' ');
-    let trimmed = text.trim();
-    let (negative, text) = if let Some(rest) = trimmed.strip_prefix('-') {
+    let (negative, unsigned) = if let Some(rest) = text.trim().strip_prefix('-') {
         (true, rest)
-    } else if let Some(rest) = trimmed.strip_prefix('+') {
+    } else if let Some(rest) = text.trim().strip_prefix('+') {
         (false, rest)
     } else {
-        (false, trimmed)
+        (false, text.trim())
     };
-    // A sign can occur only once, at the start. Reject "--12" and "12-".
+    // Currency belongs at an edge of the amount, not inside its digits.
+    let mut text = unsigned.trim();
+    for code in ["USD", "EUR", "GBP", "JPY"] {
+        if text.len() >= code.len() && text[..code.len()].eq_ignore_ascii_case(code) {
+            text = text[code.len()..].trim();
+            break;
+        }
+        if text.len() >= code.len() && text[text.len() - code.len()..].eq_ignore_ascii_case(code) {
+            text = text[..text.len() - code.len()].trim();
+            break;
+        }
+    }
+    if let Some(first) = text.chars().next()
+        && matches!(first, '$' | '€' | '£' | '¥')
+    {
+        text = text[first.len_utf8()..].trim();
+    } else if let Some(last) = text.chars().next_back()
+        && matches!(last, '$' | '€' | '£' | '¥')
+    {
+        text = text[..text.len() - last.len_utf8()].trim();
+    }
     if text.is_empty()
         || text.contains(['-', '+'])
-        || text
-            .chars()
-            .any(|c| !c.is_ascii_digit() && !matches!(c, '.' | ',' | '\'' | ' '))
+        || text.chars().any(|c| {
+            !c.is_ascii_digit() && !matches!(c, '.' | ',' | '\'' | ' ' | '\u{a0}' | '\u{202f}')
+        })
+        || text.contains(['$', '€', '£', '¥'])
+        || ["USD", "EUR", "GBP", "JPY"]
+            .iter()
+            .any(|code| text.to_ascii_uppercase().contains(code))
     {
         return Err(error());
     }
+    let text = text
+        .chars()
+        .map(|c| {
+            if matches!(c, '\u{a0}' | '\u{202f}') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect::<String>();
+    let text = text.as_str();
 
     let (decimal, group) = separators(format);
     let dots = text.matches('.').count();
@@ -186,18 +209,43 @@ pub fn normalize_number(input: &str, format: &str, decimals: u8) -> Result<Strin
     } else if decimal == ',' && commas == 1 && dots == 0 {
         Some((',', text.rfind(',').unwrap_or(0)))
     } else if decimal == '.' && commas == 1 && dots == 0 {
-        // A comma can be a local decimal marker when one or two digits follow.
+        // A comma can be a local decimal marker when the digits after it fit.
         let after = text.len() - text.rfind(',').unwrap_or(0) - 1;
-        (after > 0 && after <= decimals as usize && after != 3)
-            .then(|| (',', text.rfind(',').unwrap_or(0)))
+        (after > 0 && after <= decimals as usize).then(|| (',', text.rfind(',').unwrap_or(0)))
     } else if decimal == ',' && dots == 1 && commas == 0 {
+        // A dot can be a local decimal marker when the digits after it fit.
+        // This also keeps canonical values with three fractional digits exact.
         let after = text.len() - text.rfind('.').unwrap_or(0) - 1;
-        (after > 0 && after <= decimals as usize && after != 3)
-            .then(|| ('.', text.rfind('.').unwrap_or(0)))
+        (after > 0 && after <= decimals as usize).then(|| ('.', text.rfind('.').unwrap_or(0)))
     } else {
         None
     };
-
+    // Grouping separators must sit between complete three-digit groups. The
+    // decimal marker may occur once; the fractional part is digits only.
+    if let Some((decimal, index)) = decimal_at
+        && text[index + decimal.len_utf8()..]
+            .chars()
+            .any(|c| !c.is_ascii_digit())
+    {
+        return Err(error());
+    }
+    let whole_end = decimal_at.map(|(_, index)| index).unwrap_or(text.len());
+    let whole_text = &text[..whole_end];
+    let mut group_chars = whole_text.chars().filter(|c| !c.is_ascii_digit());
+    if let Some(separator) = group_chars.next() {
+        if group_chars.any(|c| c != separator) {
+            return Err(error());
+        }
+        let mut groups = whole_text.split(separator);
+        let first = groups.next().unwrap_or("");
+        if !(1..=3).contains(&first.len())
+            || groups.any(|group| group.len() != 3 || !group.bytes().all(|b| b.is_ascii_digit()))
+            || first.is_empty()
+            || !first.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Err(error());
+        }
+    }
     let mut whole = String::new();
     let mut fraction = String::new();
     let mut in_fraction = false;
@@ -263,6 +311,11 @@ pub fn format_number(value: &str, format: &str, currency: &str, locale: Locale) 
     if text.is_empty() {
         return String::new();
     }
+    // Preserve a malformed stored value exactly; formatting it could silently
+    // turn "12.3.4" into "12.3" and rewrite the field on the next blur.
+    if normalize_number(text, format, 12).is_err() {
+        return value.into();
+    }
     let negative = text.starts_with('-');
     let unsigned = text.trim_start_matches(['-', '+']);
     let mut parts = unsigned.split('.');
@@ -308,8 +361,23 @@ pub fn format_currency(value: &str, currency: &str, locale: Locale) -> String {
 /// Currency amount using the field's stored number pattern and the locale's
 /// symbol placement.
 pub fn format_currency_in(value: &str, currency: &str, format: &str, locale: Locale) -> String {
-    let decimals = if currency == "JPY" { 0 } else { 2 };
-    let Ok(canonical) = normalize_number(value, format, 12) else {
+    format_currency_in_with_decimals(
+        value,
+        currency,
+        format,
+        locale,
+        if currency == "JPY" { 0 } else { 2 },
+    )
+}
+
+pub fn format_currency_in_with_decimals(
+    value: &str,
+    currency: &str,
+    format: &str,
+    locale: Locale,
+    decimals: u8,
+) -> String {
+    let Ok(canonical) = normalize_canonical_number(value, 12) else {
         return String::new();
     };
     let mut parts = canonical.split('.');
@@ -325,6 +393,50 @@ pub fn format_currency_in(value: &str, currency: &str, format: &str, locale: Loc
     format_number(&value, format, currency, locale)
 }
 
+/// Parse a canonical value stored in a PDF or emitted by the values file.
+/// Unlike typed local input, this only accepts plain decimal syntax.
+pub fn normalize_canonical_number(input: &str, decimals: u8) -> Result<String, String> {
+    let error = || format!("Enter a canonical number with at most {decimals} decimal places.");
+    let text = input.trim();
+    if text.is_empty() {
+        return Ok(String::new());
+    }
+    let (negative, unsigned) = if let Some(rest) = text.strip_prefix('-') {
+        (true, rest)
+    } else if let Some(rest) = text.strip_prefix('+') {
+        (false, rest)
+    } else {
+        (false, text)
+    };
+    let mut parts = unsigned.split('.');
+    let whole = parts.next().unwrap_or("");
+    let fraction = parts.next();
+    if whole.is_empty()
+        || !whole.bytes().all(|b| b.is_ascii_digit())
+        || parts.next().is_some()
+        || fraction.is_some_and(|fraction| {
+            fraction.is_empty()
+                || fraction.len() > decimals as usize
+                || !fraction.bytes().all(|b| b.is_ascii_digit())
+        })
+    {
+        return Err(error());
+    }
+    let mut whole = whole.trim_start_matches('0');
+    if whole.is_empty() {
+        whole = "0";
+    }
+    let mut out = String::new();
+    if negative && (whole != "0" || fraction.is_some_and(|fraction| !fraction.is_empty())) {
+        out.push('-');
+    }
+    out.push_str(whole);
+    if let Some(fraction) = fraction {
+        out.push('.');
+        out.push_str(fraction);
+    }
+    Ok(out)
+}
 /// Parse a local date and render it in `format`.
 pub fn normalize_date(input: &str, format: &str) -> Option<String> {
     let text = input.trim();
@@ -366,7 +478,11 @@ pub fn normalize_date(input: &str, format: &str) -> Option<String> {
         if (1900..=2099).contains(&(a * 100 + b)) {
             (a * 100 + b, c / 100, c % 100)
         } else if (1900..=2099).contains(&c) {
-            (c, a, b)
+            if format.starts_with("DD") {
+                (c, b, a)
+            } else {
+                (c, a, b)
+            }
         } else {
             return None;
         }
@@ -395,8 +511,8 @@ pub fn normalize_date(input: &str, format: &str) -> Option<String> {
             ];
             let month = MONTHS
                 .iter()
-                .position(|m| *m == name || (*m).starts_with(&name[..3.min(name.len())]))
-                .filter(|_| name.len() >= 3)? as u32
+                .position(|month| *month == name || (name.len() == 3 && month.starts_with(&name)))?
+                as u32
                 + 1;
             let rest: Vec<&str> = tokens
                 .iter()
