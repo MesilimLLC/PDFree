@@ -207,6 +207,15 @@ pub fn status(locale: Locale, message: &str) -> String {
         "Wait for the current file action to finish." => {
             "Espere a que termine la acción de archivo actual.".into()
         }
+        "Wait for the field list to finish loading." => {
+            "Espere a que termine de cargar la lista de campos.".into()
+        }
+        "Wait for the selected field to load." => {
+            "Espere a que se cargue el campo seleccionado.".into()
+        }
+        _ if message.starts_with("You can delete up to ") => message
+            .replacen("You can delete up to ", "Puede eliminar hasta ", 1)
+            .replace(" fields at once.", " campos a la vez."),
         "Reading every field for the field list…" => {
             "Leyendo todos los campos para la lista de campos…".into()
         }
@@ -650,6 +659,18 @@ mod tests {
         assert_eq!(
             status(Locale::EsEs, "Wait for the current file action to finish."),
             "Espere a que termine la acción de archivo actual."
+        );
+        assert_eq!(
+            status(Locale::EsEs, "Wait for the field list to finish loading."),
+            "Espere a que termine de cargar la lista de campos."
+        );
+        assert_eq!(
+            status(Locale::EsEs, "Wait for the selected field to load."),
+            "Espere a que se cargue el campo seleccionado."
+        );
+        assert_eq!(
+            status(Locale::EsEs, "You can delete up to 2000 fields at once."),
+            "Puede eliminar hasta 2000 campos a la vez."
         );
         assert_eq!(
             status(

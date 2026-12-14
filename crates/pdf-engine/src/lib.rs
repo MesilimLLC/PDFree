@@ -31,6 +31,9 @@ use viewer_core::{Annotation, PageSize, PageText, PixelTile, RenderRequest, Sear
 
 pub const NATIVE_STORE_LIMIT_MIB: usize = 256;
 
+/// Maximum fields accepted by one ConfirmAll or DeleteMany edit.
+pub const MAX_FORM_BATCH_FIELDS: usize = constants::MAX_SHEET_FIELDS;
+
 #[derive(Clone, Debug)]
 pub struct DocumentInfo {
     pub can_form: bool,

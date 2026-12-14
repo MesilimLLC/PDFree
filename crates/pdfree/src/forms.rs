@@ -20,6 +20,42 @@ const FORM_BROWSER_GROUP_SECTION: i32 = 1;
 // pause in typing; the query text still updates at once.
 const FORM_SEARCH_DELAY: Duration = Duration::from_millis(150);
 
+// Keep the browser selection and each confirmation batch within the bound
+// that ConfirmAll and DeleteMany enforce.
+const MAX_BATCH_FIELDS: usize = pdf_engine::MAX_FORM_BATCH_FIELDS;
+
+/// Pick the next or previous review page. When the current page is not in the
+/// queue, choose by document order and wrap at the ends.
+fn adjacent_review_page(pages: &[usize], current: usize, previous: bool) -> Option<usize> {
+    if pages.is_empty() {
+        return None;
+    }
+    if let Some(index) = pages.iter().position(|page| *page == current) {
+        let next = if previous {
+            (index + pages.len() - 1) % pages.len()
+        } else {
+            (index + 1) % pages.len()
+        };
+        return Some(pages[next]);
+    }
+    let mut ordered = pages.to_vec();
+    ordered.sort_unstable();
+    if previous {
+        ordered
+            .iter()
+            .rev()
+            .copied()
+            .find(|page| *page < current)
+            .or_else(|| ordered.last().copied())
+    } else {
+        ordered
+            .iter()
+            .copied()
+            .find(|page| *page > current)
+            .or_else(|| ordered.first().copied())
+    }
+}
+
 /// Find the model row for one checked field in the rebuilt list.
 fn browser_row_index(ui: &AppWindow, id: &FieldRef) -> Option<usize> {
     let model = ui.get_form_browser_rows();
@@ -624,7 +660,7 @@ fn fold_text(value: &str) -> String {
 /// A review aid, not detection. Detection stays conservative and does not type
 /// a field from its caption. When the caption names a common answer type, the
 /// review queue offers it so the reader can accept it in one action.
-fn suggested_kind(spec: &FieldSpec) -> Option<FieldKind> {
+fn suggested_kind(spec: &FieldSpec, locale: viewer_core::Locale) -> Option<FieldKind> {
     if !spec.review || !spec.kind.is_text() {
         return None;
     }
@@ -636,16 +672,35 @@ fn suggested_kind(spec: &FieldSpec) -> Option<FieldKind> {
         .map(str::to_string)
         .collect::<Vec<_>>();
     let has = |names: &[&str]| words.iter().any(|word| names.contains(&word.as_str()));
-    let kind = if has(&["date", "dated", "dates"]) {
+    let spanish = locale == viewer_core::Locale::EsEs;
+    let dates: &[&str] = if spanish {
+        &["fecha", "fechas", "nacimiento"]
+    } else {
+        &["date", "dated", "dates"]
+    };
+    let signatures: &[&str] = if spanish {
+        &["firma", "firmas", "firmado", "firmar"]
+    } else {
+        &["signature", "signatures", "signed", "sign"]
+    };
+    let numbers: &[&str] = if spanish {
+        &[
+            "importe", "total", "cantidad", "precio", "coste", "costo", "saldo", "sueldo",
+            "impuesto", "iva", "subtotal",
+        ]
+    } else {
+        &[
+            "amount", "total", "sum", "qty", "quantity", "percent", "price", "cost", "fee",
+            "balance", "salary", "tax",
+        ]
+    };
+    let kind = if has(dates) {
         FieldKind::Date
-    } else if has(&["signature", "signatures", "signed", "sign"]) {
+    } else if has(signatures) {
         // A printed signature line is a visual slot. A certificate signature
         // needs a saved file and a certificate, so it stays a manual choice.
         FieldKind::VisualSignature
-    } else if has(&[
-        "amount", "total", "sum", "qty", "quantity", "percent", "price", "cost", "fee", "balance",
-        "salary", "tax",
-    ]) {
+    } else if has(numbers) {
         // "Phone number", "Account number", and "Reference number" are
         // identifiers, not amounts, so the bare word "number" is not enough.
         FieldKind::Number
@@ -672,6 +727,13 @@ struct PendingSelection {
     focus: bool,
 }
 
+/// One confirm action. `Chosen` waits for a draft save; `InFlight` waits for
+/// the engine. Review flags change only when `InFlight` succeeds.
+enum Confirmation {
+    Chosen(Vec<FieldRef>),
+    InFlight(Vec<FieldRef>),
+}
+
 #[derive(Default)]
 pub(crate) struct Forms {
     pub(super) records: BTreeMap<usize, Vec<FormField>>,
@@ -681,17 +743,17 @@ pub(crate) struct Forms {
     // that is open in the editor, so reviewing can continue while the
     // selection builds.
     browser_checked: BTreeSet<FieldRef>,
-    // Fields in the batch edit that is waiting for the engine. On success
-    // their checks clear; on failure the selection stays for a retry.
-    batch_delete: Option<BTreeSet<FieldRef>>,
+    // Fields in a delete edit waiting for the engine. On success their checks
+    // clear; on failure the selection stays for a retry.
+    deleting: Option<BTreeSet<FieldRef>>,
     pending: Option<PendingSelection>,
     pending_properties: Option<FieldSpec>,
     draw: Option<(usize, f32, f32)>,
     drag: Option<(FormField, f32, f32, bool)>,
     pending_action: Option<String>,
-    // Field whose confirm edit is in flight. Its catalog flag and selection
+    // A confirm edit and the fields it covers. Its catalog flags and selection
     // change only after the engine accepts the edit.
-    confirmed: Option<FieldRef>,
+    confirmation: Option<Confirmation>,
     // (previous, page, pages remaining, review-only)
     navigation: Option<(bool, usize, usize, bool)>,
     blur: i32,
@@ -910,6 +972,10 @@ impl State {
             }
             if field.authorable
                 && field.spec.review
+                // Radio and grouped option fields need a manual group check.
+                // That is a review reason, not a weak read.
+                && field.spec.kind != FieldKind::Radio
+                && field.spec.group.is_empty()
                 && field
                     .detection
                     .as_ref()
@@ -918,6 +984,9 @@ impl State {
                 ids.push(field.id);
             }
         }
+        // The engine rejects a larger batch. Keep the next fields in review
+        // so a later press can confirm them.
+        ids.truncate(MAX_BATCH_FIELDS);
         ids
     }
     /// Page queue for review navigation. Detection fills this list. It can be
@@ -932,6 +1001,14 @@ impl State {
             .review_pages
             .iter()
             .copied()
+            // A loaded page with no reviewed fields is finished. Drop it so
+            // a stale catalog cannot add it back on the next review step.
+            .filter(|page| {
+                self.forms
+                    .records
+                    .get(page)
+                    .is_none_or(|fields| fields.iter().any(|f| f.spec.review))
+            })
             .collect::<std::collections::BTreeSet<_>>();
         pages.extend(
             self.review_fields()
@@ -946,9 +1023,12 @@ impl State {
     fn set_review_controls(&self, ui: &AppWindow) {
         let locale = crate::i18n::locale_for_index(ui.get_form_locale());
         let copy = crate::i18n::text(locale);
-        let kind = self
-            .selected_form()
-            .and_then(|field| suggested_kind(&field.spec));
+        let kind = if self.forms.pending.is_some() {
+            None
+        } else {
+            self.selected_form()
+                .and_then(|field| suggested_kind(&field.spec, locale))
+        };
         let (suggestion, action) = match kind {
             Some(kind) => (
                 format!(
@@ -966,7 +1046,13 @@ impl State {
         };
         ui.set_form_review_suggestion(suggestion.into());
         ui.set_form_review_suggestion_action(action.into());
-        let high = self.high_confidence_review_ids().len();
+        // The catalog can still hold fields from the previous revision until
+        // the fresh review scan arrives. Do not offer a batch during that gap.
+        let high = if self.forms.browser_loaded {
+            self.high_confidence_review_ids().len()
+        } else {
+            0
+        };
         ui.set_form_review_high_count(high as i32);
         ui.set_form_review_confirm_label(
             if high == 0 {
@@ -1293,6 +1379,15 @@ impl State {
         if !found.authorable {
             return;
         }
+        if !self.forms.browser_checked.contains(&id)
+            && self.forms.browser_checked.len() >= MAX_BATCH_FIELDS
+        {
+            self.form_error(
+                ui,
+                format!("You can delete up to {MAX_BATCH_FIELDS} fields at once."),
+            );
+            return;
+        }
         let focused_row = browser_row_index(ui, &id)
             .filter(|index| ui.get_form_browser_focus_row() == *index as i32)
             .map(|index| index as i32);
@@ -1384,6 +1479,27 @@ impl State {
     /// request so a later page event cannot take focus back.
     pub fn form_browser_focus_left(&mut self) {
         self.forms.browser_focus_pending = None;
+    }
+
+    /// Put keyboard focus back in the browser after a save or page read
+    /// fails. If the target row is gone, the first field row keeps focus in
+    /// the list.
+    fn restore_browser_focus_after_failure(&self, ui: &AppWindow, id: Option<FieldRef>) {
+        if ui.get_form_mode() == 0 || ui.get_file_busy() {
+            return;
+        }
+        let Some(id) = id else {
+            return;
+        };
+        let row = browser_row_index(ui, &id).or_else(|| {
+            ui.get_form_browser_visible_rows()
+                .iter()
+                .find(|row| row.kind == 1)
+                .map(|row| row.index as usize)
+        });
+        if let Some(row) = row {
+            restore_browser_focus(ui, row as i32);
+        }
     }
 
     /// Apply a browser focus request that waited for a save or page load.
@@ -1912,6 +2028,15 @@ impl State {
             self.request_form_values();
         }
     }
+    /// Resume an action that waited for an asynchronous save or page load.
+    fn resume_pending_action(&mut self, ui: &AppWindow) {
+        if ui.get_file_busy() || self.forms.pending.is_some() {
+            return;
+        }
+        if let Some(action) = self.forms.pending_action.take() {
+            self.action(ui, &action);
+        }
+    }
     fn form_submit(&mut self, ui: &AppWindow, edit: FormEdit) {
         if !ui.get_file_busy() {
             self.submit_edit(ui, EditCommand::Form(edit));
@@ -2110,6 +2235,16 @@ impl State {
         }
     }
     pub(super) fn form_action(&mut self, ui: &AppWindow, action: &str) -> bool {
+        // A chosen high-confidence batch belongs to its held action. Any other
+        // action replaces that continuation, so drop the chosen IDs.
+        if action != "form-confirm-high"
+            && matches!(
+                self.forms.confirmation.as_ref(),
+                Some(Confirmation::Chosen(_))
+            )
+        {
+            self.forms.confirmation = None;
+        }
         if action == "form-language" {
             let locale = crate::i18n::locale_for_index(ui.get_form_locale());
             crate::i18n::apply(ui, locale);
@@ -2352,7 +2487,8 @@ impl State {
                     self.forms.pending = None;
                     self.forms.pending_properties = None;
                     self.forms.pending_action = None;
-                    self.forms.confirmed = None;
+                    self.forms.confirmation = None;
+                    self.forms.deleting = None;
                     self.forms.selected = None;
                     self.forms.browser_checked.clear();
                     ui.set_form_selected(false);
@@ -2486,6 +2622,9 @@ impl State {
                             self.forms.review_pages.pop_front();
                         } else {
                             self.navigate(ui, page);
+                            // Request the queue front again. Its response may
+                            // have been dropped. form_refresh puts this page
+                            // first, so an earlier page cannot starve it.
                             self.forms.wanted.clear();
                             self.forms.pending_action = Some("form-review".into());
                             return true;
@@ -2527,6 +2666,9 @@ impl State {
                     self.form_error(ui, "Select one or more fields to delete.");
                     return true;
                 }
+                if ui.get_file_busy() {
+                    return true;
+                }
                 // A draft on a field that is not in the batch still needs its
                 // own save before the catalog changes.
                 if self.forms.selected.is_none_or(|id| !checked.contains(&id))
@@ -2552,16 +2694,19 @@ impl State {
                     self.form_error(ui, "The selected fields are no longer available.");
                     return true;
                 }
-                // A deleted selected field must not be restored after the
-                // reload. Its radio sibling could match the shared name.
-                if self.forms.selected.is_some_and(|id| ids.contains(&id)) {
-                    self.forms.selected = None;
-                    ui.set_form_selected(false);
-                    self.forms.browser_focus_pending = None;
+                if ids.len() > MAX_BATCH_FIELDS {
+                    self.form_error(
+                        ui,
+                        format!("You can delete up to {MAX_BATCH_FIELDS} fields at once."),
+                    );
+                    return true;
                 }
+                // Keep the selected field and its draft until the engine
+                // accepts the edit. Event::Changed closes it on success, and
+                // a rejected batch leaves it open for a retry.
                 // The checks stay until the engine accepts the edit. A
                 // failure leaves the batch ready for a retry.
-                self.forms.batch_delete = Some(ids.iter().copied().collect());
+                self.forms.deleting = Some(ids.iter().copied().collect());
                 // Deleting one or more queued fields continues the queue in
                 // the same way as a single delete.
                 if review {
@@ -2570,8 +2715,10 @@ impl State {
                 self.form_submit(ui, FormEdit::DeleteMany(ids));
             }
             "form-delete" => {
+                if ui.get_file_busy() {
+                    return true;
+                }
                 if let Some(f) = self.selected_form() {
-                    self.forms.selected = None;
                     // A row can be checked and then deleted on its own. Drop
                     // its check, so the batch toolbar cannot keep a field
                     // that no longer exists.
@@ -2583,6 +2730,9 @@ impl State {
                     if f.spec.review {
                         self.forms.pending_action = Some("form-review".into());
                     }
+                    // The selection and draft stay until the engine accepts
+                    // the edit, so a failed delete keeps both.
+                    self.forms.deleting = Some(BTreeSet::from([f.id]));
                     self.form_submit(ui, FormEdit::Delete(f.id));
                 }
             }
@@ -2592,32 +2742,69 @@ impl State {
                         return true;
                     }
                     self.forms.pending_action = Some("form-review".into());
-                    self.forms.confirmed = Some(f.id);
+                    self.forms.confirmation = Some(Confirmation::InFlight(vec![f.id]));
                     self.form_submit(ui, FormEdit::Confirm(f.id));
                     if !ui.get_file_busy() {
                         // The edit did not start, so keep the review state.
-                        self.forms.confirmed = None;
+                        self.forms.confirmation = None;
                         self.forms.pending_action = None;
                     }
                 }
             }
             "form-confirm-high" => {
-                if self.form_commit_then(ui, action) {
+                if ui.get_file_busy() {
                     return true;
                 }
-                let ids = self.high_confidence_review_ids();
-                if ids.is_empty() {
-                    self.form_error(ui, "No high-confidence fields need review.");
-                    return true;
-                }
+                // A draft save already chose the batch. Reuse those IDs
+                // because Changed has cleared browser_loaded.
+                let ids = match self.forms.confirmation.take() {
+                    Some(Confirmation::Chosen(ids)) => ids,
+                    Some(in_flight) => {
+                        self.forms.confirmation = Some(in_flight);
+                        return true;
+                    }
+                    None => {
+                        if !self.forms.browser_loaded {
+                            self.form_error(ui, "Wait for the field list to finish loading.");
+                            return true;
+                        }
+                        let ids = self.high_confidence_review_ids();
+                        if ids.is_empty() {
+                            self.form_error(ui, "No high-confidence fields need review.");
+                            return true;
+                        }
+                        self.forms.confirmation = Some(Confirmation::Chosen(ids));
+                        if self.form_commit_then(ui, action) {
+                            if !ui.get_file_busy() {
+                                // The draft did not start, so do not keep IDs.
+                                self.forms.confirmation = None;
+                            }
+                            return true;
+                        }
+                        let Some(Confirmation::Chosen(ids)) = self.forms.confirmation.take() else {
+                            return true;
+                        };
+                        ids
+                    }
+                };
+                self.forms.confirmation = Some(Confirmation::InFlight(ids.clone()));
                 self.forms.pending_action = Some("form-review".into());
                 self.form_submit(ui, FormEdit::ConfirmAll(ids));
+                if !ui.get_file_busy() {
+                    self.forms.confirmation = None;
+                    self.forms.pending_action = None;
+                }
             }
             "form-use-suggested" => {
+                if self.forms.pending.is_some() {
+                    self.form_error(ui, "Wait for the selected field to load.");
+                    return true;
+                }
                 let Some(f) = self.selected_form() else {
                     return true;
                 };
-                let Some(kind) = suggested_kind(&f.spec) else {
+                let locale = crate::i18n::locale_for_index(ui.get_form_locale());
+                let Some(kind) = suggested_kind(&f.spec, locale) else {
                     return true;
                 };
                 // Capture the corrected label and other panel edits before a
@@ -3083,12 +3270,10 @@ impl State {
             );
             return;
         }
-        let index = pages.iter().position(|p| *p == page).unwrap_or(0);
-        let next = pages[if previous {
-            (index + pages.len() - 1) % pages.len()
-        } else {
-            (index + 1) % pages.len()
-        }];
+        let Some(next) = adjacent_review_page(&pages, page, previous) else {
+            self.forms.navigation = None;
+            return;
+        };
         self.forms.navigation = Some((previous, next, remaining - 1, review));
         let action = if previous {
             "form-enter-previous"
@@ -3647,24 +3832,40 @@ impl State {
                 true
             }
             Event::Changed { document, .. } if *document == self.document.document => {
-                // A confirmed field leaves the review queue only after the
-                // engine accepts the edit. Clear its catalog flag before the
-                // queue is rebuilt, and do not restore its selection.
-                if let Some(id) = self.forms.confirmed.take() {
-                    if let Some(field) = self.forms.browser.get_mut(&id) {
-                        field.spec.review = false;
+                // Confirmed fields leave the review queue only after the engine
+                // accepts the edit. Clear their catalog flags before the queue
+                // is rebuilt, and do not restore a confirmed selection.
+                match self.forms.confirmation.take() {
+                    Some(Confirmation::InFlight(ids)) => {
+                        for id in ids {
+                            if let Some(field) = self.forms.browser.get_mut(&id) {
+                                field.spec.review = false;
+                            }
+                            if self.forms.selected == Some(id) {
+                                self.forms.selected = None;
+                                ui.set_form_selected(false);
+                            }
+                        }
                     }
-                    if self.forms.selected == Some(id) {
-                        self.forms.selected = None;
-                        ui.set_form_selected(false);
-                    }
+                    // A Chosen batch waits for its draft save. Keep it for
+                    // the held confirm action.
+                    other => self.forms.confirmation = other,
                 }
-                // A committed batch removes its fields from the checks, even
-                // when a partial catalog still knows them.
-                if let Some(deleted) = self.forms.batch_delete.take() {
+                // A committed delete removes the fields from the checks and
+                // the catalog at once. The fresh review scan supplies any
+                // remaining fields, and a stale page cannot return to review.
+                if let Some(deleted) = self.forms.deleting.take() {
                     self.forms
                         .browser_checked
                         .retain(|id| !deleted.contains(id));
+                    for id in &deleted {
+                        self.forms.browser.remove(id);
+                    }
+                    if self.forms.selected.is_some_and(|id| deleted.contains(&id)) {
+                        self.forms.selected = None;
+                        ui.set_form_selected(false);
+                        self.forms.browser_focus_pending = None;
+                    }
                 }
                 if self.forms.signature_pending {
                     self.forms.signature_pending = false;
@@ -4058,25 +4259,26 @@ impl State {
                 // A review action can run after an edit on any page. The
                 // action itself moves to the queue front, so waiting for the
                 // front page here would leave the queue stuck.
-                if !ui.get_file_busy()
-                    && self.forms.pending.is_none()
-                    && navigation_ready
-                    && let Some(action) = self.forms.pending_action.take()
-                {
-                    self.action(ui, &action);
+                if navigation_ready {
+                    self.resume_pending_action(ui);
                 }
                 true
             }
             Event::FileDone { document, .. } if *document == self.document.document => {
                 // The file operation cleared busy after a Forms event may have
-                // left the browser selection and focus request waiting.
+                // left the browser selection, focus, or review action waiting.
                 self.apply_pending_selection(ui, None);
                 self.apply_browser_focus_pending(ui);
+                self.resume_pending_action(ui);
                 false
             }
             Event::FileError {
                 document, message, ..
             } if *document == self.document.document => {
+                // A save or page read can fail after the browser row rebuilt.
+                // Keep its focus request so the list takes keyboard focus back
+                // instead of leaving the reader outside it.
+                let browser_focus = self.forms.browser_focus_pending.take();
                 ui.set_form_detecting(false);
                 ui.set_digital_signing(false);
                 ui.set_form_checking(false);
@@ -4089,14 +4291,13 @@ impl State {
                 self.forms.field_map_requested = false;
                 self.forms.signature_pending = false;
                 self.forms.pending_action = None;
-                self.forms.confirmed = None;
+                self.forms.confirmation = None;
                 self.forms.pending = None;
                 self.forms.browser_pending = None;
-                self.forms.browser_focus_pending = None;
                 self.forms.pending_properties = None;
-                // A rejected batch keeps its checks and selected field for a
+                // A rejected delete keeps its checks and selected field for a
                 // retry, because the document did not change.
-                self.forms.batch_delete = None;
+                self.forms.deleting = None;
                 self.forms.close_after_commit = None;
                 self.forms.open_after_commit = None;
                 self.forms.navigation = None;
@@ -4110,8 +4311,44 @@ impl State {
                 {
                     self.form_select_inner(ui, index as i32, false, false);
                 }
+                if ui.get_file_busy() {
+                    // Keep the request for the next event that clears busy.
+                    self.forms.browser_focus_pending = browser_focus;
+                } else {
+                    self.restore_browser_focus_after_failure(ui, browser_focus);
+                }
                 self.form_error(ui, message.clone());
                 false
+            }
+            Event::ReaderError {
+                document,
+                operation,
+                page,
+                message,
+            } if *document == self.document.document && *operation == "forms" => {
+                // A failed form page read is a ReaderError, not a FileError.
+                // Drop only the selection that waited for this page.
+                let focus = self
+                    .forms
+                    .browser_focus_pending
+                    .filter(|id| Some(id.page) == *page);
+                if focus.is_some() {
+                    self.forms.browser_focus_pending = None;
+                }
+                if self.forms.pending.as_ref().map(|pending| pending.page) == *page {
+                    self.forms.pending = None;
+                    self.forms.browser_pending = None;
+                    self.forms.pending_properties = None;
+                }
+                if ui.get_file_busy() {
+                    if focus.is_some() {
+                        self.forms.browser_focus_pending = focus;
+                    }
+                } else {
+                    self.restore_browser_focus_after_failure(ui, focus);
+                }
+                self.form_error(ui, message.clone());
+                true
             }
             _ => false,
         }
@@ -4141,26 +4378,47 @@ impl State {
             self.forms.review_requested = Some(request);
             self.engine.review_count(request.0, request.1);
         }
+        let pending_page = self.forms.pending.as_ref().map(|pending| pending.page);
+        let selected_page = self.forms.selected.map(|id| id.page);
         let mut wanted = pages.iter().copied().take(16).collect::<Vec<_>>();
-        if let Some(pending) = &self.forms.pending
-            && !wanted.contains(&pending.page)
-            && wanted.len() < 16
-        {
-            wanted.push(pending.page);
-        }
-        // A review continuation can point at a page outside the active view.
-        // Request its records so the page event can resume the queue.
-        if let Some(front) = self.forms.review_pages.front().copied()
-            && !wanted.contains(&front)
+        // A pending browser target must keep its slot. A review front may need
+        // room too, so remove a page that is neither selected nor pending. If
+        // all 16 slots are active, the last one yields; the engine cannot
+        // request more pages in one batch.
+        if let Some(page) = pending_page
+            && !wanted.contains(&page)
         {
             if wanted.len() >= 16 {
-                wanted.pop();
+                if let Some(index) = wanted
+                    .iter()
+                    .rposition(|candidate| Some(*candidate) != selected_page)
+                {
+                    wanted.remove(index);
+                } else {
+                    wanted.pop();
+                }
             }
-            wanted.push(front);
+            wanted.push(page);
+        }
+        // A review continuation can point at a page outside the active view.
+        // Request its records first so an earlier active page cannot delay the
+        // page event that resumes the queue.
+        if let Some(front) = self.forms.review_pages.front().copied() {
+            if let Some(index) = wanted.iter().position(|page| *page == front) {
+                wanted.remove(index);
+            } else if wanted.len() >= 16 {
+                if let Some(index) = wanted.iter().rposition(|candidate| {
+                    Some(*candidate) != selected_page && Some(*candidate) != pending_page
+                }) {
+                    wanted.remove(index);
+                } else {
+                    wanted.pop();
+                }
+            }
+            wanted.insert(0, front);
         }
         if wanted != self.forms.wanted {
             self.remember_values();
-            let selected_page = self.forms.selected.map(|id| id.page);
             self.forms
                 .records
                 .retain(|p, _| wanted.contains(p) || Some(*p) == selected_page);
@@ -4369,38 +4627,97 @@ mod field_map_tests {
     }
 
     #[test]
+    fn review_navigation_uses_document_order_from_a_page_outside_the_queue() {
+        assert_eq!(adjacent_review_page(&[2, 4], 1, false), Some(2));
+        assert_eq!(adjacent_review_page(&[2, 4], 1, true), Some(4));
+        assert_eq!(adjacent_review_page(&[2, 4], 3, false), Some(4));
+        assert_eq!(adjacent_review_page(&[2, 4], 3, true), Some(2));
+        assert_eq!(adjacent_review_page(&[2, 4], 5, false), Some(2));
+        assert_eq!(adjacent_review_page(&[2, 4], 5, true), Some(4));
+        assert_eq!(adjacent_review_page(&[2, 4], 2, false), Some(4));
+        assert_eq!(adjacent_review_page(&[], 1, false), None);
+    }
+
+    #[test]
     fn review_suggestions_follow_whole_caption_words() {
         assert_eq!(
-            suggested_kind(&review_spec("Date of birth", FieldKind::Text)),
+            suggested_kind(
+                &review_spec("Date of birth", FieldKind::Text),
+                viewer_core::Locale::EnUs
+            ),
             Some(FieldKind::Date)
         );
         assert_eq!(
-            suggested_kind(&review_spec("Signature of Member", FieldKind::Text)),
+            suggested_kind(
+                &review_spec("Signature of Member", FieldKind::Text),
+                viewer_core::Locale::EnUs
+            ),
             Some(FieldKind::VisualSignature)
         );
         assert_eq!(
-            suggested_kind(&review_spec("Total amount due", FieldKind::Multiline)),
+            suggested_kind(
+                &review_spec("Total amount due", FieldKind::Multiline),
+                viewer_core::Locale::EnUs
+            ),
             Some(FieldKind::Number)
         );
         // "Update" contains "date", but it is not the word "date".
         assert_eq!(
-            suggested_kind(&review_spec("Update notes", FieldKind::Text)),
+            suggested_kind(
+                &review_spec("Update notes", FieldKind::Text),
+                viewer_core::Locale::EnUs
+            ),
             None
         );
         // Identifiers are not amounts, even though they contain "number".
         assert_eq!(
-            suggested_kind(&review_spec("Phone number", FieldKind::Text)),
+            suggested_kind(
+                &review_spec("Phone number", FieldKind::Text),
+                viewer_core::Locale::EnUs
+            ),
             None
         );
         assert_eq!(
-            suggested_kind(&review_spec("Account number", FieldKind::Text)),
+            suggested_kind(
+                &review_spec("Account number", FieldKind::Text),
+                viewer_core::Locale::EnUs
+            ),
             None
         );
         // Only a reviewed plain text field gets a hint.
-        assert_eq!(suggested_kind(&review_spec("Date", FieldKind::Date)), None);
+        assert_eq!(
+            suggested_kind(
+                &review_spec("Date", FieldKind::Date),
+                viewer_core::Locale::EnUs
+            ),
+            None
+        );
         let mut confirmed = review_spec("Date", FieldKind::Text);
         confirmed.review = false;
-        assert_eq!(suggested_kind(&confirmed), None);
+        assert_eq!(suggested_kind(&confirmed, viewer_core::Locale::EnUs), None);
+        // Spanish captions use the same suggestion rules when the panel is
+        // Spanish.
+        assert_eq!(
+            suggested_kind(
+                &review_spec("Fecha de nacimiento", FieldKind::Text),
+                viewer_core::Locale::EsEs
+            ),
+            Some(FieldKind::Date)
+        );
+        assert_eq!(
+            suggested_kind(
+                &review_spec("Firma del socio", FieldKind::Text),
+                viewer_core::Locale::EsEs
+            ),
+            Some(FieldKind::VisualSignature)
+        );
+        assert_eq!(
+            suggested_kind(
+                &review_spec("Importe total", FieldKind::Text),
+                viewer_core::Locale::EsEs
+            ),
+            Some(FieldKind::Number)
+        );
     }
 
     #[test]

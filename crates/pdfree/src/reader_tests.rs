@@ -2373,13 +2373,19 @@ fn wait(state: &mut State, ui: &AppWindow, condition: impl Fn(&State, &AppWindow
         }
         assert!(
             Instant::now() < deadline,
-            "Reader flow timed out: {} / {} / {} / page {} / form {} / forms: {}",
+            "Reader flow timed out: {} / {} / {} / page {} / form {} / forms: {} / browser: {} / checked {} / selected {} / records {} / mode {} / review {}",
             ui.get_status(),
             ui.get_search_status(),
             ui.get_file_message(),
             state.viewport.current_page,
             ui.get_form_name(),
-            ui.get_form_status()
+            ui.get_form_status(),
+            ui.get_form_browser_summary(),
+            ui.get_form_browser_checked(),
+            ui.get_form_selected(),
+            state.forms.records.values().flatten().count(),
+            ui.get_form_mode(),
+            ui.get_form_review_count()
         );
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -5905,15 +5911,16 @@ fn review_queue_suggests_types_and_confirms_high_confidence_fields() {
     wait(&mut state.borrow_mut(), &ui, |_, u| {
         u.get_form_name() == "member_signature"
     });
-    // One edit confirms the high-score field and leaves the rest.
+    // A pending draft is saved first. The high-confidence batch must replay
+    // after Changed clears browser_loaded, not fail with a loading warning.
+    ui.invoke_form_select(index("generic_field"));
+    ui.set_form_value("saved draft".into());
     ui.invoke_action("form-confirm-high".into());
     wait(&mut state.borrow_mut(), &ui, |s, u| {
         !u.get_file_busy()
-            && s.forms
-                .records
-                .values()
-                .flatten()
-                .any(|f| f.spec.name == "generic_field" && !f.spec.review)
+            && s.forms.records.values().flatten().any(|f| {
+                f.spec.name == "generic_field" && !f.spec.review && f.value.text() == "saved draft"
+            })
             && s.forms
                 .records
                 .values()
@@ -7482,6 +7489,111 @@ fn browser_applies_deferred_selection_and_focus_when_file_busy_clears() {
     assert!(ui.get_form_selected());
     assert_eq!(ui.get_form_name(), "full_name");
     assert_eq!(ui.get_form_browser_focus_row(), target_row);
+}
+
+#[test]
+fn browser_focus_returns_to_the_list_when_a_form_load_or_save_fails() {
+    let (window, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    // Unload page 1 so selecting the target needs a page read that can fail.
+    state.borrow_mut().form_refresh(&ui, &[1]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&0)
+    });
+    state.borrow_mut().action(&ui, "form-browser-refresh");
+    let target = browser_field_rows(&ui)
+        .into_iter()
+        .find(|row| row.name == "full_name")
+        .expect("the unloaded target row");
+    assert_eq!(target.page, 0);
+    let model = ui.get_form_browser_rows();
+    let target_row = (0..model.row_count())
+        .find(|index| {
+            model
+                .row_data(*index)
+                .is_some_and(|row| row.kind == 1 && row.name == "full_name")
+        })
+        .expect("the target row index") as i32;
+    let mut buffer = vec![slint::Rgb8Pixel::default(); 1180 * 850];
+    let mut settle = || {
+        ui.window().request_redraw();
+        window.draw_if_needed(|renderer| {
+            renderer.render(&mut buffer, 1180);
+        });
+        slint::platform::update_timers_and_animations();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    ui.set_form_browser_scroll_y(0.);
+    settle();
+    ui.invoke_focus_browser_row(target_row);
+    for _ in 0..20 {
+        settle();
+        if ui.get_form_browser_focus_row() == target_row {
+            break;
+        }
+    }
+    assert_eq!(ui.get_form_browser_focus_row(), target_row);
+
+    let document = state.borrow().document.document;
+    let operation = state.borrow().editor.operation;
+    // A form page read fails as ReaderError. The rebuilt row delegates lose
+    // focus; the pending request must put keyboard focus back on the row.
+    ui.invoke_form_browser_select(target.page, target.field, target.widget);
+    for _ in 0..5 {
+        settle();
+    }
+    ui.invoke_focus_document();
+    for _ in 0..5 {
+        settle();
+    }
+    assert_eq!(ui.get_form_browser_focus_row(), -1);
+    let page_error = Event::ReaderError {
+        document,
+        operation: "forms",
+        page: Some(target.page as usize),
+        message: "Could not read the page.".into(),
+    };
+    assert!(state.borrow_mut().form_event(&ui, &page_error));
+    for _ in 0..20 {
+        settle();
+        if ui.get_form_browser_focus_row() == target_row {
+            break;
+        }
+    }
+    assert_eq!(
+        ui.get_form_browser_focus_row(),
+        target_row,
+        "a failed page load must put keyboard focus back in the list"
+    );
+
+    // A failed form save reports FileError. It must restore focus the same
+    // way.
+    ui.invoke_form_browser_select(target.page, target.field, target.widget);
+    for _ in 0..5 {
+        settle();
+    }
+    ui.invoke_focus_document();
+    for _ in 0..5 {
+        settle();
+    }
+    assert_eq!(ui.get_form_browser_focus_row(), -1);
+    let save_error = Event::FileError {
+        document,
+        operation,
+        message: "The save failed.".into(),
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &save_error));
+    for _ in 0..20 {
+        settle();
+        if ui.get_form_browser_focus_row() == target_row {
+            break;
+        }
+    }
+    assert_eq!(
+        ui.get_form_browser_focus_row(),
+        target_row,
+        "a failed form save must put keyboard focus back in the list"
+    );
 }
 
 #[test]
