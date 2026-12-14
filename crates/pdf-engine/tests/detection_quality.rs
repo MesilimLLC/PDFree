@@ -229,8 +229,14 @@ fn fixture(index: usize) -> (PathBuf, Vec<(TextRect, FieldKind)>) {
             *r = transform(*r, angle, width / 2., height / 2.);
         }
     }
+    // Rust tests run in parallel in one process, so a pid and case index
+    // are not unique across test functions.
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
     let path = std::env::temp_dir().join(format!(
-        "pdfree-qualification-{}-{index}.pdf",
+        "pdfree-qualification-{}-{index}-{stamp}.pdf",
         std::process::id()
     ));
     assert!(!path.exists());
