@@ -302,6 +302,9 @@ impl State {
             }
             "find" => {
                 if ui.get_ready() {
+                    // The shortcut moves focus out of the browser. A delayed
+                    // row restore must not take it back from Search.
+                    self.form_browser_focus_left();
                     ui.set_search_visible(true);
                     ui.invoke_focus_search();
                 }

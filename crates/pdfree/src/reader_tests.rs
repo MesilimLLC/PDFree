@@ -7495,23 +7495,23 @@ fn browser_applies_deferred_selection_and_focus_when_file_busy_clears() {
 fn browser_focus_returns_to_the_list_when_a_form_load_or_save_fails() {
     let (window, ui, state) = browser_three_field_form(false);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
-    // Unload page 1 so selecting the target needs a page read that can fail.
-    state.borrow_mut().form_refresh(&ui, &[1]);
+    // Unload page 2 so selecting the target needs a page read that can fail.
+    state.borrow_mut().form_refresh(&ui, &[0]);
     wait(&mut state.borrow_mut(), &ui, |s, _| {
-        !s.forms.records.contains_key(&0)
+        !s.forms.records.contains_key(&1)
     });
     state.borrow_mut().action(&ui, "form-browser-refresh");
     let target = browser_field_rows(&ui)
         .into_iter()
-        .find(|row| row.name == "full_name")
+        .find(|row| row.name == "member_phone")
         .expect("the unloaded target row");
-    assert_eq!(target.page, 0);
+    assert_eq!(target.page, 1);
     let model = ui.get_form_browser_rows();
     let target_row = (0..model.row_count())
         .find(|index| {
             model
                 .row_data(*index)
-                .is_some_and(|row| row.kind == 1 && row.name == "full_name")
+                .is_some_and(|row| row.kind == 1 && row.name == "member_phone")
         })
         .expect("the target row index") as i32;
     let mut buffer = vec![slint::Rgb8Pixel::default(); 1180 * 850];
@@ -7533,6 +7533,32 @@ fn browser_focus_returns_to_the_list_when_a_form_load_or_save_fails() {
         }
     }
     assert_eq!(ui.get_form_browser_focus_row(), target_row);
+    let lose_focused_row = || {
+        // Keep another field so the rebuild destroys only the target row.
+        ui.set_form_browser_query("Full name".into());
+        state.borrow_mut().action(&ui, "form-browser-refresh");
+        let names = browser_field_rows(&ui)
+            .into_iter()
+            .map(|row| row.name.to_string())
+            .collect::<Vec<_>>();
+        assert!(names.iter().any(|name| name == "full_name"));
+        assert!(
+            !names.iter().any(|name| name == "member_phone"),
+            "the target row must leave the model"
+        );
+    };
+    let show_all_rows = || {
+        ui.set_form_browser_query("".into());
+        state.borrow_mut().action(&ui, "form-browser-refresh");
+        let names = browser_field_rows(&ui)
+            .into_iter()
+            .map(|row| row.name.to_string())
+            .collect::<Vec<_>>();
+        assert!(
+            names.iter().any(|name| name == "member_phone"),
+            "the target row must return to the model"
+        );
+    };
 
     let document = state.borrow().document.document;
     let operation = state.borrow().editor.operation;
@@ -7542,11 +7568,24 @@ fn browser_focus_returns_to_the_list_when_a_form_load_or_save_fails() {
     for _ in 0..5 {
         settle();
     }
-    ui.invoke_focus_document();
+    // Remove the focused row from the list, as a real rebuild does. The old
+    // delegate is destroyed and takes its keyboard focus with it.
+    lose_focused_row();
     for _ in 0..5 {
         settle();
     }
-    assert_eq!(ui.get_form_browser_focus_row(), -1);
+    assert_ne!(
+        ui.get_form_browser_focus_row(),
+        target_row,
+        "the removed row must lose keyboard focus"
+    );
+    // Put the row back while the page read is still pending. Only the failure
+    // may move focus back to the target row.
+    show_all_rows();
+    for _ in 0..5 {
+        settle();
+    }
+    assert_ne!(ui.get_form_browser_focus_row(), target_row);
     let page_error = Event::ReaderError {
         document,
         operation: "forms",
@@ -7572,11 +7611,20 @@ fn browser_focus_returns_to_the_list_when_a_form_load_or_save_fails() {
     for _ in 0..5 {
         settle();
     }
-    ui.invoke_focus_document();
+    lose_focused_row();
     for _ in 0..5 {
         settle();
     }
-    assert_eq!(ui.get_form_browser_focus_row(), -1);
+    assert_ne!(
+        ui.get_form_browser_focus_row(),
+        target_row,
+        "the removed row must lose keyboard focus"
+    );
+    show_all_rows();
+    for _ in 0..5 {
+        settle();
+    }
+    assert_ne!(ui.get_form_browser_focus_row(), target_row);
     let save_error = Event::FileError {
         document,
         operation,
@@ -7597,7 +7645,7 @@ fn browser_focus_returns_to_the_list_when_a_form_load_or_save_fails() {
 }
 
 #[test]
-fn browser_focus_pending_does_not_take_focus_back_after_the_user_leaves() {
+fn browser_focus_does_not_return_after_tab_or_a_shortcut_and_a_failure() {
     let (window, ui, state) = browser_three_field_form(false);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
     // Unload page 1 so the target must arrive from a later Forms event.
@@ -7638,15 +7686,14 @@ fn browser_focus_pending_does_not_take_focus_back_after_the_user_leaves() {
         }
     }
     assert_eq!(ui.get_form_browser_focus_row(), target_row);
+    let document = state.borrow().document.document;
+    let operation = state.borrow().editor.operation;
 
-    // The target waits for its page. A user who moves to another control
-    // cancels the delayed restore.
+    // The target waits for its page. A user who tabs to another control
+    // cancels the delayed restore, even when the page read then fails.
     ui.invoke_form_browser_select(target.page, target.field, target.widget);
     press_key(&ui, Key::Tab.into());
     press_key(&ui, Key::Tab.into());
-    wait(&mut state.borrow_mut(), &ui, |_, u| {
-        u.get_form_selected() && u.get_form_name() == "full_name"
-    });
     for _ in 0..20 {
         settle();
     }
@@ -7654,6 +7701,66 @@ fn browser_focus_pending_does_not_take_focus_back_after_the_user_leaves() {
         ui.get_form_browser_focus_row(),
         target_row,
         "a delayed focus restore must not take focus from the user"
+    );
+    let page_error = Event::ReaderError {
+        document,
+        operation: "forms",
+        page: Some(target.page as usize),
+        message: "Could not read the page.".into(),
+    };
+    assert!(state.borrow_mut().form_event(&ui, &page_error));
+    for _ in 0..20 {
+        settle();
+    }
+    assert_ne!(
+        ui.get_form_browser_focus_row(),
+        target_row,
+        "a failed page read must not take focus from the user"
+    );
+
+    // Find moves focus to Search. A failed save must not put it back in the
+    // browser after the user leaves.
+    ui.invoke_focus_browser_row(target_row);
+    for _ in 0..20 {
+        settle();
+        if ui.get_form_browser_focus_row() == target_row {
+            break;
+        }
+    }
+    assert_eq!(ui.get_form_browser_focus_row(), target_row);
+    ui.invoke_form_browser_select(target.page, target.field, target.widget);
+    for _ in 0..5 {
+        settle();
+    }
+    ui.invoke_action("find".into());
+    for _ in 0..10 {
+        settle();
+    }
+    assert!(ui.get_search_visible());
+    assert_ne!(
+        ui.get_form_browser_focus_row(),
+        target_row,
+        "the Find shortcut must take focus out of the browser"
+    );
+    // Prove Search owns the keyboard before the failure, then prove it still
+    // owns it after the failure.
+    press_key(&ui, "x".into());
+    assert_eq!(ui.get_search_query(), "x");
+    let save_error = Event::FileError {
+        document,
+        operation,
+        message: "The save failed.".into(),
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &save_error));
+    for _ in 0..20 {
+        settle();
+    }
+    press_key(&ui, "y".into());
+    assert_eq!(ui.get_search_query(), "xy");
+    assert_ne!(
+        ui.get_form_browser_focus_row(),
+        target_row,
+        "a failed save must not take focus from Search"
     );
 }
 
