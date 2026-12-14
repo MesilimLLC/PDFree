@@ -661,6 +661,46 @@ fn a_check_request_from_a_stale_revision_is_answered_so_the_ui_can_retry() {
 }
 
 #[test]
+fn form_pages_delivers_sixteen_active_pages_and_a_review_page() {
+    let e = Engine::spawn(1);
+    e.open(
+        1,
+        1,
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/office.pdf"),
+    );
+    wait(&e, |v| matches!(v, Event::Opened { .. }));
+    let fields = (0..17)
+        .map(|page| {
+            let mut spec = field(FieldKind::Text, &format!("page_{page}_field"), 40.);
+            spec.page = page;
+            spec.review = page == 16;
+            spec
+        })
+        .collect();
+    assert!(e.edit(1, 0, 1, 2, EditCommand::Form(FormEdit::Create(fields))));
+    let revision = changed(&e);
+    e.form_pages(1, revision, (0..17).collect());
+    let mut pages = std::collections::BTreeSet::new();
+    while pages.len() < 17 {
+        match e
+            .events
+            .recv_timeout(Duration::from_secs(30))
+            .expect("engine event")
+        {
+            Event::Forms { page, .. } => {
+                pages.insert(page);
+            }
+            Event::ReaderError { message, .. } => panic!("{message}"),
+            _ => {}
+        }
+    }
+    assert_eq!(
+        pages.into_iter().collect::<Vec<_>>(),
+        (0..17).collect::<Vec<_>>()
+    );
+}
+
+#[test]
 fn a_values_request_from_a_stale_revision_is_answered_so_the_ui_can_retry() {
     let e = Engine::spawn(1);
     e.open(

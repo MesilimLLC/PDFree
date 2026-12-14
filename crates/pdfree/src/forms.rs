@@ -24,6 +24,10 @@ const FORM_SEARCH_DELAY: Duration = Duration::from_millis(150);
 // that ConfirmAll and DeleteMany enforce.
 const MAX_BATCH_FIELDS: usize = pdf_engine::MAX_FORM_BATCH_FIELDS;
 
+// The form request keeps the active layout, a pending browser target, and the
+// review page in one batch. The engine budget has room for all three.
+const MAX_ACTIVE_FORM_PAGES: usize = pdf_engine::MAX_ACTIVE_FORM_PAGES;
+
 /// Pick the next or previous review page. When the current page is not in the
 /// queue, choose by document order and wrap at the ends.
 fn adjacent_review_page(pages: &[usize], current: usize, previous: bool) -> Option<usize> {
@@ -831,6 +835,12 @@ pub(crate) struct Forms {
     browser_focus_pending: Option<FieldRef>,
     // When the next search rebuild is due. Typing moves the deadline.
     search_deadline: Option<Instant>,
+}
+impl Forms {
+    #[cfg(test)]
+    pub(super) fn test_wanted(&self) -> &[usize] {
+        &self.wanted
+    }
 }
 impl State {
     pub(super) fn reset_forms(&mut self, ui: &AppWindow) {
@@ -4380,24 +4390,17 @@ impl State {
         }
         let pending_page = self.forms.pending.as_ref().map(|pending| pending.page);
         let selected_page = self.forms.selected.map(|id| id.page);
-        let mut wanted = pages.iter().copied().take(16).collect::<Vec<_>>();
-        // A pending browser target must keep its slot. A review front may need
-        // room too, so remove a page that is neither selected nor pending. If
-        // all 16 slots are active, the last one yields; the engine cannot
-        // request more pages in one batch.
+        let mut wanted = pages
+            .iter()
+            .copied()
+            .take(MAX_ACTIVE_FORM_PAGES)
+            .collect::<Vec<_>>();
+        // The active layout, a pending browser target, and the review page can
+        // be three different pages. The engine request has room for all of
+        // them, so an active page does not lose its records and overlays.
         if let Some(page) = pending_page
             && !wanted.contains(&page)
         {
-            if wanted.len() >= 16 {
-                if let Some(index) = wanted
-                    .iter()
-                    .rposition(|candidate| Some(*candidate) != selected_page)
-                {
-                    wanted.remove(index);
-                } else {
-                    wanted.pop();
-                }
-            }
             wanted.push(page);
         }
         // A review continuation can point at a page outside the active view.
@@ -4406,17 +4409,10 @@ impl State {
         if let Some(front) = self.forms.review_pages.front().copied() {
             if let Some(index) = wanted.iter().position(|page| *page == front) {
                 wanted.remove(index);
-            } else if wanted.len() >= 16 {
-                if let Some(index) = wanted.iter().rposition(|candidate| {
-                    Some(*candidate) != selected_page && Some(*candidate) != pending_page
-                }) {
-                    wanted.remove(index);
-                } else {
-                    wanted.pop();
-                }
             }
             wanted.insert(0, front);
         }
+        debug_assert!(wanted.len() <= pdf_engine::MAX_FORM_PAGES);
         if wanted != self.forms.wanted {
             self.remember_values();
             self.forms

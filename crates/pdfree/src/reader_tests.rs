@@ -5801,6 +5801,129 @@ fn field_browser_deletes_checked_fields_in_one_undo_and_advances_review() {
 }
 
 #[test]
+fn form_refresh_keeps_sixteen_active_pages_beside_the_review_page() {
+    let (_, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    let field = |page: usize, review: bool| {
+        let id = viewer_core::FieldRef {
+            field: 1000 + page as i32,
+            widget: 1000 + page as i32,
+            page,
+        };
+        viewer_core::FormField {
+            id,
+            spec: viewer_core::FieldSpec {
+                page,
+                name: format!("page_{page}_field").into(),
+                label: format!("Page {} field", page + 1).into(),
+                kind: viewer_core::FieldKind::Text,
+                rect: viewer_core::TextRect {
+                    left: 40.,
+                    top: 40.,
+                    right: 240.,
+                    bottom: 66.,
+                },
+                required: false,
+                read_only: false,
+                options: vec![],
+                group: String::new(),
+                review,
+                date_format: "YYYY-MM-DD".into(),
+                number_format: "1,234.56".into(),
+                currency: String::new(),
+                decimals: 2,
+            },
+            value: viewer_core::FormValue::Text(String::new()),
+            export_values: Vec::new(),
+            export_value: String::new(),
+            editable: true,
+            signable: false,
+            authorable: true,
+            reason: String::new(),
+            detection: None,
+            password: false,
+            multi_select: false,
+        }
+    };
+    let review = {
+        let mut state = state.borrow_mut();
+        for page in 0..16 {
+            state.forms.records.insert(page, vec![field(page, false)]);
+        }
+        let review = field(16, true);
+        state.forms.browser.insert(review.id, review.clone());
+        review
+    };
+    // Pages 0..15 are the 16 active pages. Page 16 is the review page outside
+    // the active batch. Both the request and the records must keep all of them.
+    state.borrow_mut().action(&ui, "form-review");
+    state
+        .borrow_mut()
+        .form_refresh(&ui, &(0..16).collect::<Vec<_>>());
+
+    {
+        let state = state.borrow();
+        let wanted = state.forms.test_wanted();
+        assert_eq!(wanted.first(), Some(&16), "the review page loads first");
+        assert_eq!(wanted.len(), 17);
+        for page in 0..16 {
+            assert!(
+                wanted.contains(&page),
+                "active page {page} must stay in the request"
+            );
+            assert!(
+                state.forms.records.contains_key(&page),
+                "active page {page} must keep its form records"
+            );
+        }
+    }
+    let surfaces = ui.get_form_surfaces();
+    assert_eq!(surfaces.row_count(), 16);
+    assert!(
+        surfaces
+            .iter()
+            .any(|surface| surface.label == "Page 16 field"),
+        "the last active page must keep its form overlay"
+    );
+
+    // Loading the review page must add its fields without evicting an active
+    // page. The page event rebuilds the overlay model.
+    let (document, revision) = {
+        let state = state.borrow();
+        (state.document.document, state.editor.revision)
+    };
+    assert!(state.borrow_mut().form_event(
+        &ui,
+        &Event::Forms {
+            document,
+            revision,
+            page: 16,
+            fields: vec![review],
+        }
+    ));
+    let surfaces = ui.get_form_surfaces();
+    assert_eq!(surfaces.row_count(), 17);
+    for page in 0..16 {
+        assert!(
+            state.borrow().forms.records.contains_key(&page),
+            "active page {page} must survive the review page load"
+        );
+    }
+    assert!(
+        surfaces
+            .iter()
+            .any(|surface| surface.label == "Page 16 field"),
+        "the active page overlay must survive the review page load"
+    );
+    assert!(
+        surfaces
+            .iter()
+            .any(|surface| surface.label == "Page 17 field"),
+        "the review page overlay must load"
+    );
+}
+
+#[test]
 fn review_queue_suggests_types_and_confirms_high_confidence_fields() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {

@@ -4,8 +4,12 @@
 /// Maximum number of pages a document may have before being rejected.
 pub const MAX_PAGES: usize = 1_000_000;
 
-/// Maximum number of pages requested in a single forms query.
-pub const MAX_FORM_PAGES: usize = 16;
+/// Maximum number of pages the reader lays out at once.
+pub const MAX_ACTIVE_FORM_PAGES: usize = 16;
+
+/// Maximum number of pages requested in a single forms query. Two spare slots
+/// keep a pending target and the review page beside the active layout.
+pub const MAX_FORM_PAGES: usize = MAX_ACTIVE_FORM_PAGES + 2;
 
 /// Maximum number of form problems one completion check reports. The list is
 /// meant for a person to work through, so a longer tail adds no value and
