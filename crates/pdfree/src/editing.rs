@@ -140,8 +140,7 @@ impl State {
         ui.set_note_visible(false);
         ui.set_note_placement(false);
         ui.set_motion_settings_visible(false);
-        ui.set_motion_return_more(false);
-        ui.set_motion_return_find(false);
+        ui.invoke_clear_motion_return();
         ui.set_help_title("".into());
         ui.set_rename_active(false);
         ui.invoke_focus_modal();

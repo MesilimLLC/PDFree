@@ -653,6 +653,11 @@ export component AppWindow inherits Window {
         root.motion-return-more = root.deck-from-more;
         root.motion-return-find = root.deck-from-find;
     }
+    public function clear-motion-return() {
+        root.motion-return-toolbar = false;
+        root.motion-return-more = false;
+        root.motion-return-find = false;
+    }
     function dismiss-help() {
         root.help-title = "";
         root.missing-recent = "";
@@ -662,9 +667,7 @@ export component AppWindow inherits Window {
             else if root.motion-return-more { more-btn.focus-button(); }
             else if root.motion-return-find && root.search-visible { root.focus-search(); }
             else { root.focus-document(); }
-            root.motion-return-toolbar = false;
-            root.motion-return-more = false;
-            root.motion-return-find = false;
+            root.clear-motion-return();
         } else {
             root.dismiss-deck();
         }
