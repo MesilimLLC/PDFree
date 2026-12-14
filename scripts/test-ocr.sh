@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Install a private Tesseract with the pinned English model and run the OCR
-# tests. Supported on Linux x86_64/aarch64 and macOS x86_64/arm64.
+# Install a private Tesseract with the pinned English and Spanish models and
+# run the OCR tests. Supported on Linux x86_64/aarch64 and macOS x86_64/arm64.
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -70,31 +70,34 @@ elif [[ ! -d "$ocr_dir/tessdata/configs" ]]; then
 fi
 
 command -v python3 >/dev/null || { echo 'python3 is required.' >&2; exit 1; }
-read -r model_url model_sha tsv_sha < <(python3 - "$lock" <<'PY'
+while IFS=$'\t' read -r model_name model_code model_url model_sha; do
+    model="$ocr_dir/tessdata/$model_code.traineddata"
+    have=
+    if [[ -f "$model" ]]; then
+        have=$(hash_file "$model")
+    fi
+    if [[ "$have" != "$model_sha" ]]; then
+        echo "Downloading the pinned $model_name OCR model..."
+        command -v curl >/dev/null || { echo 'curl is required.' >&2; exit 1; }
+        curl -LfsS "$model_url" -o "$model"
+        have=$(hash_file "$model")
+    fi
+    if [[ "$have" != "$model_sha" ]]; then
+        echo "$model_name model checksum mismatch: $model" >&2
+        exit 1
+    fi
+done < <(python3 - "$lock" <<'PY'
 import json, sys
 lock = json.load(open(sys.argv[1]))
-print(
-    lock["english"]["url"],
-    lock["english"]["sha256"].lower(),
-    lock["runtime_files"]["tessdata/configs/tsv"].lower(),
-)
+for key, code in (("english", "eng"), ("spanish", "spa")):
+    print(key.title(), code, lock[key]["url"], lock[key]["sha256"].lower(), sep="\t")
 PY
 )
-model="$ocr_dir/tessdata/eng.traineddata"
-have=
-if [[ -f "$model" ]]; then
-    have=$(hash_file "$model")
-fi
-if [[ "$have" != "$model_sha" ]]; then
-    echo "Downloading the pinned English OCR model..."
-    command -v curl >/dev/null || { echo 'curl is required.' >&2; exit 1; }
-    curl -LfsS "$model_url" -o "$model"
-    have=$(hash_file "$model")
-fi
-if [[ "$have" != "$model_sha" ]]; then
-    echo "English model checksum mismatch: $model" >&2
-    exit 1
-fi
+tsv_sha=$(python3 - "$lock" <<'PY'
+import json, sys
+print(json.load(open(sys.argv[1]))["runtime_files"]["tessdata/configs/tsv"].lower())
+PY
+)
 if [[ ! -f "$ocr_dir/tessdata/configs/tsv" ]]; then
     echo "Missing the tsv config in $ocr_dir/tessdata/configs." >&2
     exit 1
