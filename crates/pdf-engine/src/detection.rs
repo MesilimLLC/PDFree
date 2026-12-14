@@ -41,27 +41,36 @@ struct PageInput {
     blocked: Vec<TextRect>,
     name_prefix: String,
 }
+fn language_model(language: &str) -> Option<(&'static str, &'static str)> {
+    match language {
+        "eng" => Some(("English", "eng")),
+        "spa" => Some(("Spanish", "spa")),
+        _ => None,
+    }
+}
+fn ocr_model(
+    dir: &std::path::Path,
+    language: &str,
+) -> Result<(&'static str, &'static str, PathBuf)> {
+    let (name, code) = language_model(language).ok_or("Unknown OCR language.")?;
+    Ok((name, code, dir.join(format!("tessdata/{code}.traineddata"))))
+}
 struct ActiveWorker {
     page: usize,
     receiver: Receiver<Result<Vec<DetectedField>>>,
     handle: JoinHandle<()>,
 }
 pub(crate) struct Detection {
-    pub document: u64,
-    pub revision: u64,
-    pub operation: u64,
-    pub generation: u64,
-    pub total: usize,
-    pub processed: usize,
-    pub cached_pages: usize,
-    pub fresh: HashMap<usize, Vec<DetectedField>>,
+    language: String,
+    processed: usize,
+    cached_pages: usize,
+    fresh: HashMap<usize, Vec<DetectedField>>,
     pages: VecDeque<usize>,
     cached: HashMap<usize, Vec<DetectedField>>,
     name_seed: u128,
     active: Vec<ActiveWorker>,
     cancel: Arc<AtomicBool>,
-    pub found: Vec<DetectedField>,
-    named: bool,
+    found: Vec<DetectedField>,
 }
 impl Drop for Detection {
     fn drop(&mut self) {
@@ -72,35 +81,28 @@ impl Drop for Detection {
     }
 }
 impl Detection {
-    pub fn new(
-        document: u64,
-        revision: u64,
-        operation: u64,
-        generation: u64,
-        pages: Vec<usize>,
-    ) -> Result<Self> {
-        if pages.is_empty() || pages.len() > crate::constants::MAX_DETECTION_PAGES {
-            return Err("Detect 1–100 pages per run; use page ranges for larger documents.".into());
+    pub fn new(pages: Vec<usize>, language: String) -> Result<Self> {
+        if pages.is_empty() || pages.len() > crate::constants::DETECTION_CHUNK_PAGES {
+            return Err("A detection chunk must contain 1–100 pages.".into());
+        }
+        if language_model(&language).is_none() {
+            return Err("Unknown OCR language.".into());
         }
         Ok(Self {
-            document,
-            revision,
-            operation,
-            generation,
-            total: pages.len(),
+            language,
             processed: 0,
             cached_pages: 0,
             fresh: HashMap::new(),
             pages: pages.into(),
             cached: HashMap::new(),
+            // The seed only separates names within a run. A clock before the
+            // UNIX epoch must not block detection.
             name_seed: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .map_err(err)?
-                .as_nanos(),
+                .map_or(0, |duration| duration.as_nanos()),
             active: Vec::new(),
             cancel: Arc::new(AtomicBool::new(false)),
             found: vec![],
-            named: false,
         })
     }
     /// Page results from an earlier unchanged source file. The coordinator
@@ -145,10 +147,11 @@ impl Detection {
             )?;
             let (sender, receiver) = mpsc::sync_channel(1);
             let cancel = self.cancel.clone();
+            let language = self.language.clone();
             let handle = thread::Builder::new()
                 .name(format!("pdf-form-recognition-{page}"))
                 .spawn(move || {
-                    let result = recognize(input, &cancel);
+                    let result = recognize(input, &cancel, &language);
                     let _ = sender.send(result);
                 })
                 .map_err(err)?;
@@ -158,36 +161,7 @@ impl Detection {
                 handle,
             });
         }
-        if !self.active.is_empty() || !self.pages.is_empty() {
-            return Ok(false);
-        }
-        if !self.named {
-            // Candidates use clear page-and-label names. Keep them unique
-            // against fields that are already in the form, so a rerun on one
-            // page cannot merge with an unrelated existing field.
-            let mut used = Vec::new();
-            for page in 0..doc.page_count().map_err(err)? {
-                for field in crate::forms::page(doc, page as usize)? {
-                    used.push(field.spec.name);
-                }
-            }
-            // Recheck may have improved labels after the candidate pass.
-            // Regenerate names from final labels before enforcing uniqueness.
-            for field in &mut self.found {
-                field.spec.name =
-                    viewer_core::names::for_field(field.spec.page, &field.spec.label, &used);
-            }
-            clear_names(&mut self.found, &mut used);
-            self.found.sort_by(|a, b| {
-                a.spec
-                    .page
-                    .cmp(&b.spec.page)
-                    .then(a.spec.rect.top.total_cmp(&b.spec.rect.top))
-                    .then(a.spec.rect.left.total_cmp(&b.spec.rect.left))
-            });
-            self.named = true;
-        }
-        Ok(true)
+        Ok(self.active.is_empty() && self.pages.is_empty())
     }
     fn drain(&mut self) -> Result<()> {
         let mut first_error = None;
@@ -255,6 +229,165 @@ impl Detection {
         } else {
             Ok(())
         }
+    }
+}
+
+/// A detection request for any number of pages. The pages are recognized in
+/// chunks so each batch of workers and page results stays bounded, but the
+/// caller gets one result set, one review flow, and one edit. A cancelled or
+/// failed chunk still leaves the PDF unchanged.
+pub(crate) struct DetectionRun {
+    pub document: u64,
+    pub language: String,
+    pub revision: u64,
+    pub operation: u64,
+    pub generation: u64,
+    pub total: usize,
+    pub found: Vec<DetectedField>,
+    pub fresh: HashMap<usize, Vec<DetectedField>>,
+    pub cached_pages: usize,
+    pages: Vec<usize>,
+    next_page: usize,
+    cached: HashMap<usize, Vec<DetectedField>>,
+    current: Option<Detection>,
+    processed: usize,
+    cancelled: bool,
+}
+impl DetectionRun {
+    pub fn new(
+        document: u64,
+        revision: u64,
+        operation: u64,
+        generation: u64,
+        pages: Vec<usize>,
+        language: String,
+    ) -> Result<Self> {
+        if pages.is_empty() {
+            return Err("Select at least one page to detect fields.".into());
+        }
+        if language_model(&language).is_none() {
+            return Err("Unknown OCR language.".into());
+        }
+        Ok(Self {
+            document,
+            language,
+            revision,
+            operation,
+            generation,
+            total: pages.len(),
+            found: vec![],
+            fresh: HashMap::new(),
+            cached_pages: 0,
+            pages,
+            next_page: 0,
+            cached: HashMap::new(),
+            current: None,
+            processed: 0,
+            cancelled: false,
+        })
+    }
+    /// Page results from an earlier unchanged source file. The coordinator
+    /// supplies only results for revision 0, so edits cannot reuse them.
+    pub fn with_cache(mut self, cache: HashMap<usize, Vec<DetectedField>>) -> Self {
+        self.cached = cache;
+        self
+    }
+    pub fn cancel(&mut self) {
+        self.cancelled = true;
+        if let Some(job) = &self.current {
+            job.cancel();
+        }
+    }
+    pub fn processed(&self) -> usize {
+        self.processed + self.current.as_ref().map_or(0, |job| job.processed)
+    }
+    /// Advance the current chunk. Returns true after the last chunk is done
+    /// and all fields are combined. On error, completed page results stay in
+    /// `fresh` for the cache, but no fields are installed.
+    pub fn advance(&mut self, doc: &PdfDocument) -> Result<bool> {
+        if self.cancelled {
+            // A page can finish after cancel is set but before this call.
+            // Drain it into `fresh` so the coordinator can cache the work.
+            if let Some(mut job) = self.current.take() {
+                let _ = job.drain();
+                self.processed += job.processed;
+                self.fresh.extend(std::mem::take(&mut job.fresh));
+            }
+            return Err("Field detection cancelled; no fields were created.".into());
+        }
+        loop {
+            if self.current.is_none() && !self.start_next()? {
+                self.name_and_sort(doc)?;
+                return Ok(true);
+            }
+            let job = self.current.as_mut().expect("a detection chunk is active");
+            match job.advance(doc) {
+                Ok(false) => return Ok(false),
+                Ok(true) => {
+                    let mut job = self.current.take().expect("the chunk is active");
+                    self.processed += job.processed;
+                    self.cached_pages += job.cached_pages;
+                    self.fresh.extend(std::mem::take(&mut job.fresh));
+                    self.found.extend(std::mem::take(&mut job.found));
+                    if self.found.len() > crate::constants::MAX_DETECTION_FIELDS {
+                        return Err(
+                            "Detection exceeded 2,000 fields; narrow the page range.".into()
+                        );
+                    }
+                }
+                Err(message) => {
+                    let mut job = self.current.take().expect("the chunk is active");
+                    self.processed += job.processed;
+                    self.fresh.extend(std::mem::take(&mut job.fresh));
+                    return Err(message);
+                }
+            }
+        }
+    }
+    /// Assign clear names against the fields already in the document, then
+    /// sort the combined chunks. One pass covers the whole run, so naming does
+    /// not rescan the document once per chunk.
+    fn name_and_sort(&mut self, doc: &PdfDocument) -> Result<()> {
+        if self.found.is_empty() {
+            return Ok(());
+        }
+        let mut used = Vec::new();
+        for page in 0..doc.page_count().map_err(err)? {
+            for field in crate::forms::page(doc, page as usize)? {
+                used.push(field.spec.name);
+            }
+        }
+        // Recheck may have improved labels after the candidate pass.
+        // Regenerate names from final labels before enforcing uniqueness.
+        for field in &mut self.found {
+            field.spec.name =
+                viewer_core::names::for_field(field.spec.page, &field.spec.label, &used);
+        }
+        clear_names(&mut self.found, &mut used);
+        self.found.sort_by(|a, b| {
+            a.spec
+                .page
+                .cmp(&b.spec.page)
+                .then(a.spec.rect.top.total_cmp(&b.spec.rect.top))
+                .then(a.spec.rect.left.total_cmp(&b.spec.rect.left))
+        });
+        Ok(())
+    }
+    fn start_next(&mut self) -> Result<bool> {
+        if self.next_page >= self.pages.len() {
+            return Ok(false);
+        }
+        let end = (self.next_page + crate::constants::DETECTION_CHUNK_PAGES).min(self.pages.len());
+        let chunk = self.pages[self.next_page..end].to_vec();
+        self.next_page = end;
+        let mut cached = HashMap::new();
+        for page in &chunk {
+            if let Some(fields) = self.cached.remove(page) {
+                cached.insert(*page, fields);
+            }
+        }
+        self.current = Some(Detection::new(chunk, self.language.clone())?.with_cache(cached));
+        Ok(true)
     }
 }
 fn snapshot(doc: &PdfDocument, page: usize, name_prefix: String) -> Result<PageInput> {
@@ -493,8 +626,7 @@ impl Scratch {
                 std::process::id(),
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
-                    .map_err(err)?
-                    .as_nanos()
+                    .map_or(0, |elapsed| elapsed.as_nanos())
             ));
             match fs::create_dir(&path) {
                 Ok(()) => return Ok(Self(path)),
@@ -510,7 +642,13 @@ impl Drop for Scratch {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
-fn ocr(input: &PageInput, factor: u32, psm: &str, cancel: &AtomicBool) -> Result<Vec<Word>> {
+fn ocr(
+    input: &PageInput,
+    factor: u32,
+    psm: &str,
+    language: &str,
+    cancel: &AtomicBool,
+) -> Result<Vec<Word>> {
     let exe_dir = std::env::current_exe()
         .map_err(err)?
         .parent()
@@ -520,8 +658,11 @@ fn ocr(input: &PageInput, factor: u32, psm: &str, cancel: &AtomicBool) -> Result
         .map(PathBuf::from)
         .unwrap_or(exe_dir);
     let exe = dir.join("tesseract.exe");
-    if !exe.is_file() || !dir.join("tessdata/eng.traineddata").is_file() {
-        return Err("Offline English OCR is unavailable. Use the complete portable package, or place fields manually.".into());
+    let (name, code, model) = ocr_model(&dir, language)?;
+    if !exe.is_file() || !model.is_file() {
+        return Err(format!(
+            "Offline {name} OCR is unavailable. Use the complete portable package, or place fields manually."
+        ));
     }
     let scratch = Scratch::new()?;
     let image = scratch.0.join("page.png");
@@ -556,7 +697,7 @@ fn ocr(input: &PageInput, factor: u32, psm: &str, cancel: &AtomicBool) -> Result
         .arg(&output)
         .args([
             "-l",
-            "eng",
+            code,
             "--psm",
             psm,
             "--dpi",
@@ -852,6 +993,16 @@ fn caption_below(words: &[Word], r: TextRect) -> Option<(String, f32)> {
 /// "________ Address". A printed blank after the words means they name the
 /// next field on the row, not this one.
 fn right_caption(words: &[Word], r: TextRect, blanks: &[TextRect]) -> Option<String> {
+    right_caption_with_lines(words, r, blanks, &[])
+}
+/// A right caption must stop when any later answer area starts, including a
+/// vector underline that is not stored as an underscore blank.
+fn right_caption_with_lines(
+    words: &[Word],
+    r: TextRect,
+    blanks: &[TextRect],
+    open_lines: &[TextRect],
+) -> Option<String> {
     let mut same = words
         .iter()
         .filter(|w| {
@@ -867,7 +1018,7 @@ fn right_caption(words: &[Word], r: TextRect, blanks: &[TextRect]) -> Option<Str
     }
     // Underscore runs are stored separately from words. A following blank
     // on this line means the caption belongs to the next field.
-    let next_blank = blanks.iter().any(|blank| {
+    let next_blank = blanks.iter().chain(open_lines.iter()).any(|blank| {
         (blank.top - r.top).abs() < crate::constants::DIRECT_LABEL_VERTICAL_TOLERANCE
             && blank.left >= r.right - 1.
             && blank.left - r.left > crate::constants::DIRECT_LABEL_VERTICAL_TOLERANCE
@@ -899,12 +1050,37 @@ fn right_caption(words: &[Word], r: TextRect, blanks: &[TextRect]) -> Option<Str
     }
     Some(text)
 }
-fn signature_label(words: &[Word], r: TextRect) -> Option<(String, f32)> {
+fn signature_label(
+    words: &[Word],
+    r: TextRect,
+    blanks: &[TextRect],
+    open_lines: &[TextRect],
+) -> Option<(String, f32)> {
     // The line above a signature blank may be an unrelated date sentence.
-    // Only a caption that says "Signature" names the blank.
+    // Only a caption that says "Signature" names the blank. "Date of
+    // signature" and "Signature date" name a date, not a signature.
+    let named = signature_caption;
     caption_below(words, r)
-        .filter(|(text, _)| text.to_ascii_lowercase().contains("signature"))
+        .filter(|(text, _)| named(text))
         .map(|(text, _)| (text, 1.))
+        .or_else(|| {
+            right_caption_with_lines(words, r, blanks, open_lines)
+                .filter(|text| named(text))
+                .map(|text| (text, 1.))
+        })
+        .or_else(|| label(words, r, false, true).filter(|(text, _)| named(text)))
+}
+
+fn signature_caption(text: &str) -> bool {
+    let words = text
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect::<Vec<_>>();
+    words.iter().any(|word| word == "signature")
+        && !words
+            .iter()
+            .any(|word| matches!(word.as_str(), "date" | "dated"))
 }
 /// A caption made only of function words ("FOR") or ending in a form of
 /// "be" or "have" ("cash is") is a sentence fragment, not a field name.
@@ -1478,18 +1654,22 @@ fn has_body_text(words: &[Word], r: TextRect) -> bool {
     })
 }
 
-fn word_blocks(word: &Word, r: TextRect, ignore_short_ocr: bool) -> bool {
+fn word_blocks(word: &Word, r: TextRect, ignore_ocr_noise: bool) -> bool {
     let touches = overlap(word.rect, r) > crate::constants::WORD_OVERLAP_THRESHOLD
         || overlap(r, word.rect) > crate::constants::WORD_OVERLAP_THRESHOLD;
     // An empty scanned checkbox often OCRs as a short token such as "[]_",
     // "(1)" or "to". Such a token is the box itself, not a value.
     let token_width = word.rect.right - word.rect.left;
     let shape_width = r.right - r.left;
-    let noise = ignore_short_ocr
-        && word.confidence < crate::constants::CHECKBOX_OCR_NOISE_CONFIDENCE
-        && word.text.chars().filter(|c| c.is_alphanumeric()).count()
-            <= crate::constants::MAX_CHECKBOX_OCR_CHARS
-        && token_width <= shape_width * crate::constants::CHECKBOX_OCR_WIDTH_FACTOR;
+    // OCR can merge a box and its option text into a wide, symbol-only token
+    // such as "[_]". It is still scan noise, not a caption.
+    let symbol_only = !word.text.chars().any(char::is_alphanumeric);
+    let noise = ignore_ocr_noise
+        && (symbol_only
+            || (word.confidence < crate::constants::CHECKBOX_OCR_NOISE_CONFIDENCE
+                && word.text.chars().filter(|c| c.is_alphanumeric()).count()
+                    <= crate::constants::MAX_CHECKBOX_OCR_CHARS
+                && token_width <= shape_width * crate::constants::CHECKBOX_OCR_WIDTH_FACTOR));
     touches && !noise
 }
 #[derive(Clone, Copy)]
@@ -1880,23 +2060,67 @@ fn explicit_radio_group(words: &[Word], r: TextRect, prefix: &str) -> Option<Str
     words
         .iter()
         .filter(|word| {
-            let header = word.text.to_ascii_lowercase();
-            (header.contains("select one")
-                || header.contains("choose one")
-                || ((header == "select" || header == "choose")
-                    && words.iter().any(|next| {
-                        next.text.eq_ignore_ascii_case("one")
-                            && (next.rect.top - word.rect.top).abs()
-                                < crate::constants::RADIO_GROUP_TOP_DIFF
-                            && next.rect.left >= word.rect.right
-                            && next.rect.left - word.rect.right
-                                < crate::constants::RADIO_GROUP_LEFT_MAX
-                    })))
+            radio_cue_is_single_choice(words, word)
                 && word.rect.bottom <= r.top + crate::constants::RADIO_GROUP_TOP_DIFF
                 && r.top - word.rect.bottom < crate::constants::RADIO_GROUP_TOP_MAX
         })
         .min_by(|a, b| (r.top - a.rect.bottom).total_cmp(&(r.top - b.rect.bottom)))
         .map(|word| format!("{}_group_{}", prefix, word.rect.top.round() as i32))
+}
+
+fn radio_cue_token(word: &Word) -> String {
+    word.text
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .to_ascii_lowercase()
+}
+
+/// The nearest word to the right on the same line.
+fn radio_cue_next<'a>(words: &'a [Word], after: &Word) -> Option<&'a Word> {
+    words
+        .iter()
+        .filter(|next| {
+            (next.rect.top - after.rect.top).abs() < crate::constants::RADIO_GROUP_TOP_DIFF
+                && next.rect.left >= after.rect.right
+                && next.rect.left - after.rect.right < crate::constants::RADIO_GROUP_LEFT_MAX
+        })
+        .min_by(|a, b| a.rect.left.total_cmp(&b.rect.left))
+}
+
+/// A wrapped heading can put "or more" on the line below the cue. Only the
+/// first words of a close next line count, so an option named "More" remains
+/// a normal option.
+fn radio_cue_has_wrapped_more(words: &[Word], word: &Word) -> bool {
+    let max_top = word.rect.bottom + 24.;
+    words.iter().any(|or| {
+        radio_cue_token(or) == "or"
+            && or.rect.top >= word.rect.bottom + 2.
+            && or.rect.top <= max_top
+            && or.rect.left >= word.rect.left - 4.
+            && or.rect.left <= word.rect.right + 80.
+            && radio_cue_next(words, or).is_some_and(|more| radio_cue_token(more) == "more")
+    })
+}
+
+/// A select-one cue must not come from a multi-select heading such as
+/// "Select one or more" or "Choose one or more". OCR can return that heading as
+/// one word, as separate words, or wrapped onto two lines.
+fn radio_cue_is_single_choice(words: &[Word], word: &Word) -> bool {
+    let rejects_choice = |next: Option<&Word>| {
+        next.is_some_and(|next| matches!(radio_cue_token(next).as_str(), "or" | "more" | "any"))
+    };
+    if radio_cue_has_wrapped_more(words, word) {
+        return false;
+    }
+    match radio_cue_token(word).as_str() {
+        "select one" | "choose one" => !rejects_choice(radio_cue_next(words, word)),
+        "select" | "choose" => {
+            let Some(one) = radio_cue_next(words, word) else {
+                return false;
+            };
+            radio_cue_token(one) == "one" && !rejects_choice(radio_cue_next(words, one))
+        }
+        _ => false,
+    }
 }
 
 /// Infer a radio group from aligned round controls with distinct option
@@ -1906,12 +2130,80 @@ fn inferred_radio_group(
     words: &[Word],
     r: TextRect,
     prefix: &str,
-) -> Option<String> {
+) -> Option<(String, String)> {
+    aligned_option_group(rects, words, r, prefix, true, false)
+}
+
+/// Square boxes are checkboxes unless a select-one heading and aligned option
+/// labels prove that they are one choice. A pair of ordinary checkboxes must
+/// stay independent, so this path requires the explicit heading.
+fn inferred_square_option_group(
+    rects: &[Shape],
+    words: &[Word],
+    r: TextRect,
+    prefix: &str,
+) -> Option<(String, String)> {
+    aligned_option_group(rects, words, r, prefix, false, true)
+}
+
+/// The nearest word above a control, used as a column heading.
+fn heading_above(words: &[Word], r: TextRect) -> Option<String> {
+    words
+        .iter()
+        .filter(|word| {
+            word.rect.bottom <= r.top + crate::constants::RADIO_GROUP_TOP_DIFF
+                && r.top - word.rect.bottom < crate::constants::RADIO_GROUP_TOP_MAX
+                && word.rect.right > r.left - 20.
+                && word.rect.left < r.right + 20.
+        })
+        .min_by(|a, b| (r.top - a.rect.bottom).total_cmp(&(r.top - b.rect.bottom)))
+        .map(|word| word.text.trim().to_ascii_lowercase())
+        .filter(|text| !text.is_empty())
+}
+
+/// A row whose columns have different headings spans two questions. In that
+/// case the columns, not the row, are the radio groups.
+fn row_spans_questions(words: &[Word], run: &[(TextRect, String)]) -> bool {
+    let mut columns: Vec<(f32, TextRect)> = vec![];
+    for (rect, _) in run {
+        if let Some((_, top)) = columns
+            .iter_mut()
+            .find(|(left, _)| (rect.left - *left).abs() < crate::constants::RADIO_OPTION_ALIGNMENT)
+        {
+            if rect.top < top.top {
+                *top = *rect;
+            }
+        } else {
+            columns.push((rect.left, *rect));
+        }
+    }
+    if columns.len() < 2 {
+        return false;
+    }
+    let mut headings = std::collections::BTreeSet::new();
+    for (_, rect) in columns {
+        let Some(heading) = heading_above(words, rect) else {
+            return false;
+        };
+        headings.insert(heading);
+    }
+    headings.len() >= 2
+}
+
+/// Return one shared group name and this control's short option label.
+fn aligned_option_group(
+    rects: &[Shape],
+    words: &[Word],
+    r: TextRect,
+    prefix: &str,
+    round: bool,
+    require_heading: bool,
+) -> Option<(String, String)> {
     option_label(words, r)?;
     let mut controls: Vec<(TextRect, String)> = vec![];
     for shape in rects.iter().filter(|shape| {
         shape.closed
-            && shape.round
+            && shape.round == round
             && shape.blank.is_none()
             && scan_control_size(
                 shape.rect.right - shape.rect.left,
@@ -1972,17 +2264,33 @@ fn inferred_radio_group(
                 .contains(&value)
         };
         // A second question can sit close to the first. A repeated option
-        // label starts a new cluster, and an out-of-range gap also splits.
+        // label starts a new cluster, an out-of-range gap also splits, and a
+        // different select-one heading starts a new question.
         let mut segments: Vec<Vec<(TextRect, String)>> = vec![];
         let mut current: Vec<(TextRect, String)> = vec![];
         let mut labels = std::collections::HashSet::new();
+        let mut heading: Option<String> = None;
         for control in same {
             let label = control.1.to_ascii_lowercase();
+            let control_heading = if require_heading {
+                explicit_radio_group(words, control.0, prefix)
+            } else {
+                None
+            };
+            let heading_split = control_heading
+                .as_ref()
+                .is_some_and(|next| heading.as_ref().is_some_and(|old| old != next));
             let split = !current.is_empty()
-                && (!in_gap(gap(current.last().unwrap(), &control)) || labels.contains(&label));
+                && (!in_gap(gap(current.last().unwrap(), &control))
+                    || labels.contains(&label)
+                    || heading_split);
             if split {
                 segments.push(std::mem::take(&mut current));
                 labels.clear();
+                heading = None;
+            }
+            if current.is_empty() {
+                heading = control_heading;
             }
             labels.insert(label);
             current.push(control);
@@ -1997,39 +2305,53 @@ fn inferred_radio_group(
         // already has distinct option labels.
         (run.len() >= 2).then_some(run)
     };
-    if let Some(run) = cluster(false) {
-        let left = run
-            .iter()
-            .map(|(rect, _)| rect.left)
-            .fold(f32::INFINITY, f32::min);
-        let top = run
-            .iter()
-            .map(|(rect, _)| rect.top)
-            .fold(f32::INFINITY, f32::min);
-        return Some(format!(
-            "{}_radio_h_{}_{}",
-            prefix,
-            left.round() as i32,
-            top.round() as i32
-        ));
+    // Prefer a row of options. Two questions can align in both directions;
+    // treating columns as the group joins answers from different questions.
+    // If the row has different headings over its columns, the row spans two
+    // questions and the columns are the groups.
+    let horizontal = cluster(false);
+    let vertical = cluster(true);
+    let (vertical, run) = match (horizontal, vertical) {
+        (Some(row), Some(column)) if row_spans_questions(words, &row) => (true, column),
+        (Some(row), _) => (false, row),
+        (None, Some(column)) => (true, column),
+        (None, None) => return None,
+    };
+    let top = run
+        .iter()
+        .map(|(rect, _)| rect.top)
+        .fold(f32::INFINITY, f32::min);
+    let left = run
+        .iter()
+        .map(|(rect, _)| rect.left)
+        .fold(f32::INFINITY, f32::min);
+    if require_heading {
+        let anchor = TextRect {
+            left,
+            top,
+            right: r.right,
+            bottom: r.bottom,
+        };
+        explicit_radio_group(words, anchor, prefix)?;
     }
-    if let Some(run) = cluster(true) {
-        let top = run
-            .iter()
-            .map(|(rect, _)| rect.top)
-            .fold(f32::INFINITY, f32::min);
-        let left = run
-            .iter()
-            .map(|(rect, _)| rect.left)
-            .fold(f32::INFINITY, f32::min);
-        return Some(format!(
-            "{}_radio_v_{}_{}",
+    let (first, second) = if vertical { (top, left) } else { (left, top) };
+    let label = run
+        .iter()
+        .find(|(other, _)| duplicate_control(*other, r))?
+        .1
+        .clone();
+    // Orientation is part of the identity. Without it, a horizontal group at
+    // (left, top) and a vertical group at (top, left) can share a key.
+    Some((
+        format!(
+            "{}_radio_{}_{}_{}",
             prefix,
-            left.round() as i32,
-            top.round() as i32
-        ));
-    }
-    None
+            if vertical { 'v' } else { 'h' },
+            first.round() as i32,
+            second.round() as i32
+        ),
+        label,
+    ))
 }
 
 fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
@@ -2240,10 +2562,17 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
                     || (r.left - word.rect.right >= -3.
                         && r.left - word.rect.right <= crate::constants::CHECKBOX_LEFT_MAX))
         });
-        let caption = if shape.blank.is_some() {
-            signature_label(words, r)
-        } else {
+        // A signature caption names a printed blank or an open line. A closed
+        // box is a normal box even when the word "Signature" sits near it.
+        let signature = if shape.closed && shape.blank.is_none() {
             None
+        } else {
+            let open_lines = rects
+                .iter()
+                .filter(|shape| !shape.closed && shape.rect != r)
+                .map(|shape| shape.rect)
+                .collect::<Vec<_>>();
+            signature_label(words, r, &input.blanks, &open_lines)
         };
         // A short caption under a printed blank names it. This keeps the
         // printed-name line under a signature caption from inheriting that
@@ -2277,7 +2606,7 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
             .and_then(|baseline| certification_date_label(words, r, baseline, &input.blanks));
         let labeled = date_part.is_some()
             || table.is_some()
-            || caption.is_some()
+            || signature.is_some()
             || below.is_some()
             || right.is_some()
             || column.is_some()
@@ -2285,12 +2614,35 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
         let (label, ocr_conf) = date_part
             .map(|label| (label.to_string(), 1.))
             .or_else(|| table.clone().map(|label| (label, 1.)))
-            .or(caption.clone())
+            .or(signature.clone())
             .or(below.clone())
             .or_else(|| right.clone().map(|label| (label, 1.)))
             .or_else(|| column.clone().map(|label| (label, 1.)))
             .or_else(|| nearby.clone())
             .unwrap_or(("Field".into(), 0.4));
+        // A grouped option keeps its short option caption. The general
+        // checkbox caption can reach across a side-by-side row and collect the
+        // next control's OCR token and label. The same grouping pass supplies
+        // the label, so it is used by the weak and review decisions below.
+        let aligned_option = if check {
+            if shape.round {
+                inferred_radio_group(&rects, words, r, &input.name_prefix)
+            } else {
+                inferred_square_option_group(&rects, words, r, &input.name_prefix)
+            }
+        } else {
+            None
+        };
+        let group = if check && shape.round {
+            explicit_radio_group(words, r, &input.name_prefix)
+                .or_else(|| aligned_option.as_ref().map(|(group, _)| group.clone()))
+        } else {
+            aligned_option.as_ref().map(|(group, _)| group.clone())
+        };
+        let label = aligned_option
+            .as_ref()
+            .map(|(_, label)| label.clone())
+            .unwrap_or(label);
         // A prose or generic caption needs a name from its section. Keep a
         // real blank even when its caption is prose if a heading can name it.
         // A table header and row already form a clear label.
@@ -2374,12 +2726,6 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
         {
             continue;
         }
-        let group = if check && shape.round {
-            explicit_radio_group(words, r, &input.name_prefix)
-                .or_else(|| inferred_radio_group(&rects, words, r, &input.name_prefix))
-        } else {
-            None
-        };
         // An isolated round outline is not enough evidence for a form control.
         // In particular, letters in short words must not become checkboxes.
         if shape.round && group.is_none() {
@@ -2398,7 +2744,9 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
         } else {
             FieldKind::Text
         };
-        let label = if weak {
+        // A grouped option already owns its short option caption. A previous
+        // option's label is not a section heading for the next option.
+        let label = if weak && aligned_option.is_none() {
             viewer_core::label::suggestion(&label, heading.as_deref()).unwrap_or(label)
         } else {
             label
@@ -2408,7 +2756,7 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
         // no caption of their own, so they take the caption of the first.
         let label = if right.is_none()
             && below.is_none()
-            && caption.is_none()
+            && signature.is_none()
             && !same_line_caption
             && shape.blank.is_some()
         {
@@ -2443,11 +2791,14 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
         if tall_box && (!labeled || has_body_text(words, r)) {
             continue;
         }
-        let kind = if tall_box && kind == FieldKind::Text {
+        let mut kind = if tall_box && kind == FieldKind::Text {
             FieldKind::Multiline
         } else {
             kind
         };
+        if !shape.closed && signature.is_some() {
+            kind = FieldKind::VisualSignature;
+        }
         let mut score = if labeled {
             crate::constants::SCORE_WITH_LABEL
                 + crate::constants::SCORE_OCR_WEIGHT * ocr_conf.max(0.)
@@ -2462,6 +2813,7 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
             .map(|f| f.spec.name.clone())
             .collect::<Vec<_>>();
         let name = viewer_core::names::for_field(input.page, &label, &used);
+        let square_group_review = check && !shape.round && group.is_some();
         let spec = FieldSpec {
             page: input.page,
             name,
@@ -2472,7 +2824,7 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
             read_only: false,
             options: vec![],
             group: group.unwrap_or_default(),
-            review: weak || score < crate::constants::REVIEW_THRESHOLD,
+            review: square_group_review || weak || score < crate::constants::REVIEW_THRESHOLD,
             date_format: crate::constants::DEFAULT_DATE_FORMAT.into(),
             number_format: "1,234.56".into(),
             currency: String::new(),
@@ -2825,13 +3177,18 @@ fn recheck_crop(input: &PageInput, found: &[DetectedField]) -> (PageInput, (f32,
         (left as f32 / input.scale, top as f32 / input.scale),
     )
 }
-fn recognize(mut input: PageInput, cancel: &AtomicBool) -> Result<Vec<DetectedField>> {
+fn recognize(
+    mut input: PageInput,
+    cancel: &AtomicBool,
+    language: &str,
+) -> Result<Vec<DetectedField>> {
     let angle = deskew(&mut input, cancel)?;
     let words = if input.words.is_empty() {
         ocr(
             &input,
             crate::constants::OCR_FACTOR_PRIMARY,
             crate::constants::OCR_PSM_PRIMARY,
+            language,
             cancel,
         )?
     } else {
@@ -2846,6 +3203,7 @@ fn recognize(mut input: PageInput, cancel: &AtomicBool) -> Result<Vec<DetectedFi
             &crop,
             crate::constants::OCR_FACTOR_SECONDARY,
             crate::constants::OCR_PSM_SECONDARY,
+            language,
             cancel,
         ) {
             Ok(second) => Some((second, offset)),
@@ -2952,12 +3310,21 @@ mod tests {
         }
     }
     #[test]
+    fn ocr_model_selects_the_spanish_model() {
+        let dir = std::path::Path::new("ocr-root");
+        let (name, code, model) = ocr_model(dir, "spa").unwrap();
+        assert_eq!(name, "Spanish");
+        assert_eq!(code, "spa");
+        assert_eq!(model, dir.join("tessdata/spa.traineddata"));
+        assert!(ocr_model(dir, "deu").is_err());
+    }
+    #[test]
     fn detection_starts_a_bounded_batch_of_page_workers() {
         let mut doc = PdfDocument::new();
         for _ in 0..3 {
             doc.new_page((300., 300.)).unwrap();
         }
-        let mut detection = Detection::new(1, 0, 1, 1, vec![0, 1, 2]).unwrap();
+        let mut detection = Detection::new(vec![0, 1, 2], "eng".into()).unwrap();
         assert!(!detection.advance(&doc).unwrap());
         assert_eq!(
             detection.active.len(),
@@ -2965,6 +3332,108 @@ mod tests {
             "all selected pages should start together"
         );
         detection.cancel();
+    }
+    #[test]
+    fn detection_run_combines_more_than_100_pages_in_one_result() {
+        let mut doc = PdfDocument::new();
+        for _ in 0..250 {
+            doc.new_page((300., 300.)).unwrap();
+        }
+        let pages = (0..250).collect::<Vec<_>>();
+        assert!(pages.len() > crate::constants::DETECTION_CHUNK_PAGES);
+        // Every page is cached, so the test exercises the chunk loop without
+        // running OCR. The fields on pages 100, 199, and 249 must all arrive.
+        let mut cache = HashMap::new();
+        for page in &pages {
+            cache.insert(*page, Vec::new());
+        }
+        for page in [100, 199, 249] {
+            let rect = TextRect {
+                left: 40.,
+                top: 40.,
+                right: 160.,
+                bottom: 56.,
+            };
+            cache.insert(
+                page,
+                vec![DetectedField {
+                    spec: FieldSpec {
+                        page,
+                        name: format!("Detected_{page}"),
+                        label: format!("Field {page}"),
+                        kind: FieldKind::Text,
+                        rect,
+                        required: false,
+                        read_only: false,
+                        options: vec![],
+                        group: String::new(),
+                        review: page == 100 || page == 249,
+                        date_format: "YYYY-MM-DD".into(),
+                        number_format: "1,234.56".into(),
+                        currency: String::new(),
+                        decimals: 2,
+                    },
+                    confidence: DetectionConfidence {
+                        score: 0.9,
+                        origin: rect,
+                    },
+                }],
+            );
+        }
+        let mut run = DetectionRun::new(1, 0, 1, 1, pages, "eng".into())
+            .unwrap()
+            .with_cache(cache);
+        assert_eq!(run.total, 250);
+        assert!(run.advance(&doc).unwrap());
+        assert_eq!(run.processed(), 250);
+        assert_eq!(run.cached_pages, 250);
+        assert_eq!(
+            run.found.iter().map(|f| f.spec.page).collect::<Vec<_>>(),
+            vec![100, 199, 249]
+        );
+        let names = run
+            .found
+            .iter()
+            .map(|f| f.spec.name.clone())
+            .collect::<Vec<_>>();
+        let unique = names.iter().collect::<std::collections::HashSet<_>>();
+        assert_eq!(unique.len(), names.len(), "names must stay unique");
+        let reviewed = run
+            .found
+            .iter()
+            .filter(|f| f.spec.review)
+            .map(|f| f.spec.page)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            reviewed,
+            vec![100, 249],
+            "review flags must survive the chunk boundary"
+        );
+    }
+    #[test]
+    fn detection_run_honors_a_cancel_before_its_first_chunk() {
+        let mut doc = PdfDocument::new();
+        doc.new_page((300., 300.)).unwrap();
+        let mut run = DetectionRun::new(1, 0, 1, 1, vec![0], "eng".into()).unwrap();
+        run.cancel();
+        let error = run.advance(&doc).unwrap_err();
+        assert!(error.contains("cancelled"));
+        assert_eq!(run.processed(), 0);
+    }
+    #[test]
+    fn a_cancelled_run_keeps_completed_page_results() {
+        let mut doc = PdfDocument::new();
+        doc.new_page((300., 300.)).unwrap();
+        let mut run = DetectionRun::new(1, 0, 1, 1, vec![0], "eng".into()).unwrap();
+        let mut job = Detection::new(vec![0], "eng".into()).unwrap();
+        job.fresh.insert(0, vec![]);
+        run.current = Some(job);
+        run.cancel();
+        assert!(run.advance(&doc).unwrap_err().contains("cancelled"));
+        assert!(
+            run.fresh.contains_key(&0),
+            "a page that completed before cancel must stay cacheable"
+        );
     }
     #[test]
     fn embedded_image_artwork_is_excluded_but_page_scans_are_not() {
@@ -3247,6 +3716,49 @@ mod tests {
             Some("Taken by".into())
         );
     }
+    #[test]
+    fn signature_captions_do_not_name_dates() {
+        assert!(signature_caption("Signature"));
+        assert!(signature_caption("Authorized Signature of Member"));
+        assert!(!signature_caption("Date of signature"));
+        assert!(!signature_caption("Signature date"));
+        assert!(!signature_caption("Printed name and date"));
+    }
+
+    #[test]
+    fn a_second_vector_line_prevents_a_signature_caption_from_moving_left() {
+        let rect = |left, top, right, bottom| TextRect {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let word = |text: &str, left, right| Word {
+            text: text.into(),
+            rect: rect(left, 96., right, 108.),
+            confidence: 1.,
+        };
+        let input = PageInput {
+            page: 0,
+            width: 800,
+            height: 400,
+            gray: vec![255; 800 * 400],
+            scale: 2.,
+            words: vec![word("Name", 5., 35.), word("Signature", 185., 245.)],
+            vectors: vec![rect(40., 106., 180., 107.), rect(260., 106., 400., 107.)],
+            blanks: vec![],
+            circles: vec![],
+            blocked: vec![],
+            name_prefix: "signature-pair".into(),
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert_eq!(found[0].spec.label, "Name");
+        assert_eq!(found[0].spec.kind, FieldKind::Text);
+        assert_eq!(found[1].spec.label, "Signature");
+        assert_eq!(found[1].spec.kind, FieldKind::VisualSignature);
+    }
+
     #[test]
     fn stacked_address_lines_take_the_first_caption() {
         let doc = crate::files::open(
@@ -4096,6 +4608,27 @@ mod tests {
             word_blocks(&wide, r, true),
             "a short token that is wider than the box is heading text"
         );
+        let merged = Word {
+            text: "[_]".into(),
+            rect: TextRect {
+                left: 100.,
+                right: 134.,
+                ..r
+            },
+            confidence: 0.2,
+        };
+        assert!(
+            !word_blocks(&merged, r, true),
+            "a symbol-only token that merged a box and label is scan noise"
+        );
+        let confident = Word {
+            confidence: 1.,
+            ..merged
+        };
+        assert!(
+            !word_blocks(&confident, r, true),
+            "a symbol-only token is not a caption at any confidence"
+        );
         let long = Word {
             text: "Yes".into(),
             rect: r,
@@ -4249,7 +4782,7 @@ mod tests {
         };
         // A date sentence sits above the blank; the signature caption is
         // below it. The caption must win.
-        let input = PageInput {
+        let mut input = PageInput {
             page: 0,
             width: 800,
             height: 400,
@@ -4272,10 +4805,294 @@ mod tests {
         assert_eq!(found[0].spec.label, "Signature of Member");
         assert_eq!(
             found[0].spec.kind,
-            FieldKind::Text,
-            "a signature caption must not set the type"
+            FieldKind::VisualSignature,
+            "a signature caption must make a visual slot"
         );
         assert!(!found[0].spec.review);
+
+        // An open vector line with a signature label is also a visual slot.
+        input.words = vec![word("Signature", 20., 188., 75., 202.)];
+        input.blanks.clear();
+        input.vectors = vec![rect(150., 200., 390., 200.)];
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].spec.label, "Signature");
+        assert_eq!(found[0].spec.kind, FieldKind::VisualSignature);
+
+        // A closed box with the same caption is not a signature line.
+        input.vectors = vec![rect(150., 180., 250., 203.)];
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].spec.kind, FieldKind::Text);
+
+        // A signature caption on the right also names the open line.
+        input.words = vec![word("Signature", 396., 188., 451., 202.)];
+        input.vectors = vec![rect(150., 200., 390., 200.)];
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].spec.label, "Signature");
+        assert_eq!(found[0].spec.kind, FieldKind::VisualSignature);
+    }
+
+    #[test]
+    fn raster_square_options_group_under_a_select_one_cue() {
+        let rect = |x, y, w, h| TextRect {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        let word = |text: &str, left, top, right, bottom| Word {
+            text: text.into(),
+            rect: rect(left, top, right - left, bottom - top),
+            confidence: 1.,
+        };
+        let shapes = [rect(100., 60., 12., 12.), rect(100., 95., 12., 12.)]
+            .into_iter()
+            .map(|rect| Shape {
+                rect,
+                closed: true,
+                round: false,
+                native: false,
+                blank: None,
+                filled: false,
+            })
+            .collect::<Vec<_>>();
+        let words = vec![
+            word("Select", 30., 20., 62., 32.),
+            word("one:", 64., 20., 82., 32.),
+            word("Yes", 120., 60., 150., 72.),
+            word("No", 120., 95., 144., 107.),
+        ];
+        assert!(
+            inferred_square_option_group(&shapes, &words, shapes[0].rect, "scan").is_some(),
+            "raster square options need the same aligned-label grouping"
+        );
+    }
+
+    #[test]
+    fn square_option_group_needs_a_select_one_cue() {
+        let rect = |x, y, w, h| TextRect {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        let mut input = PageInput {
+            page: 0,
+            width: 800,
+            height: 500,
+            gray: vec![255; 800 * 500],
+            scale: 2.,
+            words: vec![
+                Word {
+                    text: "Select one".into(),
+                    rect: rect(30., 20., 90., 12.),
+                    confidence: 1.,
+                },
+                Word {
+                    text: "Yes".into(),
+                    rect: rect(120., 60., 30., 12.),
+                    confidence: 1.,
+                },
+                Word {
+                    text: "No".into(),
+                    rect: rect(120., 95., 24., 12.),
+                    confidence: 1.,
+                },
+            ],
+            vectors: vec![rect(100., 60., 12., 12.), rect(100., 95., 12., 12.)],
+            blanks: vec![],
+            circles: vec![],
+            blocked: vec![],
+            name_prefix: "squares".into(),
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(
+            found.iter().all(|f| f.spec.kind == FieldKind::Radio),
+            "a select-one cue must group aligned squares"
+        );
+        assert_eq!(found[0].spec.group, found[1].spec.group);
+        assert!(
+            found.iter().all(|f| f.spec.review),
+            "square option members must be marked for review"
+        );
+        assert_eq!(found[0].spec.label, "Yes");
+        assert_eq!(found[1].spec.label, "No");
+
+        // The same boxes without a select-one cue are ordinary checkboxes.
+        let words = input
+            .words
+            .iter()
+            .filter(|word| word.text != "Select one")
+            .cloned()
+            .collect::<Vec<_>>();
+        let found = candidates(&input, &words);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(
+            found.iter().all(|f| f.spec.kind == FieldKind::Checkbox),
+            "alignment alone must not group square controls"
+        );
+        assert!(found.iter().all(|f| f.spec.group.is_empty()));
+
+        // A multi-select cue must not turn aligned squares into one choice.
+        // OCR returns the words separately on a real scan.
+        input.words = vec![
+            Word {
+                text: "Select".into(),
+                rect: rect(30., 20., 28., 12.),
+                confidence: 1.,
+            },
+            Word {
+                text: "one".into(),
+                rect: rect(58., 20., 22., 12.),
+                confidence: 1.,
+            },
+            Word {
+                text: "or".into(),
+                rect: rect(80., 20., 12., 12.),
+                confidence: 1.,
+            },
+            Word {
+                text: "more".into(),
+                rect: rect(92., 20., 32., 12.),
+                confidence: 1.,
+            },
+            Word {
+                text: "Yes".into(),
+                rect: rect(120., 60., 30., 12.),
+                confidence: 1.,
+            },
+            Word {
+                text: "No".into(),
+                rect: rect(120., 95., 24., 12.),
+                confidence: 1.,
+            },
+        ];
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(
+            found.iter().all(|f| f.spec.kind == FieldKind::Checkbox),
+            "a multi-select heading must keep independent checkboxes"
+        );
+
+        // A wrapped heading must not group the same squares either.
+        input.words = vec![
+            Word {
+                text: "Select one".into(),
+                rect: rect(30., 20., 90., 12.),
+                confidence: 1.,
+            },
+            Word {
+                text: "or".into(),
+                rect: rect(30., 38., 12., 12.),
+                confidence: 1.,
+            },
+            Word {
+                text: "more".into(),
+                rect: rect(44., 38., 32., 12.),
+                confidence: 1.,
+            },
+            Word {
+                text: "Yes".into(),
+                rect: rect(120., 60., 30., 12.),
+                confidence: 1.,
+            },
+            Word {
+                text: "No".into(),
+                rect: rect(120., 95., 24., 12.),
+                confidence: 1.,
+            },
+        ];
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(
+            found.iter().all(|f| f.spec.kind == FieldKind::Checkbox),
+            "a wrapped multi-select heading must keep independent checkboxes"
+        );
+
+        // The same negative rules apply to one side-by-side row.
+        input.words = vec![
+            Word {
+                text: "Select one".into(),
+                rect: rect(30., 20., 90., 12.),
+                confidence: 1.,
+            },
+            Word {
+                text: "Yes".into(),
+                rect: rect(120., 60., 30., 12.),
+                confidence: 1.,
+            },
+            Word {
+                text: "No".into(),
+                rect: rect(240., 60., 24., 12.),
+                confidence: 1.,
+            },
+        ];
+        input.vectors = vec![rect(100., 60., 12., 12.), rect(220., 60., 12., 12.)];
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(
+            found.iter().all(|f| f.spec.kind == FieldKind::Radio),
+            "a select-one cue must group a side-by-side row"
+        );
+        assert_eq!(found[0].spec.group, found[1].spec.group);
+        assert_eq!(found[0].spec.label, "Yes");
+        assert_eq!(found[1].spec.label, "No");
+
+        let words = input
+            .words
+            .iter()
+            .filter(|word| word.text != "Select one")
+            .cloned()
+            .collect::<Vec<_>>();
+        let found = candidates(&input, &words);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(
+            found.iter().all(|f| f.spec.kind == FieldKind::Checkbox),
+            "one side-by-side row without a cue must stay independent"
+        );
+        assert!(found.iter().all(|f| f.spec.group.is_empty()));
+
+        input.words = vec![
+            Word {
+                text: "Select".into(),
+                rect: rect(30., 20., 28., 12.),
+                confidence: 1.,
+            },
+            Word {
+                text: "one".into(),
+                rect: rect(58., 20., 22., 12.),
+                confidence: 1.,
+            },
+            Word {
+                text: "or".into(),
+                rect: rect(80., 20., 12., 12.),
+                confidence: 1.,
+            },
+            Word {
+                text: "more".into(),
+                rect: rect(92., 20., 32., 12.),
+                confidence: 1.,
+            },
+            Word {
+                text: "Yes".into(),
+                rect: rect(120., 60., 30., 12.),
+                confidence: 1.,
+            },
+            Word {
+                text: "No".into(),
+                rect: rect(240., 60., 24., 12.),
+                confidence: 1.,
+            },
+        ];
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(
+            found.iter().all(|f| f.spec.kind == FieldKind::Checkbox),
+            "a multi-select cue must keep a side-by-side row independent"
+        );
     }
     #[test]
     fn open_line_label_ignores_a_table_header_above_it() {
@@ -4584,6 +5401,99 @@ mod tests {
     }
 
     #[test]
+    fn square_questions_split_when_the_heading_changes() {
+        let rect = |x, y, w, h| TextRect {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        let word = |text: &str, x, y| Word {
+            text: text.into(),
+            rect: rect(x, y, 70., 12.),
+            confidence: 1.,
+        };
+        let input = PageInput {
+            page: 0,
+            width: 800,
+            height: 500,
+            gray: vec![255; 800 * 500],
+            scale: 2.,
+            words: vec![
+                word("Select one", 30., 20.),
+                word("Yes", 120., 60.),
+                word("No", 120., 95.),
+                word("Choose one", 30., 118.),
+                word("Email", 120., 150.),
+                word("Phone", 120., 185.),
+            ],
+            vectors: [60., 95., 150., 185.]
+                .into_iter()
+                .map(|top| rect(100., top, 12., 12.))
+                .collect(),
+            blanks: vec![],
+            circles: vec![],
+            blocked: vec![],
+            name_prefix: "two-square-questions".into(),
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 4, "{found:?}");
+        assert!(found.iter().all(|f| f.spec.kind == FieldKind::Radio));
+        assert_eq!(found[0].spec.group, found[1].spec.group);
+        assert_eq!(found[2].spec.group, found[3].spec.group);
+        assert_ne!(
+            found[0].spec.group, found[2].spec.group,
+            "a second select-one heading must start a new radio group"
+        );
+    }
+
+    #[test]
+    fn transposed_radio_groups_keep_separate_identity() {
+        let rect = |x, y, w, h| TextRect {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        let word = |text: &str, x, y| Word {
+            text: text.into(),
+            rect: rect(x, y, 60., 12.),
+            confidence: 1.,
+        };
+        let input = PageInput {
+            page: 0,
+            width: 800,
+            height: 500,
+            gray: vec![255; 800 * 500],
+            scale: 2.,
+            words: vec![
+                word("Left", 220., 100.),
+                word("Right", 320., 100.),
+                word("Top", 120., 200.),
+                word("Bottom", 120., 260.),
+            ],
+            vectors: vec![],
+            blanks: vec![],
+            circles: vec![
+                rect(200., 100., 12., 12.),
+                rect(300., 100., 12., 12.),
+                rect(100., 200., 12., 12.),
+                rect(100., 260., 12., 12.),
+            ],
+            blocked: vec![],
+            name_prefix: "transposed".into(),
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 4, "{found:?}");
+        assert_eq!(found[0].spec.group, found[1].spec.group);
+        assert_eq!(found[2].spec.group, found[3].spec.group);
+        assert_ne!(
+            found[0].spec.group, found[2].spec.group,
+            "a horizontal and a vertical group with swapped anchors must differ"
+        );
+    }
+
+    #[test]
     fn horizontal_radio_options_without_a_header_group_by_label() {
         let rect = |x, y, w, h| TextRect {
             left: x,
@@ -4619,6 +5529,64 @@ mod tests {
         assert_eq!(found.len(), 2, "{found:?}");
         assert!(found.iter().all(|f| f.spec.kind == FieldKind::Radio));
         assert_eq!(found[0].spec.group, found[1].spec.group);
+    }
+
+    #[test]
+    fn side_by_side_vertical_radio_questions_stay_separate() {
+        let rect = |x, y, w, h| TextRect {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        let word = |text: &str, x, y| Word {
+            text: text.into(),
+            rect: rect(x, y, 60., 12.),
+            confidence: 1.,
+        };
+        let input = PageInput {
+            page: 0,
+            width: 800,
+            height: 500,
+            gray: vec![255; 800 * 500],
+            scale: 2.,
+            words: vec![
+                word("Delivery", 100., 20.),
+                word("Billing", 230., 20.),
+                word("Email", 120., 60.),
+                word("Monthly", 250., 60.),
+                word("Mail", 120., 95.),
+                word("Annual", 250., 95.),
+            ],
+            vectors: vec![],
+            blanks: vec![],
+            circles: vec![
+                rect(100., 60., 12., 12.),
+                rect(230., 60., 12., 12.),
+                rect(100., 95., 12., 12.),
+                rect(230., 95., 12., 12.),
+            ],
+            blocked: vec![],
+            name_prefix: "two-columns".into(),
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 4, "{found:?}");
+        let group = |label: &str| {
+            found
+                .iter()
+                .find(|field| field.spec.label == label)
+                .unwrap()
+                .spec
+                .group
+                .clone()
+        };
+        assert_eq!(group("Email"), group("Mail"));
+        assert_eq!(group("Monthly"), group("Annual"));
+        assert_ne!(
+            group("Email"),
+            group("Monthly"),
+            "side-by-side questions must not share one answer"
+        );
     }
 
     #[test]

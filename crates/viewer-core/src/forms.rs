@@ -181,7 +181,6 @@ pub fn page_issues(fields: &[FormField]) -> Vec<FormIssue> {
     }
     issues
 }
-
 /// Validate a widget against the values the engine will actually accept.
 /// PDF choice fields may show display strings that differ from their export
 /// values, so validate against export_values when present.
@@ -191,6 +190,10 @@ pub fn validate_field_value(field: &FormField) -> Result<(), String> {
         .spec
         .validate_value_with_options(&field.value, options)
 }
+
+/// Detection scores below this value need review. A field can also need
+/// review when its caption is weak, whatever its score.
+pub const REVIEW_SCORE_THRESHOLD: f32 = 0.9;
 #[derive(Clone, Debug, PartialEq)]
 pub struct DetectionConfidence {
     pub score: f32,
@@ -220,7 +223,11 @@ pub enum FormEdit {
         spec: FieldSpec,
     },
     Delete(FieldRef),
+    /// Delete several fields as one edit, so the whole selection is one undo step.
+    DeleteMany(Vec<FieldRef>),
     Confirm(FieldRef),
+    /// Clear the review mark on several reviewed fields as one edit.
+    ConfirmAll(Vec<FieldRef>),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FormValueEdit {

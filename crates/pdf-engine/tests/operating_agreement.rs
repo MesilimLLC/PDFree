@@ -171,27 +171,42 @@ fn flattened_operating_agreement_blanks_are_detected() {
         .iter()
         .filter(|f| f.spec.label.ends_with("· X") || f.spec.label.contains("Signature"))
         .collect::<Vec<_>>();
-    // The printed-name line under the chief executive signature is text. Its
-    // caption sits below it, not above it.
+    // The printed-name line under a signature is text. Its own caption sits
+    // below it, so the signature word above must not change its type.
     assert_eq!(
         signature_blanks.len(),
         13,
         "signature blanks: {signature_blanks:#?}"
     );
     assert_eq!(grouped("· X"), 4);
+    let signature_lines = signature_blanks
+        .iter()
+        .filter(|f| f.spec.label.contains("Signature"))
+        .collect::<Vec<_>>();
     assert_eq!(
-        signature_blanks
-            .iter()
-            .filter(|f| f.spec.label.contains("Signature"))
-            .count(),
+        signature_lines.len(),
         9,
         "caption labels: {signature_blanks:#?}"
     );
-    assert!(
-        signature_blanks
+    assert_eq!(
+        signature_lines
             .iter()
-            .all(|f| f.spec.kind == FieldKind::Text && !f.spec.review),
-        "a caption must not set the signature type: {signature_blanks:#?}"
+            .filter(|f| f.spec.kind == FieldKind::VisualSignature)
+            .count(),
+        8,
+        "open signature lines must become visual slots: {signature_blanks:#?}"
+    );
+    assert_eq!(
+        signature_lines
+            .iter()
+            .filter(|f| f.spec.kind == FieldKind::Text)
+            .count(),
+        1,
+        "only the printed-name line stays text: {signature_blanks:#?}"
+    );
+    assert!(
+        signature_blanks.iter().all(|f| !f.spec.review),
+        "clear signature lines must not need review: {signature_blanks:#?}"
     );
 }
 
@@ -210,10 +225,16 @@ fn operating_agreement_signature_blanks_are_detected() {
         "signature blanks: {signature_blanks:#?}"
     );
     assert!(
-        signature_blanks
-            .iter()
-            .all(|f| f.spec.kind == FieldKind::Text && !f.spec.review),
-        "a caption must not set the signature type: {signature_blanks:#?}"
+        signature_blanks.iter().all(|f| !f.spec.review),
+        "clear signature lines must not need review: {signature_blanks:#?}"
+    );
+    let x_fields = signature_blanks
+        .iter()
+        .filter(|f| f.spec.label == "X")
+        .collect::<Vec<_>>();
+    assert!(
+        x_fields.iter().all(|f| f.spec.kind == FieldKind::Text),
+        "an X is not a signature line: {x_fields:#?}"
     );
 
     let on = |page: usize| {
@@ -237,11 +258,21 @@ fn operating_agreement_signature_blanks_are_detected() {
         .filter(|f| f.spec.label == "Signature of Member")
         .collect::<Vec<_>>();
     assert_eq!(page_six_signatures.len(), 4);
-    assert!(
+    assert_eq!(
         page_six_signatures
             .iter()
-            .all(|f| f.spec.kind == FieldKind::Text),
-        "a caption must not set the signature type: {page_six_signatures:#?}"
+            .filter(|f| f.spec.kind == FieldKind::VisualSignature)
+            .count(),
+        3,
+        "three open signature lines must become visual slots: {page_six_signatures:#?}"
+    );
+    assert_eq!(
+        page_six_signatures
+            .iter()
+            .filter(|f| f.spec.kind == FieldKind::Text)
+            .count(),
+        1,
+        "the printed-name line stays text: {page_six_signatures:#?}"
     );
 
     let page_seven = on(6);
@@ -253,8 +284,8 @@ fn operating_agreement_signature_blanks_are_detected() {
     assert!(
         page_seven_signatures
             .iter()
-            .all(|f| f.spec.kind == FieldKind::Text),
-        "a caption must not set the signature type: {page_seven_signatures:#?}"
+            .all(|f| f.spec.kind == FieldKind::VisualSignature),
+        "every open signature line must become a visual slot: {page_seven_signatures:#?}"
     );
     assert_eq!(
         page_seven_signatures
