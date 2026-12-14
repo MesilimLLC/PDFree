@@ -17,6 +17,11 @@ pub fn locale_for_index(index: i32) -> Locale {
         .unwrap_or(Locale::EnUs)
 }
 
+/// Tesseract model name for field detection in this panel language.
+pub fn ocr_language(locale: Locale) -> &'static str {
+    if locale == Locale::EsEs { "spa" } else { "eng" }
+}
+
 pub fn apply(ui: &AppWindow, locale: Locale) {
     ui.set_form_text(text(locale));
 }
@@ -189,6 +194,15 @@ pub fn status(locale: Locale, message: &str) -> String {
         "Review this detected field: check its name and type, then confirm." => {
             "Revise este campo detectado: compruebe su nombre y tipo, y luego confirme.".into()
         }
+        "No high-confidence fields need review." => {
+            "Ningún campo de alta confianza necesita revisión.".into()
+        }
+        "Select one or more fields to delete." => {
+            "Seleccione uno o más campos para eliminar.".into()
+        }
+        "The selected fields are no longer available." => {
+            "Los campos seleccionados ya no están disponibles.".into()
+        }
         "Checking the form…" => "Comprobando el formulario…".into(),
         "Wait for the current file action to finish." => {
             "Espere a que termine la acción de archivo actual.".into()
@@ -204,6 +218,16 @@ pub fn status(locale: Locale, message: &str) -> String {
         }
         "Matching the file to this form…" => "Comparando el archivo con este formulario…".into(),
         "Preparing field detection…" => "Preparando la detección de campos…".into(),
+        "Clearing the detection cache…" => "Borrando la caché de detección…".into(),
+        "Recognizing fields locally… Cancel before installation to leave the PDF unchanged." => {
+            "Reconociendo campos localmente… Cancele antes de la instalación para no modificar el PDF.".into()
+        }
+        _ if message.starts_with("Offline English OCR is unavailable.") => {
+            "El OCR sin conexión en inglés no está disponible. Use el paquete portátil completo o coloque los campos a mano.".into()
+        }
+        _ if message.starts_with("Offline Spanish OCR is unavailable.") => {
+            "El OCR sin conexión en español no está disponible. Use el paquete portátil completo o coloque los campos a mano.".into()
+        }
         "This field cannot be copied." => "Este campo no se puede copiar.".into(),
         "This PDF does not permit new fields." => "Este PDF no permite campos nuevos.".into(),
         "Open a saved PDF to export its values." => {
@@ -222,6 +246,32 @@ pub fn status(locale: Locale, message: &str) -> String {
             .replace(" decimal places; use ", " decimales; use ")
             .replace(" as the decimal separator.", " como separador decimal."),
         _ => message.to_string(),
+    }
+}
+
+pub fn cache_cleared(locale: Locale, files: usize) -> String {
+    if locale == Locale::EsEs {
+        match files {
+            0 => "La caché de detección está vacía. No se borró ningún archivo.".into(),
+            1 => "Caché de detección borrada: 1 archivo.".into(),
+            _ => format!("Caché de detección borrada: {files} archivos."),
+        }
+    } else {
+        match files {
+            0 => "Detection cache is empty. No files were removed.".into(),
+            1 => "Detection cache cleared: 1 file.".into(),
+            _ => format!("Detection cache cleared: {files} files."),
+        }
+    }
+}
+
+pub fn cache_clear_failed(locale: Locale) -> String {
+    if locale == Locale::EsEs {
+        "No se pudieron borrar algunos archivos de la caché. Cierre los programas que usan la carpeta e inténtelo de nuevo."
+            .into()
+    } else {
+        "Some detection cache files could not be removed. Close other apps that use the cache and try again."
+            .into()
     }
 }
 
@@ -314,6 +364,9 @@ pub fn text(locale: Locale) -> FormText {
             apply_properties: "Aplicar propiedades".into(),
             duplicate: "Duplicar".into(),
             delete: "Eliminar".into(),
+            delete_selected: "Eliminar seleccionados".into(),
+            select_for_delete: "Seleccionar para eliminar".into(),
+            clear_selection: "Borrar selección".into(),
             apply_confirm: "Aplicar y confirmar".into(),
             repeat: "Copiar diseño a filas repetidas".into(),
             detect_fields: "Detectar campos".into(),
@@ -323,7 +376,12 @@ pub fn text(locale: Locale) -> FormText {
             pages: "Páginas, por ejemplo 1-3".into(),
             detect: "Detectar campos".into(),
             review_uncertain: "Revisar dudosos".into(),
+            review_suggested: "Tipo sugerido: ".into(),
+            use_suggested: "Usar ".into(),
+            review_suggestion_note: "Define el tipo y confirma este campo.".into(),
+            confirm_high: "Confirmar alta confianza".into(),
             cancel_detection: "Cancelar detección".into(),
+            clear_cache: "Borrar caché".into(),
             values_file: "Archivo de valores".into(),
             values_help: "Use un archivo CSV para exportar o importar los valores de los campos rellenables. La columna Nombre es la clave estable.".into(),
             export_values: "Exportar valores".into(),
@@ -343,6 +401,7 @@ pub fn text(locale: Locale) -> FormText {
             review_one: "1 campo detectado necesita revisión".into(),
             review_many: " campos detectados necesitan revisión".into(),
             review_partial: "No se pudieron comprobar algunas páginas para la revisión".into(),
+            review_partial_one: "Al menos 1 campo detectado necesita revisión".into(),
             review_partial_many: "Al menos ".into(),
             field_prefix: "Campo del formulario: ".into(),
             review_suffix: "necesita revisión".into(),
@@ -426,6 +485,9 @@ pub fn text(locale: Locale) -> FormText {
             apply_properties: "Apply properties".into(),
             duplicate: "Duplicate".into(),
             delete: "Delete".into(),
+            delete_selected: "Delete selected".into(),
+            select_for_delete: "Select for deletion".into(),
+            clear_selection: "Clear selection".into(),
             apply_confirm: "Apply and confirm".into(),
             repeat: "Copy layout to repeated rows".into(),
             detect_fields: "Detect fields".into(),
@@ -435,7 +497,12 @@ pub fn text(locale: Locale) -> FormText {
             pages: "Pages, e.g. 1-3".into(),
             detect: "Detect fields".into(),
             review_uncertain: "Review uncertain".into(),
+            review_suggested: "Suggested type: ".into(),
+            use_suggested: "Use ".into(),
+            review_suggestion_note: "Sets the type and confirms this field.".into(),
+            confirm_high: "Confirm high confidence".into(),
             cancel_detection: "Cancel detection".into(),
+            clear_cache: "Clear cache".into(),
             values_file: "Values file".into(),
             values_help: "Use a CSV file to export or import the values of fillable fields. The Name column is the stable key.".into(),
             export_values: "Export values".into(),
@@ -455,6 +522,7 @@ pub fn text(locale: Locale) -> FormText {
             review_one: "1 detected field needs review".into(),
             review_many: " detected fields need review".into(),
             review_partial: "Some pages could not be checked for review".into(),
+            review_partial_one: "At least 1 detected field needs review".into(),
             review_partial_many: "At least ".into(),
             field_prefix: "Form field: ".into(),
             review_suffix: "needs review".into(),
@@ -553,13 +621,18 @@ mod tests {
         assert_eq!(spanish.kind_visual_signature, "Firma visual");
         assert_eq!(spanish.field_blank, "Vacío");
         assert_eq!(spanish.field_hidden, "Oculto");
+        assert_eq!(spanish.select_for_delete, "Seleccionar para eliminar");
         assert_eq!(spanish.group_section, "Sección");
         assert_eq!(spanish.review_badge, "Revisar");
+        assert_eq!(spanish.review_suggested, "Tipo sugerido: ");
+        assert_eq!(spanish.confirm_high, "Confirmar alta confianza");
         assert_eq!(spanish.loading_field, "Cargando el campo seleccionado…");
         assert!(is_currency_none(&spanish.currency_none));
         assert!(!is_currency_none("USD"));
         assert_eq!(locale_for_index(1), Locale::EsEs);
         assert_eq!(locale_for_index(99), Locale::EnUs);
+        assert_eq!(ocr_language(Locale::EnUs), "eng");
+        assert_eq!(ocr_language(Locale::EsEs), "spa");
     }
 
     #[test]
@@ -577,6 +650,20 @@ mod tests {
         assert_eq!(
             status(Locale::EsEs, "Wait for the current file action to finish."),
             "Espere a que termine la acción de archivo actual."
+        );
+        assert_eq!(
+            status(
+                Locale::EsEs,
+                "Recognizing fields locally… Cancel before installation to leave the PDF unchanged."
+            ),
+            "Reconociendo campos localmente… Cancele antes de la instalación para no modificar el PDF."
+        );
+        assert!(
+            status(
+                Locale::EsEs,
+                "Offline Spanish OCR is unavailable. Use the complete portable package, or place fields manually."
+            )
+            .starts_with("El OCR sin conexión en español")
         );
         assert_eq!(
             problem_label(Locale::EsEs, viewer_core::FormProblem::MissingRequired),

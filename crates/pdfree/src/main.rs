@@ -117,7 +117,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "render_notifier",
         serde_json::json!({"available":notifier.is_ok()}),
     );
-    let state = Rc::new(RefCell::new(app::State::new(trace.clone(), benchmark)));
+    let state = Rc::new(RefCell::new(app::State::new_with_detection_cache(
+        trace.clone(),
+        benchmark,
+        Some(settings::detection_cache_dir()),
+    )));
     sync_motion(&ui, &trace, true);
     // Winit emits one event per path. Collect the drop batch before opening
     // anything so dropping multiple files cannot replace the active document.
@@ -283,6 +287,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .borrow_mut()
                 .form_browser_select(&ui, page, field, widget);
         }
+    });
+    let toggle_state = state.clone();
+    let toggle_ui = ui.as_weak();
+    ui.on_form_browser_toggle(move |page, field, widget| {
+        if let Some(ui) = toggle_ui.upgrade() {
+            toggle_state
+                .borrow_mut()
+                .form_browser_toggle(&ui, page, field, widget);
+        }
+    });
+    let step_state = state.clone();
+    let step_ui = ui.as_weak();
+    ui.on_form_browser_step(move |row, delta| {
+        if let Some(ui) = step_ui.upgrade() {
+            step_state.borrow_mut().form_browser_step(&ui, row, delta);
+        }
+    });
+    let reveal_ui = ui.as_weak();
+    ui.on_form_browser_reveal(move |row| {
+        if let Some(ui) = reveal_ui.upgrade() {
+            app::reveal_browser_row(&ui, row);
+        }
+    });
+    let scroll_ui = ui.as_weak();
+    ui.on_form_browser_scrolled(move || {
+        if let Some(ui) = scroll_ui.upgrade() {
+            app::update_browser_window(&ui);
+        }
+    });
+    let focus_left_state = state.clone();
+    ui.on_form_browser_focus_left(move || {
+        focus_left_state.borrow_mut().form_browser_focus_left();
     });
     let form_state = state.clone();
     let form_ui = ui.as_weak();

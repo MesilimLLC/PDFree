@@ -47,6 +47,19 @@ fn settings_path() -> PathBuf {
     base.join("PDFree").join("ui-settings.json")
 }
 
+/// Folder for cached detection page results. It is separate from settings so
+/// the app can remove the whole cache without touching preferences. No page
+/// pixels or full-page OCR text are stored; field names, labels, options and
+/// boxes are.
+pub fn detection_cache_dir() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from))
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("PDFree").join("detection-cache")
+}
+
 pub fn load() -> UiSettings {
     let Ok(text) = std::fs::read_to_string(settings_path()) else {
         return UiSettings::default();
