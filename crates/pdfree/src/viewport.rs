@@ -239,7 +239,10 @@ impl ViewportManager {
             let anchor = self.layout.anchor(view.scroll_y);
             let old_anchor_y = self.layout.resolve_anchor(anchor);
             let refined = self.dirty && !self.layout.pages.is_empty();
-            self.generation += 1;
+            // Layout/UI refreshes do not invalidate in-flight tiles; only zoom does.
+            if self.layout_key.is_some_and(|key| key[2] != view.zoom) {
+                self.generation += 1;
+            }
             self.layout_key = Some([view.width, view.height, view.zoom, view.dpi]);
             self.layout_mode = self.mode;
             self.layout_page = self.reading_page;

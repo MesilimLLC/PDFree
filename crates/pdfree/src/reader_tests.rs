@@ -193,11 +193,14 @@ fn stepped_zoom_commits_before_preview_and_cancels_without_queueing() {
     assert!(state.viewport.generation > generation);
     assert!(ui.get_zoom_preview_active());
     assert!((1..=24).contains(&ui.get_zoom_preview_tiles().row_count()));
+    wait(&mut state, &ui, |state, ui| {
+        motion::ZoomSnapshot::capture(ui, &state.viewport.layout, 0).is_some()
+    });
     state.action(&ui, "zoom-out");
     assert!((state.viewport.zoom - before).abs() < 0.001);
     assert!(
         !ui.get_zoom_preview_active(),
-        "no ready sharp tiles at the intermediate scale"
+        "zoom-out must not paint a clipped snapshot over newly revealed areas"
     );
 
     wait(&mut state, &ui, |state, ui| {
@@ -269,8 +272,21 @@ fn scroll_refresh_reuses_layout_and_keeps_visible_tiles_current() {
     viewport.sizes[742] = viewer_core::PageSize::new(612., 900.);
     viewport.dirty = true;
     assert!(viewport.refresh_layout(&ui, &view));
-    assert!(viewport.generation > generation);
+    assert_eq!(viewport.generation, generation);
     assert_eq!(viewport.layout.pages[742].height, 1200.);
+
+    view.width += 20.;
+    assert!(viewport.refresh_layout(&ui, &view));
+    assert_eq!(viewport.generation, generation);
+
+    view.dpi = 1.25;
+    assert!(viewport.refresh_layout(&ui, &view));
+    assert_eq!(viewport.generation, generation);
+
+    viewport.zoom = 1.25;
+    view.zoom = 1.25;
+    assert!(viewport.refresh_layout(&ui, &view));
+    assert!(viewport.generation > generation);
 }
 
 #[test]
@@ -1721,9 +1737,17 @@ fn editing_flows(state: &Rc<RefCell<State>>, ui: &AppWindow, window: &Rc<Minimal
     assert!(!ui.get_pending_open());
     state.borrow_mut().action(ui, "page-tools");
     assert!(ui.get_page_tools_visible());
+    ui.set_motion_settings_visible(true);
+    ui.set_help_title("Motion settings".into());
     assert!(!state.borrow_mut().request_close(ui));
     assert!(ui.get_pending_open() && ui.get_pending_close());
     assert!(!ui.get_page_tools_visible());
+    assert!(!ui.get_motion_settings_visible());
+    assert!(ui.get_help_title().is_empty());
+    state.borrow_mut().action(ui, "pending-cancel");
+    assert!(!ui.get_pending_open() && ui.get_dirty_document());
+    assert!(!state.borrow_mut().request_close(ui));
+    assert!(ui.get_pending_open() && ui.get_pending_close());
     state.borrow_mut().action(ui, "pending-save");
     wait(&mut state.borrow_mut(), ui, |_, ui| {
         !ui.get_file_busy() && !ui.get_pending_open()

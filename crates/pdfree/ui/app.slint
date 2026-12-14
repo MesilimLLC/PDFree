@@ -601,7 +601,7 @@ export component AppWindow inherits Window {
     callback deck-step(int);
     property <int> more-index;
     function focus_more(index: int) {
-        if index < 0 || index > 11 { return; }
+        if index < 0 || index > 11 || (index == 11 && !more-motion.enabled) { return; }
         root.more-index = index;
         if index == 0 { more-print.focus-item(); }
         else if index == 1 { more-read.focus-item(); }
@@ -615,17 +615,25 @@ export component AppWindow inherits Window {
         else if index == 10 { more-annotations.focus-item(); }
         else { more-motion.focus-item(); }
     }
+    function last_more_index() -> int {
+        if more-motion.enabled { return 11; }
+        if more-annotations.enabled { return 10; }
+        if more-pages.enabled { return 9; }
+        if more-clear.enabled { return 8; }
+        return 7;
+    }
     function move_more(index: int, direction: int) {
+        let current = min(index, root.last_more_index());
         if direction > 0 {
-            let print = index == 0 && !more-print.enabled ? 1 : index;
+            let print = current == 0 && !more-print.enabled ? 1 : current;
             let read = print == 1 && !more-read.enabled ? 2 : print;
             let first = read == 3 ? 4 : read;
             let close = first == 4 && !more-close.enabled ? 5 : first;
             let recents = close == 8 && !more-clear.enabled ? 9 : close;
             let next = recents == 9 && !more-pages.enabled ? 10 : recents;
-            root.focus_more(next == 10 && !more-annotations.enabled ? 11 : next);
+            root.focus_more(min(next == 10 && !more-annotations.enabled ? 11 : next, root.last_more_index()));
         } else {
-            let annotations = index == 10 && !more-annotations.enabled ? 9 : index;
+            let annotations = current == 10 && !more-annotations.enabled ? 9 : current;
             let pages = annotations == 9 && !more-pages.enabled ? 8 : annotations;
             let recents = pages == 8 && !more-clear.enabled ? 7 : pages;
             let first = recents == 4 && !more-close.enabled ? 3 : recents;
@@ -1278,7 +1286,8 @@ export component AppWindow inherits Window {
                 }
                 // A clipped, input-transparent snapshot of already rendered tiles.
                 if root.zoom-preview-active: Rectangle {
-                    x: 0; y: 0; width: max(0px, parent.width - 14px); height: parent.height; clip: true;
+                    x: 0; y: 0; width: max(0px, parent.width - 14px);
+                    height: max(0px, parent.height - (root.document-width > max(0., root.view-width - 14.) ? 14px : 0px)); clip: true;
                     background: Theme.canvas;
                     for page in root.zoom-preview-pages: Rectangle {
                         x: (page.x * root.zoom-preview-scale + root.zoom-preview-x) * 1px;
@@ -1756,7 +1765,16 @@ export component AppWindow inherits Window {
                     if !root.toolbar-wide: Rectangle { height: 1px; background: Theme.border; }
                     more-pages := MenuItem { visible: !root.toolbar-wide; height: self.visible ? 32px : 0px; text: "Manage pages"; icon: Icons.manage-pages; enabled: self.visible && root.ready && !root.file-busy && !root.rename-active; clicked => { root.more-menu-visible = false; root.action("page-tools"); } }
                     more-annotations := MenuItem { visible: !root.toolbar-wide; height: self.visible ? 32px : 0px; text: "Annotations"; icon: Icons.annotations; enabled: self.visible && root.ready && !root.file-busy; clicked => { root.more-menu-visible = false; root.action("annotation-list"); } }
-                    more-motion := MenuItem { text: "Motion settings…"; clicked => { root.motion-return-more = true; root.more-menu-visible = false; root.action("motion-settings"); } }
+                    more-motion := MenuItem {
+                        text: "Motion settings…";
+                        enabled: !root.file-busy && !root.pending-open && !root.rename-active
+                            && !root.note-visible && !root.page-tools-visible
+                            && !root.annotation-list-visible && !root.highlight-visible
+                            && !root.signature-visible && !root.digital-visible
+                            && !root.page-text-visible && !root.motion-settings-visible
+                            && root.help-title == "";
+                        clicked => { root.motion-return-more = true; root.more-menu-visible = false; root.action("motion-settings"); }
+                    }
                 }
             }
         }

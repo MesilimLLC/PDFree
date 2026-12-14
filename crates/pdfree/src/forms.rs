@@ -700,7 +700,9 @@ impl State {
         } else {
             self.navigate(ui, next);
             self.forms.wanted.clear();
-            self.forms.pending_action = Some(action.into());
+            if ui.get_file_busy() {
+                self.forms.pending_action = Some(action.into());
+            }
         }
     }
 
@@ -1410,7 +1412,12 @@ impl State {
             return;
         }
         if self.form_commit(ui) {
-            self.forms.pending_action = Some("form-detect".into());
+            if ui.get_file_busy() {
+                self.forms.pending_action = Some("form-detect".into());
+            } else {
+                self.forms.pending_action = None;
+                ui.set_detection_status("".into());
+            }
             return;
         }
         self.editor.operation += 1;

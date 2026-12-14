@@ -344,7 +344,8 @@ impl State {
                 && !ui.get_file_busy()
                 && ui.get_form_mode() == 0
                 && !ui.get_note_placement()
-                && viewer_core::clamp_zoom(new_zoom) != old_zoom)
+                // The old viewport snapshot cannot cover areas revealed by zooming out.
+                && viewer_core::clamp_zoom(new_zoom) > old_zoom)
                 .then(|| {
                     let (page, _, _) = self.viewport.reader_position(
                         cx - ui.get_scroll_x(),
