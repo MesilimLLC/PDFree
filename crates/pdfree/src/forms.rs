@@ -20,7 +20,7 @@ pub(crate) struct Forms {
     // (previous, page, pages remaining, review-only)
     navigation: Option<(bool, usize, usize, bool)>,
     blur: i32,
-    close_after_commit: bool,
+    close_after_commit: Option<bool>,
     open_after_commit: Option<std::path::PathBuf>,
     review_pages: std::collections::VecDeque<usize>,
     // (document, revision) of the last full-document review count requested.
@@ -66,6 +66,17 @@ impl State {
             .find(|f| Some(f.id) == self.forms.selected)
             .cloned()
     }
+    fn form_page_visible(&self, ui: &AppWindow, page: usize) -> bool {
+        let view = viewer_core::Viewport {
+            width: (ui.get_view_width() - 14.).max(1.),
+            height: ui.get_view_height().max(1.),
+            scroll_x: (-ui.get_scroll_x()).max(0.),
+            scroll_y: (-ui.get_scroll_y()).max(0.),
+            zoom: self.viewport.zoom,
+            dpi: 1.0,
+        };
+        self.viewport.layout.visible_pages(view).contains(&page)
+    }
     fn form_error(&self, ui: &AppWindow, message: impl Into<String>) {
         ui.set_form_status(message.into().into());
     }
@@ -108,13 +119,13 @@ impl State {
             self.form_commit(ui);
         }
     }
-    pub(super) fn form_before_close(&mut self, ui: &AppWindow) -> bool {
+    pub(super) fn form_before_close_kind(&mut self, ui: &AppWindow, unload: bool) -> bool {
         if ui.get_file_busy() {
             return true;
         }
         if self.form_commit(ui) {
             if ui.get_file_busy() {
-                self.forms.close_after_commit = true;
+                self.forms.close_after_commit = Some(unload);
             }
             true
         } else {
@@ -307,10 +318,7 @@ impl State {
                     );
                 }
                 self.forms.wanted.clear();
-                self.form_error(
-                    ui,
-                    "Click a field on the page to type in it, or use Field tools to add fields.",
-                );
+                ui.set_form_status("".into());
             }
             "form-close" => {
                 if self.form_commit(ui) {
@@ -559,7 +567,7 @@ impl State {
                 format!("{} · page {}", f.spec.kind.label(), f.spec.page + 1)
             },
         );
-        if self.viewport.current_page != f.spec.page {
+        if !self.form_page_visible(ui, f.spec.page) {
             self.navigate(ui, f.spec.page);
         }
         self.form_overlays(ui);
@@ -1193,8 +1201,11 @@ impl State {
                             )
                     })
                 {
+                    let pending_page_visible = self.form_page_visible(ui, *p);
                     self.forms.pending = None;
-                    self.form_select(ui, index as i32);
+                    if pending_page_visible {
+                        self.form_select(ui, index as i32);
+                    }
                 }
                 self.form_overlays(ui);
                 if self.forms.pending.is_none()
@@ -1205,9 +1216,11 @@ impl State {
                     self.form_submit(ui, FormEdit::Update { id: f.id, spec });
                     return true;
                 }
-                if self.forms.pending.is_none() && self.forms.close_after_commit {
-                    self.forms.close_after_commit = false;
-                    self.request_close(ui);
+                if self.forms.pending.is_none()
+                    && let Some(unload) = self.forms.close_after_commit.take()
+                    && self.request_close_kind(ui, unload)
+                {
+                    self.resume_window_close();
                 }
                 if self.forms.pending.is_none()
                     && let Some(path) = self.forms.open_after_commit.take()
@@ -1235,7 +1248,7 @@ impl State {
                 self.forms.pending_action = None;
                 self.forms.pending = None;
                 self.forms.pending_properties = None;
-                self.forms.close_after_commit = false;
+                self.forms.close_after_commit = None;
                 self.forms.open_after_commit = None;
                 self.forms.navigation = None;
                 // Restore controls after a rejected toggle or choice operation.
@@ -1264,7 +1277,17 @@ impl State {
             self.forms.review_requested = Some(request);
             self.engine.review_count(request.0, request.1);
         }
-        let wanted = pages.iter().copied().take(16).collect::<Vec<_>>();
+        // A commit's follow-up must survive a viewport move so deferred actions can resume.
+        let pending_page = self.forms.pending.as_ref().map(|(page, _, _)| *page);
+        let mut wanted = pages.iter().copied().take(16).collect::<Vec<_>>();
+        if let Some(page) = pending_page
+            && !wanted.contains(&page)
+        {
+            if wanted.len() == 16 {
+                wanted.pop();
+            }
+            wanted.push(page);
+        }
         if wanted != self.forms.wanted {
             let selected_page = self.forms.selected.map(|id| id.page);
             self.forms

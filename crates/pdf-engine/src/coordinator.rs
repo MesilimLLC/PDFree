@@ -29,6 +29,17 @@ struct Completed {
 
 fn emit(shared: &Shared, events: &Sender<Event>, mut event: Event) -> bool {
     loop {
+        match &event {
+            Event::Opened { document, .. } | Event::Error { document, .. }
+                if !shared.current_document(*document) =>
+            {
+                return false;
+            }
+            Event::Tile {
+                key, generation, ..
+            } if !shared.current(key.document, *generation) => return false,
+            _ => {}
+        }
         match events.send_timeout(
             event,
             Duration::from_millis(crate::constants::CHANNEL_SEND_TIMEOUT_MILLIS),
@@ -156,94 +167,96 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
             geometry.clear();
             queue.replace(Vec::new());
             document_id = open.document;
-            source_path = open.path.clone();
+            source_path = open.path.clone().unwrap_or_default();
             source_stamp = crate::digital_signatures::SourceStamp::read(&source_path).ok();
             session_password = open.password.clone();
             notes_queue.clear();
             notes_cache.clear();
-            let started = Instant::now();
-            let load = || -> Result<(PdfDocument, DocumentInfo), EngineError> {
-                let path = open.path.to_str().ok_or_else(|| {
-                    EngineError::InvalidDocument("Path is not valid Unicode".into())
-                })?;
-                let mut doc = Document::open(path)
-                    .and_then(PdfDocument::try_from)
-                    .map_err(|e| EngineError::InvalidDocument(e.to_string()))?;
-                if doc
-                    .needs_password()
-                    .map_err(|e| EngineError::InvalidDocument(e.to_string()))?
-                {
-                    let password = open
-                        .password
-                        .as_deref()
-                        .ok_or(EngineError::PasswordRequired)?;
-                    if !doc
-                        .authenticate(password)
+            if let Some(path) = open.path {
+                let started = Instant::now();
+                let load = || -> Result<(PdfDocument, DocumentInfo), EngineError> {
+                    let path = path.to_str().ok_or_else(|| {
+                        EngineError::InvalidDocument("Path is not valid Unicode".into())
+                    })?;
+                    let mut doc = Document::open(path)
+                        .and_then(PdfDocument::try_from)
+                        .map_err(|e| EngineError::InvalidDocument(e.to_string()))?;
+                    if doc
+                        .needs_password()
                         .map_err(|e| EngineError::InvalidDocument(e.to_string()))?
                     {
-                        return Err(EngineError::PasswordRejected);
+                        let password = open
+                            .password
+                            .as_deref()
+                            .ok_or(EngineError::PasswordRequired)?;
+                        if !doc
+                            .authenticate(password)
+                            .map_err(|e| EngineError::InvalidDocument(e.to_string()))?
+                        {
+                            return Err(EngineError::PasswordRejected);
+                        }
                     }
-                }
-                let count = doc
-                    .page_count()
-                    .map_err(|e| EngineError::InvalidDocument(e.to_string()))?;
-                if count <= 0 || count as usize > crate::constants::MAX_PAGES {
-                    return Err(EngineError::InvalidDocument(
-                        "Page count must be between 1 and 1,000,000".into(),
-                    ));
-                }
-                let bounds = doc
-                    .load_page(0)
-                    .and_then(|p| p.bounds())
-                    .map_err(|e| EngineError::InvalidDocument(e.to_string()))?;
-                let (signed, xfa, calculated) =
-                    crate::forms::security(&doc).unwrap_or((true, true, true));
-                let writable = !signed && !xfa;
-                let info = DocumentInfo {
-                    can_form: writable
-                        && crate::forms::permissions(&doc).contains(Permission::FORM),
-                    can_edit: writable
-                        && !calculated
-                        && crate::forms::permissions(&doc)
-                            .contains(Permission::MODIFY | Permission::ANNOTATE),
-                    signed,
-                    can_copy: crate::forms::permissions(&doc).contains(Permission::COPY),
-                    can_annotate: writable
-                        && crate::forms::permissions(&doc).contains(Permission::ANNOTATE),
-                    can_assemble: writable
-                        && crate::forms::permissions(&doc).contains(Permission::ASSEMBLE),
-                    pages: count as usize,
-                    first_page: PageSize::new(bounds.width(), bounds.height()),
+                    let count = doc
+                        .page_count()
+                        .map_err(|e| EngineError::InvalidDocument(e.to_string()))?;
+                    if count <= 0 || count as usize > crate::constants::MAX_PAGES {
+                        return Err(EngineError::InvalidDocument(
+                            "Page count must be between 1 and 1,000,000".into(),
+                        ));
+                    }
+                    let bounds = doc
+                        .load_page(0)
+                        .and_then(|p| p.bounds())
+                        .map_err(|e| EngineError::InvalidDocument(e.to_string()))?;
+                    let (signed, xfa, calculated) =
+                        crate::forms::security(&doc).unwrap_or((true, true, true));
+                    let writable = !signed && !xfa;
+                    let info = DocumentInfo {
+                        can_form: writable
+                            && crate::forms::permissions(&doc).contains(Permission::FORM),
+                        can_edit: writable
+                            && !calculated
+                            && crate::forms::permissions(&doc)
+                                .contains(Permission::MODIFY | Permission::ANNOTATE),
+                        signed,
+                        can_copy: crate::forms::permissions(&doc).contains(Permission::COPY),
+                        can_annotate: writable
+                            && crate::forms::permissions(&doc).contains(Permission::ANNOTATE),
+                        can_assemble: writable
+                            && crate::forms::permissions(&doc).contains(Permission::ASSEMBLE),
+                        pages: count as usize,
+                        first_page: PageSize::new(bounds.width(), bounds.height()),
+                    };
+                    Ok((doc, info))
                 };
-                Ok((doc, info))
-            };
-            match load() {
-                Ok((doc, info)) if shared.current(open.document, open.generation) => {
-                    can_copy = info.can_copy;
-                    geometry = vec![None; info.pages];
-                    geometry[0] = Some(info.first_page);
-                    cursor = 1;
-                    document = Some(doc);
-                    emit(
-                        &shared,
-                        &events,
-                        Event::Opened {
-                            document: document_id,
-                            info,
-                            elapsed: started.elapsed(),
-                        },
-                    );
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    emit(
-                        &shared,
-                        &events,
-                        Event::Error {
-                            document: document_id,
-                            error,
-                        },
-                    );
+                match load() {
+                    Ok((doc, info)) if shared.current(open.document, open.generation) => {
+                        can_copy = info.can_copy;
+                        geometry = vec![None; info.pages];
+                        geometry[0] = Some(info.first_page);
+                        cursor = 1;
+                        document = Some(doc);
+                        emit(
+                            &shared,
+                            &events,
+                            Event::Opened {
+                                document: document_id,
+                                info,
+                                elapsed: started.elapsed(),
+                            },
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        emit(
+                            &shared,
+                            &events,
+                            Event::Error {
+                                document: document_id,
+                                error,
+                            },
+                        );
+                    }
                 }
             }
         }
@@ -905,6 +918,12 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
             && rev == revision
         {
             navigation.request_links(pages, geometry.len());
+        }
+        if let Some((id, page)) = desired.reading_text
+            && id == document_id
+            && page < geometry.len()
+        {
+            reader.reading_text(page);
         }
         if let Some((id, pages)) = desired.text
             && id == document_id
