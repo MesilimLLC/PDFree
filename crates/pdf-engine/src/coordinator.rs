@@ -173,7 +173,7 @@ struct ReviewScan {
     catalog: Vec<viewer_core::FormField>,
     // The UI keeps this as a catalog, so bound it even on very large PDFs.
     catalog_truncated: bool,
-    // Pages whose geometry was read successfully.
+    // Pages whose complete field catalog is represented in `catalog`.
     pages: Vec<usize>,
     // A page could not be read, so `count` and `catalog` are only a lower bound.
     failed: bool,
@@ -200,10 +200,13 @@ struct ValuesScan {
     mode: crate::FormValuesMode,
     next_page: usize,
     fields: Vec<viewer_core::FormField>,
-    // One PDF field can have several widgets (especially radio groups). Keep
-    // all widgets for each accepted logical field without charging each one
-    // against the form-field limit.
+    // Import validation needs all widgets in a logical field, so retain this
+    // set only for the import scan's logical-field bound.
     field_ids: HashSet<i32>,
+    // Export and layout files have a row per widget except radio groups, which
+    // produce one CSV row per parent field.
+    emitted_items: usize,
+    export_radio_groups: HashSet<i32>,
     // A page could not be read, so fields may be missing.
     failed: bool,
     // The field limit was reached before the last page.
@@ -227,11 +230,24 @@ fn append_value_fields(scan: &mut ValuesScan, fields: Vec<viewer_core::FormField
         if scan.mode == crate::FormValuesMode::Export && !exportable {
             continue;
         }
+        let layout_item = scan.mode == crate::FormValuesMode::Layout
+            && !field.password
+            && !field.multi_select
+            && field.spec.validate().is_ok();
+        let export_item = scan.mode == crate::FormValuesMode::Export
+            && exportable
+            && (field.spec.kind != viewer_core::FieldKind::Radio
+                || !scan.export_radio_groups.contains(&field.id.field));
+        if (layout_item || export_item) && scan.emitted_items >= max_fields {
+            scan.truncated = true;
+            break;
+        }
         // Import must retain blocked fields for diagnostics without letting
-        // them consume the same allowance used by exportable form values.
-        let counts_toward_limit = scan.mode == crate::FormValuesMode::Layout || exportable;
-        let is_new_field = counts_toward_limit && !scan.field_ids.contains(&field.id.field);
-        if is_new_field && scan.field_ids.len() >= max_fields {
+        // them consume the allowance used by exportable logical fields.
+        let import_new_field = scan.mode == crate::FormValuesMode::Import
+            && exportable
+            && !scan.field_ids.contains(&field.id.field);
+        if import_new_field && scan.field_ids.len() >= max_fields {
             scan.truncated = true;
             break;
         }
@@ -239,7 +255,13 @@ fn append_value_fields(scan: &mut ValuesScan, fields: Vec<viewer_core::FormField
             scan.truncated = true;
             break;
         }
-        if counts_toward_limit {
+        if layout_item || export_item {
+            scan.emitted_items += 1;
+            if field.spec.kind == viewer_core::FieldKind::Radio {
+                scan.export_radio_groups.insert(field.id.field);
+            }
+        }
+        if import_new_field {
             scan.field_ids.insert(field.id.field);
         }
         // Never return a stored password value in an import/layout catalog.
@@ -1217,6 +1239,8 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                     next_page: 0,
                     fields: Vec::new(),
                     field_ids: HashSet::new(),
+                    emitted_items: 0,
+                    export_radio_groups: HashSet::new(),
                     failed: false,
                     truncated: false,
                 });
@@ -1427,13 +1451,14 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                     match crate::forms::page(doc, page) {
                         Ok(fields) => {
                             scan.count += fields.iter().filter(|f| f.spec.review).count();
-                            scan.pages.push(page);
                             let remaining = crate::constants::MAX_SHEET_FIELDS
                                 .saturating_sub(scan.catalog.len());
                             if fields.len() > remaining {
                                 scan.catalog_truncated = true;
+                            } else {
+                                scan.pages.push(page);
+                                scan.catalog.extend(fields);
                             }
-                            scan.catalog.extend(fields.into_iter().take(remaining));
                         }
                         // An unreadable page (for example one over the widget limit) makes
                         // the total a lower bound; report that instead of an exact count.
@@ -1449,7 +1474,8 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                             revision: scan.revision,
                             count: scan.count,
                             catalog: scan.catalog,
-                            complete: !scan.failed && !scan.catalog_truncated,
+                            complete: !scan.failed,
+                            truncated: scan.catalog_truncated,
                             pages: scan.pages,
                         },
                     );

@@ -5128,7 +5128,7 @@ fn field_browser_searches_filters_groups_and_zooms_to_a_field() {
     wait(&mut state.borrow_mut(), &ui, |_, u| {
         (0..u.get_form_browser_rows().row_count())
             .filter_map(|i| u.get_form_browser_rows().row_data(i))
-            .any(|row| row.kind == 1 && row.name == "member_phone")
+            .any(|row| row.kind == 1 && row.name == "member_phone" && row.value == "Changed phone")
     });
     let phone = fields().into_iter().next().expect("the unloaded phone row");
     assert!(!phone.blank);

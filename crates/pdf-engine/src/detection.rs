@@ -655,6 +655,9 @@ fn overlap(a: TextRect, b: TextRect) -> f32 {
         * (a.bottom.min(b.bottom) - a.top.max(b.top)).max(0.);
     intersection / ((a.right - a.left) * (a.bottom - a.top)).max(1.)
 }
+fn duplicate_ocr(native: &Word, ocr: &Word) -> bool {
+    overlap(native.rect, ocr.rect) > 0.5 || overlap(ocr.rect, native.rect) > 0.5
+}
 fn rotate_rect(r: TextRect, angle: f32, cx: f32, cy: f32) -> TextRect {
     let (s, c) = angle.sin_cos();
     let mut out = TextRect {
@@ -1952,17 +1955,17 @@ fn inferred_radio_group(
     {
         return None;
     }
-    let cluster = |vertical: bool| {
+    let cluster = |vertical: bool, target: TextRect| {
         let mut same = controls
             .iter()
             .filter(|(other, _)| {
                 if vertical {
-                    (other.left - r.left).abs() < crate::constants::RADIO_OPTION_ALIGNMENT
-                        && (other.right - other.left - (r.right - r.left)).abs()
+                    (other.left - target.left).abs() < crate::constants::RADIO_OPTION_ALIGNMENT
+                        && (other.right - other.left - (target.right - target.left)).abs()
                             < crate::constants::RADIO_OPTION_ALIGNMENT
                 } else {
-                    (other.top - r.top).abs() < crate::constants::RADIO_OPTION_ALIGNMENT
-                        && (other.bottom - other.top - (r.bottom - r.top)).abs()
+                    (other.top - target.top).abs() < crate::constants::RADIO_OPTION_ALIGNMENT
+                        && (other.bottom - other.top - (target.bottom - target.top)).abs()
                             < crate::constants::RADIO_OPTION_ALIGNMENT
                 }
             })
@@ -2005,20 +2008,25 @@ fn inferred_radio_group(
         if !current.is_empty() {
             segments.push(current);
         }
-        let run = segments
-            .into_iter()
-            .find(|run| run.iter().any(|(other, _)| duplicate_control(*other, r)))?;
+        let run = segments.into_iter().find(|run| {
+            run.iter()
+                .any(|(other, _)| duplicate_control(*other, target))
+        })?;
         // The loop starts a new segment at a repeated label, so each segment
         // already has distinct option labels.
         (run.len() >= 2).then_some(run)
     };
-    let horizontal = cluster(false);
-    let vertical = cluster(true);
+    let horizontal = cluster(false, r);
+    let vertical = cluster(true, r);
     // A 2×2 grid can describe either two horizontal questions or two vertical
     // groups. Without a header, that geometry is ambiguous, so leave the
     // controls separate instead of merging unrelated questions.
     match (horizontal, vertical) {
-        (Some(run), None) => {
+        (Some(run), None)
+            if !run
+                .iter()
+                .any(|(member, _)| cluster(true, *member).is_some()) =>
+        {
             let left = run
                 .iter()
                 .map(|(rect, _)| rect.left)
@@ -2034,7 +2042,11 @@ fn inferred_radio_group(
                 top.round() as i32
             ))
         }
-        (None, Some(run)) => {
+        (None, Some(run))
+            if !run
+                .iter()
+                .any(|(member, _)| cluster(false, *member).is_some()) =>
+        {
             let top = run
                 .iter()
                 .map(|(rect, _)| rect.top)
@@ -2052,6 +2064,105 @@ fn inferred_radio_group(
         }
         _ => None,
     }
+}
+
+fn ambiguous_radio_control(rects: &[Shape], words: &[Word], r: TextRect) -> bool {
+    let mut controls: Vec<(TextRect, String)> = Vec::new();
+    for shape in rects.iter().filter(|shape| {
+        shape.closed
+            && shape.round
+            && shape.blank.is_none()
+            && scan_control_size(
+                shape.rect.right - shape.rect.left,
+                shape.rect.bottom - shape.rect.top,
+            )
+            && (shape.rect.right - shape.rect.left - (shape.rect.bottom - shape.rect.top)).abs()
+                < crate::constants::CHECKBOX_SQUARE_TOLERANCE
+    }) {
+        let Some(label) = option_label(words, shape.rect) else {
+            continue;
+        };
+        if controls
+            .iter()
+            .any(|(other, _)| duplicate_control(*other, shape.rect))
+        {
+            continue;
+        }
+        controls.push((shape.rect, label));
+    }
+    if !controls
+        .iter()
+        .any(|(other, _)| duplicate_control(*other, r))
+    {
+        return false;
+    }
+    let cluster = |vertical: bool, target: TextRect| {
+        let mut same = controls
+            .iter()
+            .filter(|(other, _)| {
+                if vertical {
+                    (other.left - target.left).abs() < crate::constants::RADIO_OPTION_ALIGNMENT
+                        && (other.right - other.left - (target.right - target.left)).abs()
+                            < crate::constants::RADIO_OPTION_ALIGNMENT
+                } else {
+                    (other.top - target.top).abs() < crate::constants::RADIO_OPTION_ALIGNMENT
+                        && (other.bottom - other.top - (target.bottom - target.top)).abs()
+                            < crate::constants::RADIO_OPTION_ALIGNMENT
+                }
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        same.sort_by(|a, b| {
+            if vertical {
+                a.0.top.total_cmp(&b.0.top)
+            } else {
+                a.0.left.total_cmp(&b.0.left)
+            }
+        });
+        let gap = |a: &(TextRect, String), b: &(TextRect, String)| {
+            if vertical {
+                b.0.top - a.0.bottom
+            } else {
+                b.0.left - a.0.right
+            }
+        };
+        let in_gap = |value: f32| {
+            (crate::constants::RADIO_OPTION_MIN_GAP..=crate::constants::RADIO_OPTION_MAX_GAP)
+                .contains(&value)
+        };
+        let mut segments: Vec<Vec<(TextRect, String)>> = vec![];
+        let mut current: Vec<(TextRect, String)> = vec![];
+        let mut labels = std::collections::HashSet::new();
+        for control in same {
+            let label = control.1.to_ascii_lowercase();
+            let split = !current.is_empty()
+                && (!in_gap(gap(current.last().unwrap(), &control)) || labels.contains(&label));
+            if split {
+                segments.push(std::mem::take(&mut current));
+                labels.clear();
+            }
+            labels.insert(label);
+            current.push(control);
+        }
+        if !current.is_empty() {
+            segments.push(current);
+        }
+        segments.into_iter().find(|run| {
+            run.len() >= 2
+                && run
+                    .iter()
+                    .any(|(other, _)| duplicate_control(*other, target))
+        })
+    };
+    let horizontal = cluster(false, r);
+    let vertical = cluster(true, r);
+    horizontal.as_ref().is_some_and(|run| {
+        run.iter()
+            .any(|(member, _)| cluster(true, *member).is_some())
+    }) || vertical.as_ref().is_some_and(|run| {
+        run.iter()
+            .any(|(member, _)| cluster(false, *member).is_some())
+    })
 }
 
 fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
@@ -2415,9 +2526,13 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
         } else {
             None
         };
+        let ambiguous_radio =
+            check && shape.round && group.is_none() && ambiguous_radio_control(&rects, words, r);
         // An isolated round outline is not enough evidence for a form control.
         // In particular, letters in short words must not become checkboxes.
-        if shape.round && group.is_none() {
+        // A control in an ambiguous L/grid stays a checkbox consistently
+        // with every other control in that ambiguous set.
+        if shape.round && group.is_none() && !ambiguous_radio {
             continue;
         }
         // A caption never chooses a type. Shapes set checkbox, radio, and
@@ -2873,11 +2988,7 @@ fn recognize(mut input: PageInput, cancel: &AtomicBool) -> Result<Vec<DetectedFi
         ) {
             Ok(ocr_words) => {
                 for word in ocr_words {
-                    if !words.iter().any(|native| {
-                        native.text.eq_ignore_ascii_case(&word.text)
-                            && (overlap(native.rect, word.rect) > 0.5
-                                || overlap(word.rect, native.rect) > 0.5)
-                    }) {
+                    if !words.iter().any(|native| duplicate_ocr(native, &word)) {
                         words.push(word);
                     }
                 }
@@ -3005,6 +3116,19 @@ mod tests {
             supplement_ocr: false,
         }
     }
+    #[test]
+    fn supplementary_ocr_is_suppressed_by_overlapping_native_geometry() {
+        let native = test_word("Name:", 10., 10., 50., 20.);
+        let name = test_word("Name", 10., 10., 44., 20.);
+        let colon = test_word(":", 45., 10., 50., 20.);
+        assert!(duplicate_ocr(&native, &name));
+        assert!(duplicate_ocr(&native, &colon));
+        assert!(!duplicate_ocr(
+            &native,
+            &test_word("Other", 60., 10., 90., 20.)
+        ));
+    }
+
     #[test]
     fn detection_starts_a_bounded_batch_of_page_workers() {
         let mut doc = PdfDocument::new();
@@ -4583,6 +4707,35 @@ mod tests {
         assert_eq!(found[0].spec.group, found[1].spec.group);
         assert_eq!(found[0].spec.label, "Yes");
         assert_eq!(found[1].spec.label, "No");
+    }
+
+    #[test]
+    fn ambiguous_l_shaped_radio_controls_stay_consistent() {
+        let rect = |x, y, w, h| TextRect {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        let words = vec![
+            test_word("Yes", 120., 60., 140., 72.),
+            test_word("No", 195., 60., 210., 72.),
+            test_word("Maybe", 120., 95., 160., 107.),
+        ];
+        let mut input = test_input(words, vec![]);
+        input.circles = vec![
+            rect(100., 60., 12., 12.),
+            rect(175., 60., 12., 12.),
+            rect(100., 95., 12., 12.),
+        ];
+
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 3, "{found:?}");
+        assert!(
+            found
+                .iter()
+                .all(|field| field.spec.kind == FieldKind::Checkbox)
+        );
     }
 
     #[test]

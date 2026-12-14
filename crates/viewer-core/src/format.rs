@@ -254,6 +254,7 @@ pub fn normalize_number(input: &str, format: &str, decimals: u8) -> Result<Strin
         if !(1..=3).contains(&first.len())
             || groups.any(|group| group.len() != 3 || !group.bytes().all(|b| b.is_ascii_digit()))
             || first.is_empty()
+            || first.starts_with('0')
             || !first.bytes().all(|b| b.is_ascii_digit())
         {
             return Err(error());
@@ -634,6 +635,7 @@ mod tests {
         );
         assert_eq!(normalize_number("1234,5", "1,234.56", 2).unwrap(), "1234.5");
         assert_eq!(normalize_number("1,234", "1,234.56", 2).unwrap(), "1234");
+        assert!(normalize_number("0,123", "1,234.56", 2).is_err());
         assert_eq!(normalize_number("-12", "1.234,56", 2).unwrap(), "-12");
         assert!(normalize_number("1.2345", "1,234.56", 2).is_err());
         assert!(normalize_number("twelve", "1,234.56", 2).is_err());
