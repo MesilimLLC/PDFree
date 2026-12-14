@@ -60,6 +60,49 @@ static int count_private_keys(const STACK_OF(PKCS12_SAFEBAG) *bags,
     return keys;
 }
 
+static STACK_OF(PKCS12_SAFEBAG) *unpack_safe_bags(PKCS7 *safe,
+                                                  const char *password) {
+    if (safe == NULL) {
+        return NULL;
+    }
+    if (PKCS7_type_is_data(safe)) {
+        return PKCS12_unpack_p7data(safe);
+    }
+    if (PKCS7_type_is_encrypted(safe)) {
+        return PKCS12_unpack_p7encdata(safe, password, -1);
+    }
+    return NULL;
+}
+
+static int count_authsafe_private_keys(STACK_OF(PKCS7) *safes,
+                                       const char *password) {
+    const int safe_count = sk_PKCS7_num(safes);
+    if (safe_count < 0 || safe_count > 4096) {
+        return -1;
+    }
+
+    unsigned int visited = 0;
+    int keys = 0;
+    for (int i = 0; i < safe_count; ++i) {
+        STACK_OF(PKCS12_SAFEBAG) *bags =
+            unpack_safe_bags(sk_PKCS7_value(safes, i), password);
+        if (bags == NULL) {
+            return -1;
+        }
+
+        const int found = count_private_keys(bags, 0, &visited);
+        sk_PKCS12_SAFEBAG_pop_free(bags, PKCS12_SAFEBAG_free);
+        if (found < 0) {
+            return -1;
+        }
+        keys += found;
+        if (keys > 1) {
+            return 2;
+        }
+    }
+    return keys;
+}
+
 /* Return 0/1 for one key count, 2 for multiple keys, and -1 for malformed PFX. */
 int pdfree_pkcs12_private_key_count(const unsigned char *der,
                                     size_t der_len,
@@ -81,48 +124,7 @@ int pdfree_pkcs12_private_key_count(const unsigned char *der,
         return -1;
     }
 
-    const int safe_count = sk_PKCS7_num(safes);
-    if (safe_count < 0 || safe_count > 4096) {
-        sk_PKCS7_pop_free(safes, PKCS7_free);
-        PKCS12_free(p12);
-        return -1;
-    }
-
-    unsigned int visited = 0;
-    int keys = 0;
-    for (int i = 0; i < safe_count; ++i) {
-        PKCS7 *safe = sk_PKCS7_value(safes, i);
-        STACK_OF(PKCS12_SAFEBAG) *bags = NULL;
-        if (safe == NULL) {
-            keys = -1;
-            break;
-        }
-        if (PKCS7_type_is_data(safe)) {
-            bags = PKCS12_unpack_p7data(safe);
-        } else if (PKCS7_type_is_encrypted(safe)) {
-            bags = PKCS12_unpack_p7encdata(safe, password, -1);
-        } else {
-            keys = -1;
-            break;
-        }
-
-        if (bags == NULL) {
-            keys = -1;
-            break;
-        }
-        const int found = count_private_keys(bags, 0, &visited);
-        sk_PKCS12_SAFEBAG_pop_free(bags, PKCS12_SAFEBAG_free);
-        if (found < 0) {
-            keys = -1;
-            break;
-        }
-        keys += found;
-        if (keys > 1) {
-            keys = 2;
-            break;
-        }
-    }
-
+    const int keys = count_authsafe_private_keys(safes, password);
     sk_PKCS7_pop_free(safes, PKCS7_free);
     PKCS12_free(p12);
     return keys;
