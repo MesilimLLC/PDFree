@@ -61,6 +61,11 @@ if [[ "$model_is_valid" != true ]]; then
     mv -f -- "$temporary" "$model"
 fi
 
+# The custom tessdata directory hides system configs, so provide the TSV
+# config requested by the detector alongside the pinned language model.
+mkdir -p "$tessdata/configs"
+printf 'tessedit_create_tsv 1\n' > "$tessdata/configs/tsv"
+
 echo "Using $(tesseract --version | head -n 1) with the pinned English model."
 PDFREE_OCR_DIR="$ocr_dir" cargo test -p pdf-engine --test detection \
     scanned_form_detection_uses_offline_ocr -- --exact

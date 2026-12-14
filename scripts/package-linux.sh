@@ -11,14 +11,15 @@ case "$distro" in
         ;;
 esac
 
-version=$(cargo metadata --manifest-path "$root/Cargo.toml" --no-deps --format-version 1 \
-    | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "pdfree"))')
+metadata=$(cargo metadata --manifest-path "$root/Cargo.toml" --no-deps --format-version 1)
+version=$(python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "pdfree"))' <<< "$metadata")
+target_dir=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])' <<< "$metadata")
 export BINDGEN_EXTRA_CLANG_ARGS="${BINDGEN_EXTRA_CLANG_ARGS:--include stddef.h}"
 cargo build --manifest-path "$root/Cargo.toml" --locked --release -p pdfree
 
 package_root=$(mktemp -d)
 trap 'rm -rf -- "$package_root"' EXIT
-install -D -m 0755 "$root/target/release/pdfree" "$package_root/usr/bin/pdfree"
+install -D -m 0755 "$target_dir/release/pdfree" "$package_root/usr/bin/pdfree"
 install -D -m 0644 "$root/assets/pdfree.desktop" \
     "$package_root/usr/share/applications/pdfree.desktop"
 install -D -m 0644 "$root/assets/pdfree-logo.svg" \
