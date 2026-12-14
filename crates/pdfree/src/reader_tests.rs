@@ -3686,7 +3686,7 @@ fn print_waits_for_the_completion_check_and_each_issue_row_jumps_to_its_field() 
 }
 
 #[test]
-fn form_issue_rows_select_the_radio_member_they_name() {
+fn form_issue_rows_deduplicate_radio_groups_and_select_a_representative() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
         window,
@@ -3751,37 +3751,27 @@ fn form_issue_rows_select_the_radio_member_they_name() {
     // Clear the new selection before the check runs.
     state.borrow_mut().action(&ui, "form-close");
     state.borrow_mut().action(&ui, "form-prepare");
-    // An unanswered radio group reports one issue for each member.
+    // An unanswered radio group reports one issue, represented by its first
+    // member. Individual choices remain available through the browser.
     state.borrow_mut().action(&ui, "form-check");
-    wait(&mut state.borrow_mut(), &ui, |_, u| {
-        !u.get_form_checking() && u.get_form_issues().row_count() == 2
-    });
+    wait(&mut state.borrow_mut(), &ui, |_, u| !u.get_form_checking());
     let issues = ui.get_form_issues();
+    assert_eq!(issues.row_count(), 1);
     assert_eq!(issues.row_data(0).unwrap().title, "Page 2 · Standard");
-    assert_eq!(issues.row_data(1).unwrap().title, "Page 2 · Express");
     // Evict the radio page, so its issues must keep the member identity.
     state.borrow_mut().form_refresh(&ui, &[0]);
     wait(&mut state.borrow_mut(), &ui, |s, _| {
         !s.forms.records.contains_key(&1)
     });
 
-    // The second issue must select the second member, not the first field
-    // with the shared group name. Its page loads again first.
-    ui.invoke_form_issue_select(1);
+    // The issue selects its representative member after the page reloads.
+    ui.invoke_form_issue_select(0);
     wait(&mut state.borrow_mut(), &ui, |s, u| {
-        s.forms.records.contains_key(&1) && u.get_form_selected() && u.get_form_label() == "Express"
+        s.forms.records.contains_key(&1)
+            && u.get_form_selected()
+            && u.get_form_label() == "Standard"
     });
     assert_eq!(state.borrow().viewport.current_page, 1);
-
-    // A loaded page selects the named member directly, in both directions.
-    ui.invoke_form_issue_select(0);
-    wait(&mut state.borrow_mut(), &ui, |_, u| {
-        u.get_form_selected() && u.get_form_label() == "Standard"
-    });
-    ui.invoke_form_issue_select(1);
-    wait(&mut state.borrow_mut(), &ui, |_, u| {
-        u.get_form_selected() && u.get_form_label() == "Express"
-    });
 }
 
 #[test]
@@ -5918,9 +5908,10 @@ fn field_browser_searches_filters_groups_and_zooms_to_a_field() {
     // The first review scan after the edit may still be in flight. Wait for it
     // before the test reads catalog-only rows.
     wait(&mut state.borrow_mut(), &ui, |_, u| {
-        (0..u.get_form_browser_rows().row_count())
-            .filter_map(|i| u.get_form_browser_rows().row_data(i))
-            .any(|row| row.kind == 1 && row.name == "full_name")
+        !u.get_form_browser_summary().contains("Loading fields")
+            && (0..u.get_form_browser_rows().row_count())
+                .filter_map(|i| u.get_form_browser_rows().row_data(i))
+                .any(|row| row.kind == 1 && row.name == "full_name")
     });
     let full_name = fields()
         .into_iter()

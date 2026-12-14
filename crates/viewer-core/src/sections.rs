@@ -10,6 +10,7 @@ use crate::{TextRect, names};
 
 /// Separates a row or section from a column in a table label.
 pub const SEPARATOR: &str = " · ";
+const TABLE_ROW_TOLERANCE: f32 = 3.0;
 
 /// Join a row or section with a column.
 pub fn label(section: &str, column: &str) -> String {
@@ -60,58 +61,37 @@ pub fn repeated(fields: &[FormField], selected: &FieldSpec, used: &[String]) -> 
         return Vec::new();
     }
     let on_page = |field: &&FormField| field.spec.page == selected.page;
-    let anchor = |wanted: &str| {
-        fields
-            .iter()
-            .filter(on_page)
-            .filter_map(|field| {
-                let (field_section, _) = split(&field.spec.label)?;
-                (field_section == wanted).then_some(field.spec.rect.top)
-            })
-            .min_by(f32::total_cmp)
-    };
-    let Some(selected_anchor) = anchor(section) else {
-        return Vec::new();
-    };
-    let offset = selected.rect.top - selected_anchor;
     let height = selected.rect.bottom - selected.rect.top;
     // Keep a copy inside the selected table. Two tables on one page can use
     // the same member names, and those names alone do not identify a table.
-    // Start with the selected row, then grow through nearby rows that overlap
-    // its horizontal span. Another table below with the same x-ranges but a
-    // separate vertical gap is not part of this table.
-    let (table_left, table_right) = fields
+    // Seed bounds from the selected row, then grow through nearby rows that
+    // overlap its horizontal span. Another table below with the same x-ranges
+    // and section labels must not seed these bounds.
+    let selected_row = fields
         .iter()
         .filter(on_page)
-        .filter(|field| {
-            split(&field.spec.label).is_some_and(|(field_section, _)| field_section == section)
-        })
-        .fold(
-            (f32::INFINITY, f32::NEG_INFINITY),
-            |(left, right), field| {
-                (
-                    left.min(field.spec.rect.left),
-                    right.max(field.spec.rect.right),
-                )
-            },
-        );
-    let mut table_top = fields
+        .filter(|field| (field.spec.rect.top - selected.rect.top).abs() <= TABLE_ROW_TOLERANCE)
+        .collect::<Vec<_>>();
+    let mut table_left = selected.rect.left;
+    let mut table_right = selected.rect.right;
+    let mut table_top = selected.rect.top;
+    let mut table_bottom = selected.rect.bottom;
+    for field in &selected_row {
+        table_left = table_left.min(field.spec.rect.left);
+        table_right = table_right.max(field.spec.rect.right);
+        table_top = table_top.min(field.spec.rect.top);
+        table_bottom = table_bottom.max(field.spec.rect.bottom);
+    }
+    let selected_anchor = selected_row
         .iter()
-        .filter(on_page)
-        .filter(|field| {
-            split(&field.spec.label).is_some_and(|(field_section, _)| field_section == section)
+        .filter_map(|field| {
+            let (field_section, _) = split(&field.spec.label)?;
+            (field_section == section).then_some(field.spec.rect.top)
         })
-        .map(|field| field.spec.rect.top)
-        .fold(f32::INFINITY, f32::min);
-    let mut table_bottom = fields
-        .iter()
-        .filter(on_page)
-        .filter(|field| {
-            split(&field.spec.label).is_some_and(|(field_section, _)| field_section == section)
-        })
-        .map(|field| field.spec.rect.bottom)
-        .fold(f32::NEG_INFINITY, f32::max);
-    let row_gap = (height * 4.).max(36.);
+        .min_by(f32::total_cmp)
+        .unwrap_or(selected.rect.top);
+    let offset = selected.rect.top - selected_anchor;
+    let row_gap = (height * 4.).max(TABLE_ROW_TOLERANCE * 12.);
     loop {
         let mut grown = false;
         for field in fields.iter().filter(on_page) {
@@ -133,15 +113,26 @@ pub fn repeated(fields: &[FormField], selected: &FieldSpec, used: &[String]) -> 
             break;
         }
     }
+    let in_table = |field: &&FormField| {
+        on_page(field)
+            && field.spec.rect.right > table_left
+            && field.spec.rect.left < table_right
+            && field.spec.rect.bottom > table_top
+            && field.spec.rect.top < table_bottom
+    };
+    let anchor = |wanted: &str| {
+        fields
+            .iter()
+            .filter(in_table)
+            .filter_map(|field| {
+                let (field_section, _) = split(&field.spec.label)?;
+                (field_section == wanted).then_some(field.spec.rect.top)
+            })
+            .min_by(f32::total_cmp)
+    };
     let mut sections = fields
         .iter()
-        .filter(on_page)
-        .filter(|field| {
-            field.spec.rect.right > table_left
-                && field.spec.rect.left < table_right
-                && field.spec.rect.bottom > table_top
-                && field.spec.rect.top < table_bottom
-        })
+        .filter(in_table)
         .filter_map(|field| split(&field.spec.label).map(|(section, _)| section.to_string()))
         .collect::<Vec<_>>();
     sections.sort();
@@ -152,7 +143,7 @@ pub fn repeated(fields: &[FormField], selected: &FieldSpec, used: &[String]) -> 
         if target == section {
             continue;
         }
-        let already = fields.iter().filter(on_page).any(|field| {
+        let already = fields.iter().filter(in_table).any(|field| {
             split(&field.spec.label).is_some_and(|(field_section, field_column)| {
                 field_section == target && field_column == column
             })

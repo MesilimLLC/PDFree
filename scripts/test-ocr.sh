@@ -40,20 +40,27 @@ if [[ ! -x "$ocr_dir/env/bin/tesseract" ]]; then
         osx-arm64) micromamba_sha=acef4eaab19ec2174ad5a449e5aad981ca326270db819502ff096a92fc31caa6 ;;
         *) echo "Unsupported micromamba platform: $platform" >&2; exit 1 ;;
     esac
-    if [[ ! -x "$micromamba" ]]; then
+    mkdir -p "$root/.tools/bin"
+    archive="$root/.tools/micromamba-$platform-2.10.0.tar.bz2"
+    if [[ ! -f "$archive" ]] || [[ $(hash_file "$archive") != "$micromamba_sha" ]]; then
         echo "Downloading micromamba 2.10.0..."
-        mkdir -p "$root/.tools"
-        archive="$root/.tools/micromamba.tar.bz2"
-        curl -LfsS "https://micro.mamba.pm/api/micromamba/$platform/2.10.0" -o "$archive"
-        if [[ $(hash_file "$archive") != "$micromamba_sha" ]]; then
-            echo "Micromamba checksum mismatch: $archive" >&2
-            rm -f "$archive"
+        download="$archive.tmp.$$"
+        curl -LfsS "https://micro.mamba.pm/api/micromamba/$platform/2.10.0" -o "$download"
+        if [[ $(hash_file "$download") != "$micromamba_sha" ]]; then
+            echo "Micromamba checksum mismatch: $download" >&2
+            rm -f "$download"
             exit 1
         fi
-        tar -xj -C "$root/.tools" -f "$archive" bin/micromamba
-        rm -f "$archive"
+        mv -f "$download" "$archive"
     fi
-    "$micromamba" --version
+    # Reinstall from the verified pinned archive. Never trust or execute a
+    # previously installed binary that may have come from the old latest URL.
+    rm -f "$micromamba"
+    tar -xj -C "$root/.tools" -f "$archive" bin/micromamba
+    [[ "$("$micromamba" --version)" == "2.10.0" ]] || {
+        echo "Unexpected micromamba version." >&2
+        exit 1
+    }
     echo "Installing Tesseract 5.5.0 into $ocr_dir..."
     MAMBA_ROOT_PREFIX="$root/.tools/mamba" "$micromamba" create -y \
         -p "$ocr_dir/env" -c conda-forge tesseract=5.5.0 >/dev/null

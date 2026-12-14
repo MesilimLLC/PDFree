@@ -21,7 +21,7 @@ const MAX_ISSUE_ROWS: usize = 50;
 
 // A values file is a small data file. Reading a larger one on the UI thread
 // would freeze the window.
-const MAX_VALUES_FILE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_VALUES_FILE_BYTES: u64 = viewer_core::sheet::MAX_SHEET_BYTES as u64;
 
 fn issue_detail(locale: viewer_core::Locale, issue: &FormIssue) -> String {
     match issue.problem {
@@ -868,6 +868,11 @@ impl State {
         let Some(spec) = self.forms.browser.get(&id).map(|field| field.spec.clone()) else {
             return;
         };
+        // Browser navigation deliberately keeps focus on the row. Clear any
+        // value-control latch left by keyboard editing the previously selected
+        // field so a rebuilt editor cannot take focus from the browser.
+        ui.set_form_list_focus(false);
+        ui.set_form_value_focus_pending(false);
         let loaded = self
             .forms
             .records
@@ -1795,9 +1800,6 @@ impl State {
                     } else {
                         "Off".into()
                     };
-                    if let Some(row) = self.forms.browser.get_mut(&f.id) {
-                        row.value = FormValue::Text(text.clone());
-                    }
                     self.form_pending(f.spec.page, f.spec.name, Some(f.id.widget), false);
                     self.form_submit(
                         ui,
@@ -1812,9 +1814,6 @@ impl State {
                 if let Some(f) = self.selected_form()
                     && let Some(v) = f.export_values.get(ui.get_form_choice() as usize)
                 {
-                    if let Some(row) = self.forms.browser.get_mut(&f.id) {
-                        row.value = FormValue::Text(v.clone());
-                    }
                     self.form_pending(f.spec.page, f.spec.name.clone(), Some(f.id.widget), false);
                     self.form_submit(
                         ui,
@@ -3039,21 +3038,28 @@ impl State {
                 }
                 if let Some(path) = self.forms.values_export.take() {
                     let rows = viewer_core::sheet::export_rows(fields);
-                    let mut message =
-                        match std::fs::write(&path, viewer_core::sheet::export(fields)) {
-                            Ok(()) => format!(
-                                "Exported {} to {}.",
-                                plural(rows, "value", "values"),
-                                path.file_name().unwrap_or_default().to_string_lossy()
-                            ),
-                            Err(error) => {
-                                self.form_error(
-                                    ui,
-                                    format!("Could not write {}: {error}", path.display()),
-                                );
-                                return true;
-                            }
-                        };
+                    let csv = viewer_core::sheet::export(fields);
+                    if csv.len() > MAX_VALUES_FILE_BYTES as usize {
+                        self.form_error(
+                            ui,
+                            "The values file is larger than the 4 MiB import limit; the destination was not changed.",
+                        );
+                        return true;
+                    }
+                    let mut message = match std::fs::write(&path, csv) {
+                        Ok(()) => format!(
+                            "Exported {} to {}.",
+                            plural(rows, "value", "values"),
+                            path.file_name().unwrap_or_default().to_string_lossy()
+                        ),
+                        Err(error) => {
+                            self.form_error(
+                                ui,
+                                format!("Could not write {}: {error}", path.display()),
+                            );
+                            return true;
+                        }
+                    };
                     if !*complete {
                         message.push_str(" Some pages could not be read.");
                     }

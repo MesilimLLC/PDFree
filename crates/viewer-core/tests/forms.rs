@@ -30,7 +30,14 @@ fn completion_check_lists_missing_required_and_invalid_values() {
     let entry = |name: &str, kind: FieldKind, required: bool, value: FormValue, read_only: bool| {
         FormField {
             id: FieldRef {
-                field: 1,
+                field: match name {
+                    "name" => 1,
+                    "spaces" => 2,
+                    "when" => 3,
+                    "fixed" => 4,
+                    "note" => 5,
+                    _ => 6,
+                },
                 widget: 1,
                 page: 2,
             },
@@ -113,7 +120,7 @@ fn completion_check_lists_missing_required_and_invalid_values() {
 }
 
 #[test]
-fn radio_group_issues_keep_each_member_identity() {
+fn radio_group_issues_are_reported_once_per_field() {
     use viewer_core::{FieldRef, FormField, page_issues};
     let member = |widget: i32, label: &str| FormField {
         id: FieldRef {
@@ -134,7 +141,7 @@ fn radio_group_issues_keep_each_member_identity() {
         export_values: vec![],
         export_value: "Off".into(),
         editable: true,
-        signable: true,
+        signable: false,
         authorable: true,
         reason: String::new(),
         detection: None,
@@ -142,15 +149,37 @@ fn radio_group_issues_keep_each_member_identity() {
         multi_select: false,
     };
     let issues = page_issues(&[member(1, "Standard"), member(2, "Express")]);
-    assert_eq!(issues.len(), 2, "each unanswered member is one issue");
-    assert_eq!(
-        issues[0].name, issues[1].name,
-        "radio members share their group name"
-    );
+    assert_eq!(issues.len(), 1, "one parent field produces one issue");
     assert_eq!(issues[0].label, "Standard");
-    assert_eq!(issues[1].label, "Express");
     assert_eq!(issues[0].id.widget, 1);
-    assert_eq!(issues[1].id.widget, 2);
+}
+
+#[test]
+fn completion_check_skips_required_fields_that_cannot_be_edited() {
+    use viewer_core::{FieldRef, FormField, page_issues};
+    let mut scripted = FormField {
+        id: FieldRef {
+            field: 8,
+            widget: 1,
+            page: 0,
+        },
+        spec: FieldSpec {
+            required: true,
+            ..spec(FieldKind::Text)
+        },
+        value: FormValue::Text(String::new()),
+        export_values: vec![],
+        export_value: String::new(),
+        editable: false,
+        signable: false,
+        authorable: true,
+        reason: "Scripted or calculated field".into(),
+        detection: None,
+        password: false,
+        multi_select: false,
+    };
+    scripted.spec.read_only = false;
+    assert!(page_issues(&[scripted]).is_empty());
 }
 
 #[test]

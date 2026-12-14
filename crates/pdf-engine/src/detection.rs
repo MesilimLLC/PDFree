@@ -88,6 +88,7 @@ struct PageInput {
     circles: Vec<TextRect>,
     blocked: Vec<TextRect>,
     name_prefix: String,
+    supplement_ocr: bool,
 }
 struct ActiveWorker {
     page: usize,
@@ -268,26 +269,30 @@ impl Detection {
                 }
             }
         }
-        // Drain any results that are already ready. Workers still running
-        // stay in the active list for the next advance.
-        let mut index = 0;
-        while index < self.active.len() {
-            match self.active[index].receiver.try_recv() {
-                Ok(Ok(fields)) => {
-                    let worker = self.active.remove(index);
-                    let _ = worker.handle.join();
-                    self.fresh.insert(worker.page, fields);
-                }
-                Ok(Err(error)) => {
-                    let worker = self.active.remove(index);
-                    let _ = worker.handle.join();
-                    first_error.get_or_insert(error);
-                }
-                Err(mpsc::TryRecvError::Empty) => index += 1,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    let worker = self.active.remove(index);
-                    let _ = worker.handle.join();
-                    first_error.get_or_insert_with(|| "OCR worker stopped unexpectedly.".into());
+        // After an error or cancellation, cache any workers that completed in
+        // the meantime. On the success path, leave them active so the next
+        // call collects them through the normal candidate/limit bookkeeping.
+        if first_error.is_some() || self.cancel.load(Ordering::Acquire) {
+            let mut index = 0;
+            while index < self.active.len() {
+                match self.active[index].receiver.try_recv() {
+                    Ok(Ok(fields)) => {
+                        let worker = self.active.remove(index);
+                        let _ = worker.handle.join();
+                        self.fresh.insert(worker.page, fields);
+                    }
+                    Ok(Err(error)) => {
+                        let worker = self.active.remove(index);
+                        let _ = worker.handle.join();
+                        first_error.get_or_insert(error);
+                    }
+                    Err(mpsc::TryRecvError::Empty) => index += 1,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        let worker = self.active.remove(index);
+                        let _ = worker.handle.join();
+                        first_error
+                            .get_or_insert_with(|| "OCR worker stopped unexpectedly.".into());
+                    }
                 }
             }
         }
@@ -435,20 +440,22 @@ fn snapshot(doc: &PdfDocument, page: usize, name_prefix: String) -> Result<PageI
     blocked.extend(crate::forms::suppressed(doc, page)?);
     // Raster analysis turns artwork inside embedded images (seal
     // checkerboards, photo edges) into convincing little boxes. Exclude
-    // small images from detection; a full-page image is a scan, whose
-    // fields are exactly what raster detection exists to find.
+    // small images from detection; supplement sparse native text when a scan
+    // image covers nearly the full page.
     let page_area = bounds.width() * bounds.height();
-    // A full-page image is a scan. Native text can be a small overlay or a
-    // stamp, so OCR the page instead of treating that text as its labels.
-    // A digital form can also use a large background image, so only discard
-    // the text layer when it is too sparse to describe a real document.
-    if images
+    let native_chars = words
         .iter()
-        .any(|r| (r.right - r.left).max(0.) * (r.bottom - r.top).max(0.) > 0.5 * page_area)
-        && words.len() < 12
-    {
-        words.clear();
-    }
+        .map(|word| word.text.chars().filter(|ch| ch.is_alphanumeric()).count())
+        .sum::<usize>();
+    let supplement_ocr = images.iter().any(|r| {
+        let area = (r.right - r.left).max(0.) * (r.bottom - r.top).max(0.);
+        area >= 0.75 * page_area
+            && r.left <= 0.05 * bounds.width()
+            && r.top <= 0.05 * bounds.height()
+            && r.right >= 0.95 * bounds.width()
+            && r.bottom >= 0.95 * bounds.height()
+    }) && words.len() <= 5
+        && native_chars <= 24;
     blocked.extend(images.into_iter().filter(|r| {
         let area = (r.right - r.left).max(0.) * (r.bottom - r.top).max(0.);
         area > 0. && area <= 0.20 * page_area
@@ -465,6 +472,7 @@ fn snapshot(doc: &PdfDocument, page: usize, name_prefix: String) -> Result<PageI
         circles,
         blocked,
         name_prefix,
+        supplement_ocr,
     })
 }
 
@@ -1478,13 +1486,8 @@ fn table_column_name(
     // A sentence names the column it mentions; do not copy it to every
     // column in the table. With several unnamed columns only the first
     // text column receives it.
-    let first_text_column = words.iter().any(|word| {
-        word.rect.right >= table_left - 2.
-            && word.rect.right <= r.left
-            && (word.rect.top - r.top).abs() < crate::constants::DIRECT_LABEL_VERTICAL_TOLERANCE
-            && word.text.chars().any(char::is_alphabetic)
-    });
-    if first_text_column && !named.eq_ignore_ascii_case("Amount") {
+    let first_text_column = r.left <= table_left + crate::constants::GRID_TOLERANCE;
+    if !first_text_column && !named.eq_ignore_ascii_case("Amount") {
         None
     } else {
         Some(named)
@@ -1955,6 +1958,18 @@ fn option_label_right(words: &[Word], r: TextRect) -> Option<String> {
     let mut near = words
         .iter()
         .filter(|word| {
+            // OCR can mistake a hollow radio circle for the letter "O" and
+            // attach that glyph to the option text. Ignore it only when the
+            // glyph overlaps the control itself; a real option label may be
+            // a single letter too.
+            let spurious_circle_glyph = (word.text.eq_ignore_ascii_case("o") || word.text == "0")
+                && word.rect.left < r.right - 2.
+                && word.rect.right > r.left + 2.
+                && word.rect.top < r.bottom
+                && word.rect.bottom > r.top;
+            if spurious_circle_glyph {
+                return false;
+            }
             let right = word.rect.left - r.right;
             (-2. ..=crate::constants::RADIO_OPTION_LABEL_GAP).contains(&right)
                 && (word.rect.top - r.top).abs() < crate::constants::RADIO_OPTION_LABEL_TOP
@@ -2127,39 +2142,46 @@ fn inferred_radio_group(
         // already has distinct option labels.
         (run.len() >= 2).then_some(run)
     };
-    if let Some(run) = cluster(false) {
-        let left = run
-            .iter()
-            .map(|(rect, _)| rect.left)
-            .fold(f32::INFINITY, f32::min);
-        let top = run
-            .iter()
-            .map(|(rect, _)| rect.top)
-            .fold(f32::INFINITY, f32::min);
-        return Some(format!(
-            "{}_radio_h_{}_{}",
-            prefix,
-            left.round() as i32,
-            top.round() as i32
-        ));
+    let horizontal = cluster(false);
+    let vertical = cluster(true);
+    // A 2×2 grid can describe either two horizontal questions or two vertical
+    // groups. Without a header, that geometry is ambiguous, so leave the
+    // controls separate instead of merging unrelated questions.
+    match (horizontal, vertical) {
+        (Some(run), None) => {
+            let left = run
+                .iter()
+                .map(|(rect, _)| rect.left)
+                .fold(f32::INFINITY, f32::min);
+            let top = run
+                .iter()
+                .map(|(rect, _)| rect.top)
+                .fold(f32::INFINITY, f32::min);
+            Some(format!(
+                "{}_radio_h_{}_{}",
+                prefix,
+                left.round() as i32,
+                top.round() as i32
+            ))
+        }
+        (None, Some(run)) => {
+            let top = run
+                .iter()
+                .map(|(rect, _)| rect.top)
+                .fold(f32::INFINITY, f32::min);
+            let left = run
+                .iter()
+                .map(|(rect, _)| rect.left)
+                .fold(f32::INFINITY, f32::min);
+            Some(format!(
+                "{}_radio_v_{}_{}",
+                prefix,
+                left.round() as i32,
+                top.round() as i32
+            ))
+        }
+        _ => None,
     }
-    if let Some(run) = cluster(true) {
-        let top = run
-            .iter()
-            .map(|(rect, _)| rect.top)
-            .fold(f32::INFINITY, f32::min);
-        let left = run
-            .iter()
-            .map(|(rect, _)| rect.left)
-            .fold(f32::INFINITY, f32::min);
-        return Some(format!(
-            "{}_radio_v_{}_{}",
-            prefix,
-            left.round() as i32,
-            top.round() as i32
-        ));
-    }
-    None
 }
 
 fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
@@ -2325,7 +2347,18 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
         };
         let line = !shape.closed && shape.blank.is_none();
         let nearest_label = label(words, r, check, line);
-        let nearby = if line
+        let nearby = if check && shape.round {
+            // Use the same short, right-side option caption for the radio's
+            // visible label and its inferred group. General checkbox caption
+            // matching can include an OCR "O" substituted for the circle.
+            let confidence = nearest_label
+                .as_ref()
+                .map(|(_, confidence)| *confidence)
+                .unwrap_or(1.);
+            option_label(words, r)
+                .map(|text| (text, confidence))
+                .or(nearest_label)
+        } else if line
             && nearest_label
                 .as_ref()
                 .is_none_or(|(label, _)| !has_useful_label(label))
@@ -2438,7 +2471,8 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
         // also lets a bare section marker such as "EXHIBIT 1" name an amount.
         let currency =
             currency_before(words, r) || ['$', '€', '£'].iter().any(|mark| label.contains(*mark));
-        let heading = if weak {
+        let radio_option = check && shape.round;
+        let heading = if weak && !radio_option {
             nearest_heading(words, r, page_height, currency)
         } else {
             None
@@ -2537,7 +2571,7 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
         } else {
             FieldKind::Text
         };
-        let label = if weak {
+        let label = if weak && !radio_option {
             viewer_core::label::suggestion(&label, heading.as_deref()).unwrap_or(label)
         } else {
             label
@@ -2960,22 +2994,38 @@ fn recheck_crop(input: &PageInput, found: &[DetectedField]) -> (PageInput, (f32,
             circles: vec![],
             blocked: vec![],
             name_prefix: input.name_prefix.clone(),
+            supplement_ocr: false,
         },
         (left as f32 / input.scale, top as f32 / input.scale),
     )
 }
 fn recognize(mut input: PageInput, cancel: &AtomicBool) -> Result<Vec<DetectedField>> {
     let angle = deskew(&mut input, cancel)?;
-    let words = if input.words.is_empty() {
-        ocr(
+    let mut words = input.words.clone();
+    if input.words.is_empty() || input.supplement_ocr {
+        match ocr(
             &input,
             crate::constants::OCR_FACTOR_PRIMARY,
             crate::constants::OCR_PSM_PRIMARY,
             cancel,
-        )?
-    } else {
-        input.words.clone()
-    };
+        ) {
+            Ok(ocr_words) => {
+                for word in ocr_words {
+                    if !words.iter().any(|native| {
+                        native.text.eq_ignore_ascii_case(&word.text)
+                            && (overlap(native.rect, word.rect) > 0.5
+                                || overlap(word.rect, native.rect) > 0.5)
+                    }) {
+                        words.push(word);
+                    }
+                }
+            }
+            Err(error) if input.words.is_empty() || cancel.load(Ordering::Acquire) => {
+                return Err(error);
+            }
+            Err(_) => {}
+        }
+    }
     let mut found = candidates(&input, &words);
     // The OCR recheck only refines uncertain fields. When the page already
     // has digital text, unavailable OCR must not discard first-pass fields.
@@ -2988,7 +3038,9 @@ fn recognize(mut input: PageInput, cancel: &AtomicBool) -> Result<Vec<DetectedFi
             cancel,
         ) {
             Ok(second) => Some((second, offset)),
-            Err(error) if input.words.is_empty() => return Err(error),
+            Err(error) if input.words.is_empty() || cancel.load(Ordering::Acquire) => {
+                return Err(error);
+            }
             Err(_) => None,
         }
     } else {
@@ -3088,6 +3140,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "test".into(),
+            supplement_ocr: false,
         }
     }
     #[test]
@@ -3328,8 +3381,19 @@ mod tests {
             word("follows:", 54., 86.),
         ];
         assert_eq!(
-            table_column_name(&lead_in, 104., r, 20., 280.),
+            table_column_name(&lead_in, 104., r, 40., 300.),
             Some("Description".into())
+        );
+        let second_column = TextRect {
+            left: 320.,
+            top: 104.,
+            right: 400.,
+            bottom: 122.,
+        };
+        assert_eq!(
+            table_column_name(&lead_in, 104., second_column, 40., 400.),
+            None,
+            "a single-column lead-in must not label its sibling column"
         );
         let generic = vec![
             word("The", 40., 70.),
@@ -3339,13 +3403,13 @@ mod tests {
             word("as", 40., 86.),
             word("follows:", 54., 86.),
         ];
-        assert_eq!(table_column_name(&generic, 104., r, 20., 280.), None);
+        assert_eq!(table_column_name(&generic, 104., r, 40., 300.), None);
         let mid_sentence = vec![
             word("as", 40., 86.),
             word("follows.", 54., 86.),
             word("The", 120., 86.),
         ];
-        assert_eq!(table_column_name(&mid_sentence, 104., r, 20., 280.), None);
+        assert_eq!(table_column_name(&mid_sentence, 104., r, 40., 300.), None);
         let amount = vec![word("$____", 30., 100.)];
         assert_eq!(
             table_column_name(&amount, 104., r, 20., 280.),
@@ -3437,6 +3501,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "test".into(),
+            supplement_ocr: false,
         };
         let result = candidates(&input, &input.words);
         assert_eq!(result.len(), 1);
@@ -3486,6 +3551,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "test".into(),
+            supplement_ocr: false,
         };
 
         let found = candidates(&input, &input.words);
@@ -3568,6 +3634,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "flat".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &words);
         assert_eq!(found.len(), 2, "{found:?}");
@@ -3646,6 +3713,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "sig".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -3687,6 +3755,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "line".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -3732,6 +3801,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "currency".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -3772,6 +3842,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "notes".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:#?}");
@@ -3805,6 +3876,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "priority".into(),
+            supplement_ocr: false,
         };
         // The box alone is a real field, so a pass cannot come from it
         // being rejected for another reason.
@@ -3854,6 +3926,7 @@ mod tests {
             circles: vec![rect(100., 60., 12., 12.), rect(100., 95., 12., 12.)],
             blocked: vec![],
             name_prefix: "choices".into(),
+            supplement_ocr: false,
         };
         assert_eq!(
             option_label(&input.words, rect(100., 60., 12., 12.)),
@@ -3914,6 +3987,7 @@ mod tests {
             circles: vec![rect(100., 60., 12., 12.), rect(100., 95., 12., 12.)],
             blocked: vec![],
             name_prefix: "left-labels".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 2, "{found:?}");
@@ -3955,6 +4029,7 @@ mod tests {
             circles,
             blocked: vec![],
             name_prefix: "two-questions".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 4, "{found:?}");
@@ -3994,6 +4069,7 @@ mod tests {
             circles: vec![rect(100., 60., 12., 12.), rect(230., 60., 12., 12.)],
             blocked: vec![],
             name_prefix: "horizontal".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 2, "{found:?}");
@@ -4032,6 +4108,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "sizes".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 2, "{found:?}");
@@ -4058,6 +4135,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "unlabelled".into(),
+            supplement_ocr: false,
         };
         assert!(candidates(&input, &input.words).is_empty());
     }
@@ -4087,6 +4165,7 @@ mod tests {
             circles: vec![rect(100., 60., 12., 12.), rect(100., 95., 12., 12.)],
             blocked: vec![],
             name_prefix: "duplicate-labels".into(),
+            supplement_ocr: false,
         };
         assert!(candidates(&input, &input.words).is_empty());
     }
@@ -4122,6 +4201,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "filled".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -4162,6 +4242,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "small-scan".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -4202,6 +4283,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "high-res-scan".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -4245,6 +4327,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "marked-scan".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -4285,6 +4368,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "weak-scan".into(),
+            supplement_ocr: false,
         };
         assert!(candidates(&input, &input.words).is_empty());
     }
@@ -4322,6 +4406,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "consent".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -4359,6 +4444,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "tiny-filled".into(),
+            supplement_ocr: false,
         };
         assert!(candidates(&input, &input.words).is_empty());
     }
@@ -4400,6 +4486,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "hand-drawn".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -4443,6 +4530,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "duplicate".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -4485,6 +4573,7 @@ mod tests {
             circles: vec![rect(100., 60., 12., 12.), rect(100., 95., 12., 12.)],
             blocked: vec![],
             name_prefix: "radios".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 2);
@@ -4545,6 +4634,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "test".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:#?}");
@@ -4589,6 +4679,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "test".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:#?}");
@@ -4662,6 +4753,7 @@ mod tests {
             round: false,
             native,
             blank: None,
+            filled: false,
         };
         assert!(!checkbox_candidate(shape(6., 6., false), 6., 6.));
         assert!(!checkbox_candidate(shape(8., 5., false), 8., 5.));
@@ -4762,6 +4854,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "test".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 2, "{found:#?}");
@@ -4809,6 +4902,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "table".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 6, "{found:#?}");
@@ -4857,6 +4951,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "large-box".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -4964,6 +5059,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "large-scan".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -5138,96 +5234,6 @@ mod tests {
         assert!(!checkbox_extended_candidate(blank, 12., 12.));
     }
     #[test]
-    fn radio_groups_require_multiple_round_controls_and_explicit_grouping() {
-        let rect = |x, y, w, h| TextRect {
-            left: x,
-            top: y,
-            right: x + w,
-            bottom: y + h,
-        };
-        let input = PageInput {
-            page: 0,
-            width: 800,
-            height: 500,
-            gray: vec![255; 800 * 500],
-            scale: 2.,
-            words: vec![
-                Word {
-                    text: "Select one".into(),
-                    rect: rect(30., 20., 90., 12.),
-                    confidence: 1.,
-                },
-                Word {
-                    text: "Yes".into(),
-                    rect: rect(120., 60., 30., 12.),
-                    confidence: 1.,
-                },
-                Word {
-                    text: "No".into(),
-                    rect: rect(120., 95., 30., 12.),
-                    confidence: 1.,
-                },
-            ],
-            vectors: vec![],
-            blanks: vec![],
-            circles: vec![rect(100., 60., 12., 12.), rect(100., 95., 12., 12.)],
-            blocked: vec![],
-            name_prefix: "radios".into(),
-        };
-        let found = candidates(&input, &input.words);
-        assert_eq!(found.len(), 2);
-        assert!(found.iter().all(|f| f.spec.kind == FieldKind::Radio));
-        assert_eq!(found[0].spec.group, found[1].spec.group);
-        let words = input
-            .words
-            .iter()
-            .filter(|w| w.text != "Select one")
-            .cloned()
-            .collect::<Vec<_>>();
-        assert!(candidates(&input, &words).is_empty());
-    }
-
-    #[test]
-    fn signature_caption_below_a_blank_names_it() {
-        let rect = |left, top, right, bottom| TextRect {
-            left,
-            top,
-            right,
-            bottom,
-        };
-        let word = |text: &str, left, top, right, bottom| Word {
-            text: text.into(),
-            rect: rect(left, top, right, bottom),
-            confidence: 1.,
-        };
-        // A date sentence sits above the blank; the signature caption is
-        // below it. The caption must win.
-        let input = PageInput {
-            page: 0,
-            width: 800,
-            height: 400,
-            gray: vec![255; 800 * 400],
-            scale: 2.,
-            words: vec![
-                word("Signed and Agreed this", 20., 164., 140., 178.),
-                word("Signature", 150., 204., 214., 218.),
-                word("of", 218., 204., 232., 218.),
-                word("Member", 236., 204., 288., 218.),
-            ],
-            vectors: vec![],
-            blanks: vec![rect(150., 200., 310., 202.)],
-            circles: vec![],
-            blocked: vec![],
-            name_prefix: "sig".into(),
-        };
-        let found = candidates(&input, &input.words);
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert_eq!(found[0].spec.kind, FieldKind::VisualSignature);
-        assert_eq!(found[0].spec.label, "Signature of Member");
-        assert!(!found[0].spec.review);
-    }
-
-    #[test]
     fn a_heading_never_sets_the_field_type() {
         let r = TextRect {
             left: 120.,
@@ -5260,6 +5266,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "test".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:#?}");
@@ -5304,6 +5311,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "test".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:#?}");
@@ -5393,6 +5401,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "two-row".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 4, "{found:#?}");
