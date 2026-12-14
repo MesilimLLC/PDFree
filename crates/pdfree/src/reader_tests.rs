@@ -156,22 +156,35 @@ fn form_first_selects_a_field_from_an_uncached_page() {
             .is_some_and(|fields| !fields.is_empty())
     });
     let mut later_field = state.forms.records[&0][0].clone();
-    later_field.id.page = 1;
-    later_field.spec.page = 1;
-
-    // Only page one is initially cached and has no fields. The first field
-    // appears in the asynchronous Forms response for the uncached page two.
+    // Use a 20-page document with only its first three pages cached, then put
+    // the first field on page six to exercise multiple async continuations.
+    ui.set_form_mode(0);
+    state.open(&ui, fixture("office.pdf"));
+    wait(&mut state, &ui, |_, ui| {
+        ui.get_ready() && ui.get_page_count() == 20
+    });
+    ui.set_form_mode(1);
+    later_field.id.page = 5;
+    later_field.spec.page = 5;
     state.forms.records.clear();
-    state.forms.records.insert(0, Vec::new());
+    for page in 0..3 {
+        state.forms.records.insert(page, Vec::new());
+    }
     state.action(&ui, "form-first");
-    state.form_refresh(&ui, &[1]);
-    let later_page_forms = Event::Forms {
+    for page in 3..5 {
+        state.form_refresh(&ui, &[page]);
+        wait(&mut state, &ui, |state, _| {
+            state.forms.records.contains_key(&page)
+        });
+    }
+    state.form_refresh(&ui, &[5]);
+    let last_page_forms = Event::Forms {
         document: state.document.document,
         revision: state.editor.revision,
-        page: 1,
+        page: 5,
         fields: vec![later_field.clone()],
     };
-    assert!(state.form_event(&ui, &later_page_forms));
+    assert!(state.form_event(&ui, &last_page_forms));
 
     assert!(ui.get_form_selected());
     assert_eq!(ui.get_form_name().as_str(), later_field.spec.name.as_str());
@@ -1822,6 +1835,10 @@ fn editing_flows(state: &Rc<RefCell<State>>, ui: &AppWindow, window: &Rc<Minimal
     edit_action(state, ui, "blank-page");
     assert_eq!(ui.get_page_count(), 21);
     assert_eq!(ui.get_page_entry(), "2");
+    assert!(
+        ui.get_page_tools_message()
+            .contains("Close Manage pages, then press Ctrl+S")
+    );
     state.borrow_mut().action(ui, "page-tools");
     ui.set_page_range("2".into());
     edit_action(state, ui, "rotate-right");
