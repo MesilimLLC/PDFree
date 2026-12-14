@@ -152,12 +152,19 @@ pub fn normalize_number(input: &str, format: &str, decimals: u8) -> Result<Strin
     // Currency belongs at an edge of the amount, not inside its digits.
     let mut text = unsigned.trim();
     for code in ["USD", "EUR", "GBP", "JPY"] {
-        if text.len() >= code.len() && text[..code.len()].eq_ignore_ascii_case(code) {
+        if text
+            .get(..code.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(code))
+        {
             text = text[code.len()..].trim();
             break;
         }
-        if text.len() >= code.len() && text[text.len() - code.len()..].eq_ignore_ascii_case(code) {
-            text = text[..text.len() - code.len()].trim();
+        if let Some(start) = text.len().checked_sub(code.len())
+            && text
+                .get(start..)
+                .is_some_and(|suffix| suffix.eq_ignore_ascii_case(code))
+        {
+            text = text[..start].trim();
             break;
         }
     }
@@ -209,14 +216,20 @@ pub fn normalize_number(input: &str, format: &str, decimals: u8) -> Result<Strin
     } else if decimal == ',' && commas == 1 && dots == 0 {
         Some((',', text.rfind(',').unwrap_or(0)))
     } else if decimal == '.' && commas == 1 && dots == 0 {
-        // A comma can be a local decimal marker when the digits after it fit.
+        // A configured grouping separator wins over an ambiguous decimal
+        // reading: the editor prints 1234 as "1,234" and must read that same
+        // string back as 1234, even when three decimal places are allowed.
+        let grouped = group == ',' && valid_grouping(text, ',');
         let after = text.len() - text.rfind(',').unwrap_or(0) - 1;
-        (after > 0 && after <= decimals as usize).then(|| (',', text.rfind(',').unwrap_or(0)))
+        (!grouped && after > 0 && after <= decimals as usize)
+            .then(|| (',', text.rfind(',').unwrap_or(0)))
     } else if decimal == ',' && dots == 1 && commas == 0 {
         // A dot can be a local decimal marker when the digits after it fit.
         // This also keeps canonical values with three fractional digits exact.
+        let grouped = group == '.' && valid_grouping(text, '.');
         let after = text.len() - text.rfind('.').unwrap_or(0) - 1;
-        (after > 0 && after <= decimals as usize).then(|| ('.', text.rfind('.').unwrap_or(0)))
+        (!grouped && after > 0 && after <= decimals as usize)
+            .then(|| ('.', text.rfind('.').unwrap_or(0)))
     } else {
         None
     };
@@ -395,6 +408,13 @@ pub fn format_currency_in_with_decimals(
 
 /// Parse a canonical value stored in a PDF or emitted by the values file.
 /// Unlike typed local input, this only accepts plain decimal syntax.
+fn valid_grouping(text: &str, separator: char) -> bool {
+    let mut groups = text.split(separator);
+    let first = groups.next().unwrap_or("");
+    (1..=3).contains(&first.len())
+        && first.bytes().all(|b| b.is_ascii_digit())
+        && groups.all(|group| group.len() == 3 && group.bytes().all(|b| b.is_ascii_digit()))
+}
 pub fn normalize_canonical_number(input: &str, decimals: u8) -> Result<String, String> {
     let error = || format!("Enter a canonical number with at most {decimals} decimal places.");
     let text = input.trim();

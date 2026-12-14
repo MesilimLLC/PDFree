@@ -472,10 +472,8 @@ impl State {
         }
         // Prompt cancel/discard and rename cancel must stay live while a
         // completion check is running; otherwise the held action fires later.
-        let prompt_control = matches!(
-            action,
-            "pending-cancel" | "pending-discard" | "pending-save" | "rename-cancel"
-        );
+        let prompt_control = matches!(action, "pending-cancel" | "pending-save" | "rename-cancel")
+            || (action == "pending-discard" && self.completion_check_running());
         if (ui.get_file_busy() || self.dialog_open) && !prompt_control {
             return true;
         }

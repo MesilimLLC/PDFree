@@ -186,21 +186,10 @@ pub fn page_issues(fields: &[FormField]) -> Vec<FormIssue> {
 /// PDF choice fields may show display strings that differ from their export
 /// values, so validate against export_values when present.
 pub fn validate_field_value(field: &FormField) -> Result<(), String> {
-    if matches!(field.spec.kind, FieldKind::Dropdown | FieldKind::List) {
-        let allowed = if field.export_values.is_empty() {
-            &field.spec.options
-        } else {
-            &field.export_values
-        };
-        let selected = match &field.value {
-            FormValue::Text(value) => vec![value.clone()],
-            FormValue::Selection(values) => values.clone(),
-        };
-        if selected.iter().any(|value| !allowed.contains(value)) {
-            return Err("Select values from the field's options.".into());
-        }
-    }
-    field.spec.validate_value(&field.value)
+    let options = (!field.export_values.is_empty()).then_some(field.export_values.as_slice());
+    field
+        .spec
+        .validate_value_with_options(&field.value, options)
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct DetectionConfidence {
@@ -344,6 +333,16 @@ impl FieldSpec {
         Ok(())
     }
     pub fn validate_value(&self, value: &FormValue) -> Result<(), String> {
+        self.validate_value_with_options(value, None)
+    }
+
+    /// Validate with the option values a caller will actually accept, such as
+    /// a PDF choice field's export values.
+    pub fn validate_value_with_options(
+        &self,
+        value: &FormValue,
+        options: Option<&[String]>,
+    ) -> Result<(), String> {
         let text = value.text();
         if text.len() > 16_384 || text.contains('\0') {
             return Err("Field values are limited to 16,384 UTF-8 bytes.".into());
@@ -369,7 +368,11 @@ impl FieldSpec {
                     FormValue::Text(s) => vec![s.clone()],
                     FormValue::Selection(v) => v.clone(),
                 };
-                if selected.iter().any(|s| !self.options.contains(s)) {
+                let options = options.unwrap_or(&self.options);
+                if selected
+                    .iter()
+                    .any(|s| !s.is_empty() && !options.contains(s))
+                {
                     return Err("Select values from the field's options.".into());
                 }
             }
