@@ -700,9 +700,10 @@ impl State {
         } else {
             self.navigate(ui, next);
             self.forms.wanted.clear();
-            if ui.get_file_busy() {
-                self.forms.pending_action = Some(action.into());
-            }
+            // Page form records arrive asynchronously. Keep the traversal
+            // action until that page's Forms event is handled, even if the
+            // file worker has not marked itself busy yet.
+            self.forms.pending_action = Some(action.into());
         }
     }
 

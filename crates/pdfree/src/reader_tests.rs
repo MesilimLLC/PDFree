@@ -131,6 +131,53 @@ fn first_field_starts_at_page_one_and_scan_result_keeps_its_scope() {
 }
 
 #[test]
+fn form_first_selects_a_field_from_an_uncached_page() {
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window: MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer),
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180., 850.));
+    ui.show().unwrap();
+    let mut state = State::new(Trace::new(Instant::now(), None).unwrap(), false);
+    state.open(&ui, fixture("interactive-merge.pdf"));
+    wait(&mut state, &ui, |_, ui| ui.get_ready());
+    assert!(!ui.get_file_busy());
+    assert!(ui.get_page_count() > 1);
+
+    ui.set_form_mode(1);
+    state.form_refresh(&ui, &[0]);
+    wait(&mut state, &ui, |state, _| {
+        state
+            .forms
+            .records
+            .get(&0)
+            .is_some_and(|fields| !fields.is_empty())
+    });
+    let mut later_field = state.forms.records[&0][0].clone();
+    later_field.id.page = 1;
+    later_field.spec.page = 1;
+
+    // Only page one is initially cached and has no fields. The first field
+    // appears in the asynchronous Forms response for the uncached page two.
+    state.forms.records.clear();
+    state.forms.records.insert(0, Vec::new());
+    state.action(&ui, "form-first");
+    state.form_refresh(&ui, &[1]);
+    let later_page_forms = Event::Forms {
+        document: state.document.document,
+        revision: state.editor.revision,
+        page: 1,
+        fields: vec![later_field.clone()],
+    };
+    assert!(state.form_event(&ui, &later_page_forms));
+
+    assert!(ui.get_form_selected());
+    assert_eq!(ui.get_form_name().as_str(), later_field.spec.name.as_str());
+}
+
+#[test]
 fn motion_settings_route_from_deck_and_obey_windows() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {

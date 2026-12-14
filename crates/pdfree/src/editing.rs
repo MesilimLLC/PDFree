@@ -806,7 +806,14 @@ impl State {
                 ui.set_note_anchor_visible(false);
                 ui.set_highlight_visible(false);
                 if self.editor.page_tool_operation.take() == Some(*operation) {
-                    self.page_tool_message(ui, "Change applied. Ctrl+S to save.");
+                    self.page_tool_message(
+                        ui,
+                        if ui.get_page_tools_visible() {
+                            "Change applied. Close Manage pages, then press Ctrl+S to save."
+                        } else {
+                            "Change applied. Ctrl+S to save."
+                        },
+                    );
                 } else {
                     ui.set_file_message("Change applied. Ctrl+S to save.".into());
                 }
