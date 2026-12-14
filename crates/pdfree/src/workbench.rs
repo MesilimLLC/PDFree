@@ -212,7 +212,7 @@ impl State {
                 } else {
                     (
                         "About PDFree",
-                        "PDFree is an offline PDF viewer and editor for Windows.\n\nIt requires no account and sends no telemetry. Recent files are optional and stored on this PC.",
+                        "PDFree is an offline PDF viewer and editor.\n\nIt requires no account and sends no telemetry. Recent files are optional and stored on this computer.",
                     )
                 };
                 ui.set_help_title(title.into());

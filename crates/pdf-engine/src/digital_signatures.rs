@@ -820,6 +820,8 @@ mod platform {
             None,
             Some(&content),
             None,
+            // Keep the existing trust boundary: verify signature integrity while
+            // leaving certificate-chain trust unevaluated.
             CMSOptions::BINARY | CMSOptions::NO_SIGNER_CERT_VERIFY,
         )
         .map_err(|_| {

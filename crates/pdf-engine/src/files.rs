@@ -447,6 +447,7 @@ pub(crate) fn publish(
 
 /// Publish an unencrypted print-only copy after the caller has checked print
 /// permission. Encrypted source PDFs can otherwise be rejected by CUPS filters.
+#[cfg(target_os = "linux")]
 pub(crate) fn publish_unencrypted(
     doc: &PdfDocument,
     copy: &mut PdfDocument,
