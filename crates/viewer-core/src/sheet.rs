@@ -63,11 +63,40 @@ pub fn field_name(field: &FormField) -> &str {
     &field.spec.name
 }
 
+const LITERAL_PREFIX: &str = "'";
+
+fn imported_literal(cell: &str) -> &str {
+    // Reverse literal_cell for cells that were neutralized on export.
+    cell.strip_prefix(LITERAL_PREFIX)
+        .filter(|rest| matches!(rest.as_bytes().first(), Some(b'=' | b'+' | b'-' | b'@')))
+        .unwrap_or(cell)
+}
+fn literal_cell(cell: &str) -> String {
+    // Preserve legitimate numbers (including negative values) while
+    // neutralizing spreadsheet formulas. The apostrophe is a spreadsheet
+    // text marker; import removes it to restore the original literal.
+    let numeric = cell
+        .trim_start_matches(['+', '-'])
+        .bytes()
+        .all(|b| b.is_ascii_digit() || b == b'.' || b == b',')
+        && cell.bytes().any(|b| b.is_ascii_digit());
+    if !cell.is_empty()
+        && !numeric
+        && matches!(cell.as_bytes()[0], b'=' | b'+' | b'-' | b'@')
+        && !cell.starts_with(LITERAL_PREFIX)
+    {
+        format!("{LITERAL_PREFIX}{cell}")
+    } else {
+        cell.to_string()
+    }
+}
+
 fn quote(cell: &str) -> String {
+    let cell = literal_cell(cell);
     if cell.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", cell.replace('"', "\"\""))
     } else {
-        cell.to_string()
+        cell
     }
 }
 
@@ -204,11 +233,17 @@ fn parse(text: &str) -> Result<Vec<Row>, String> {
         return Err("The file has a quoted value that does not end.".into());
     }
     if !cell.is_empty() || !cells.is_empty() {
-        cells.push(cell);
-        rows.push(Row {
-            line: row_line,
-            cells,
-        });
+        // Drop completely blank lines, including any leading ones before the
+        // header, so the first remaining row is the header.
+        if cells.iter().all(|c| c.trim().is_empty()) && cell.trim().is_empty() {
+            // skip
+        } else {
+            cells.push(cell);
+            rows.push(Row {
+                line: row_line,
+                cells,
+            });
+        }
     }
     Ok(rows)
 }
@@ -253,8 +288,7 @@ fn button_choices(fields: &[FormField], field: &FormField) -> Vec<String> {
     values.extend(field.export_values.iter().cloned());
     if field.spec.kind == FieldKind::Radio && !field.spec.group.is_empty() {
         for other in fields {
-            if other.spec.page == field.spec.page
-                && other.spec.kind == FieldKind::Radio
+            if other.spec.kind == FieldKind::Radio
                 && other.spec.group == field.spec.group
                 && !other.export_value.is_empty()
             {
@@ -286,11 +320,16 @@ fn field_value(field: &FormField, raw: &str, buttons: &[String]) -> Result<FormV
         {
             text = normalized;
         }
-        if kind == FieldKind::Number
-            && let Ok(normalized) =
-                crate::normalize_number(&text, &field.spec.number_format, field.spec.decimals)
-        {
-            text = normalized;
+        if kind == FieldKind::Number {
+            // Prefer the explicit decimal syntax used by values files, then
+            // accept a spreadsheet's local display format.
+            let normalized =
+                crate::normalize_canonical_number(&text, field.spec.decimals).or_else(|_| {
+                    crate::normalize_number(&text, &field.spec.number_format, field.spec.decimals)
+                });
+            if let Ok(normalized) = normalized {
+                text = normalized;
+            }
         }
         let value = FormValue::Text(text);
         field.spec.validate_value(&value)?;
@@ -329,7 +368,11 @@ fn field_value(field: &FormField, raw: &str, buttons: &[String]) -> Result<FormV
                 return Err(format!("choose one of: {}", options.join(", ")));
             };
             let value = FormValue::Text(value);
-            field.spec.validate_value(&value)?;
+            if field.export_values.is_empty() {
+                field.spec.validate_value(&value)?;
+            } else if !field.export_values.contains(&value.text()) {
+                return Err(format!("choose one of: {}", field.export_values.join(", ")));
+            }
             Ok(value)
         }
         FieldKind::List => {
@@ -379,16 +422,38 @@ pub fn import(fields: &[FormField], text: &str) -> Result<SheetImport, String> {
         std::collections::BTreeMap::new();
     let mut seen_names: std::collections::BTreeSet<(usize, String)> =
         std::collections::BTreeSet::new();
+    let mut seen_fields: std::collections::BTreeSet<(usize, crate::forms::FieldRef)> =
+        std::collections::BTreeSet::new();
+    let mut radio_groups: std::collections::BTreeMap<(usize, String), usize> =
+        std::collections::BTreeMap::new();
+    // A values file written before read-only rows were exported contains
+    // only fillable rows. Detect that shape per page/label so old files keep
+    // their occurrence order while new files keep blocked rows in place.
+    let label_counts = |label: &str, page: usize| {
+        rows[1..]
+            .iter()
+            .filter(|row| {
+                let raw = |index: usize| {
+                    imported_literal(row.cells.get(index).map(String::as_str).unwrap_or(""))
+                };
+                let label_col = field_col;
+                let name_col = name_col;
+                (name_col.map(|i| raw(i).trim().is_empty()).unwrap_or(true))
+                    && label_col
+                        .and_then(|i| row.cells.get(i))
+                        .is_some_and(|cell| cell.trim() == label)
+                    && raw(page_col).trim().parse::<usize>().ok() == Some(page + 1)
+            })
+            .count()
+    };
     for row in &rows[1..] {
         if row.cells.iter().all(|c| c.trim().is_empty()) {
             continue;
         }
-        let cell = |index: usize| {
-            row.cells
-                .get(index)
-                .map(|s| s.trim().to_string())
-                .unwrap_or_default()
+        let raw_cell = |index: usize| {
+            imported_literal(row.cells.get(index).map(String::as_str).unwrap_or("")).to_string()
         };
+        let cell = |index: usize| raw_cell(index).trim().to_string();
         let page = cell(page_col);
         let Ok(page) = page.parse::<usize>() else {
             plan.unmatched.push(SheetProblem {
@@ -405,7 +470,9 @@ pub fn import(fields: &[FormField], text: &str) -> Result<SheetImport, String> {
             continue;
         }
         let label = field_col.map(cell).unwrap_or_default();
-        let name = name_col.map(cell).unwrap_or_default();
+        // The Name column is a stable identifier, not display text: preserve
+        // spaces and match the exported name byte-for-byte.
+        let name = name_col.map(raw_cell).unwrap_or_default();
         if label.is_empty() && name.is_empty() {
             plan.unmatched.push(SheetProblem {
                 line: row.line,
@@ -427,14 +494,28 @@ pub fn import(fields: &[FormField], text: &str) -> Result<SheetImport, String> {
                         .find(|f| f.spec.page == page - 1 && field_name(f) == name)
                 })
         } else {
-            // Count every field with this label, so a read-only or password
-            // field keeps its place in document order.
+            // Label-only files exported before read-only rows were included
+            // count only fillable fields. Keep that occurrence order first;
+            // fall back to every field when all fillable occurrences were
+            // consumed by an earlier row.
             let key = (page - 1, label.clone());
             let occurrence = *taken.get(&key).unwrap_or(&0);
-            let field = fields
-                .iter()
-                .filter(|f| f.spec.page == page - 1 && field_label(f) == label)
-                .nth(occurrence);
+            let all_for_label = || {
+                fields
+                    .iter()
+                    .filter(|f| f.spec.page == page - 1 && field_label(f) == label)
+            };
+            let total = all_for_label().count();
+            let fillable_total = all_for_label().filter(|f| exchangeable(f)).count();
+            let legacy = label_counts(&label, page - 1) <= fillable_total;
+            let field = if legacy && fillable_total < total {
+                all_for_label()
+                    .filter(|f| exchangeable(f))
+                    .nth(occurrence)
+                    .or_else(|| all_for_label().nth(occurrence))
+            } else {
+                all_for_label().nth(occurrence)
+            };
             if field.is_some() {
                 taken.insert(key, occurrence + 1);
             }
@@ -456,6 +537,14 @@ pub fn import(fields: &[FormField], text: &str) -> Result<SheetImport, String> {
             });
             continue;
         }
+        let field_key = (page - 1, field.id);
+        if !seen_fields.insert(field_key) {
+            plan.unmatched.push(SheetProblem {
+                line: row.line,
+                detail: format!("page {page} · {shown} (more than one row)"),
+            });
+            continue;
+        }
         if by_name {
             if seen_names.contains(&(page - 1, name.clone())) {
                 plan.unmatched.push(SheetProblem {
@@ -471,11 +560,32 @@ pub fn import(fields: &[FormField], text: &str) -> Result<SheetImport, String> {
         } else {
             Vec::new()
         };
-        match field_value(field, &cell(value_col), &buttons) {
-            Ok(value) => plan.values.push(FormValueEdit {
-                id: field.id,
-                value,
-            }),
+        match field_value(field, &raw_cell(value_col), &buttons) {
+            Ok(value) => {
+                // Radio widgets share one logical group value. Keep one edit
+                // per group, and prefer a real selected member over an
+                // unchanged Off row.
+                if field.spec.kind == FieldKind::Radio && !field.spec.group.is_empty() {
+                    let key = (field.spec.page, field.spec.group.clone());
+                    if let Some(index) = radio_groups.get(&key).copied() {
+                        let existing = &mut plan.values[index];
+                        if existing.value.text().eq_ignore_ascii_case("off")
+                            && !value.text().eq_ignore_ascii_case("off")
+                        {
+                            *existing = FormValueEdit {
+                                id: field.id,
+                                value,
+                            };
+                        }
+                        continue;
+                    }
+                    radio_groups.insert(key, plan.values.len());
+                }
+                plan.values.push(FormValueEdit {
+                    id: field.id,
+                    value,
+                });
+            }
             Err(detail) => plan.invalid.push(SheetProblem {
                 line: row.line,
                 detail: format!("page {page} · {shown}: {detail}"),

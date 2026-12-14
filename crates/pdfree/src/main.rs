@@ -307,6 +307,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .form_drag(&ui, index, x, y, phase, resize);
         }
     });
+    let key_form_ui = ui.as_weak();
+    let key_form_state = state.clone();
+    ui.on_form_key_move(move |index, dx, dy, resize| {
+        if let Some(ui) = key_form_ui.upgrade() {
+            key_form_state
+                .borrow_mut()
+                .form_key_move(&ui, index, dx, dy, resize);
+        }
+    });
     let pointer_ui = ui.as_weak();
     ui.on_reader_pointer(move |x, y, phase| {
         if let Some(ui) = pointer_ui.upgrade() {

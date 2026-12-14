@@ -147,11 +147,19 @@ pub struct FormIssue {
 /// An invalid value is reported as invalid, not also as missing.
 pub fn page_issues(fields: &[FormField]) -> Vec<FormIssue> {
     let mut issues = Vec::new();
+    let mut seen = std::collections::BTreeSet::<(i32, String)>::new();
     for f in fields {
+        // Skip fields the reader cannot supply. Editable can be false for a
+        // read-only annotation while the field itself still needs a value.
         if f.spec.read_only {
             continue;
         }
-        // Spaces alone are not a value for a required field.
+        // A multi-widget non-radio field has one value. Radio members keep
+        // their own identities because the reader chooses one member, but a
+        // repeated annotation must not produce duplicate issues.
+        if f.spec.kind != FieldKind::Radio && !seen.insert((f.id.field, f.spec.name.clone())) {
+            continue;
+        }
         let empty = f.is_empty() || f.value.text().trim().is_empty();
         if f.spec.required && empty {
             issues.push(FormIssue {
@@ -161,7 +169,7 @@ pub fn page_issues(fields: &[FormField]) -> Vec<FormIssue> {
                 problem: FormProblem::MissingRequired,
                 detail: String::new(),
             });
-        } else if let Err(detail) = f.spec.validate_value(&f.value) {
+        } else if let Err(detail) = validate_field_value(f) {
             issues.push(FormIssue {
                 id: f.id,
                 name: f.spec.name.clone(),
@@ -172,6 +180,27 @@ pub fn page_issues(fields: &[FormField]) -> Vec<FormIssue> {
         }
     }
     issues
+}
+
+/// Validate a widget against the values the engine will actually accept.
+/// PDF choice fields may show display strings that differ from their export
+/// values, so validate against export_values when present.
+pub fn validate_field_value(field: &FormField) -> Result<(), String> {
+    if matches!(field.spec.kind, FieldKind::Dropdown | FieldKind::List) {
+        let allowed = if field.export_values.is_empty() {
+            &field.spec.options
+        } else {
+            &field.export_values
+        };
+        let selected = match &field.value {
+            FormValue::Text(value) => vec![value.clone()],
+            FormValue::Selection(values) => values.clone(),
+        };
+        if selected.iter().any(|value| !allowed.contains(value)) {
+            return Err("Select values from the field's options.".into());
+        }
+    }
+    field.spec.validate_value(&field.value)
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct DetectionConfidence {
@@ -364,7 +393,13 @@ pub fn display_number(value: &str, spec: &FieldSpec, locale: Locale) -> String {
     let shown = if spec.currency.is_empty() {
         format_number(value, &spec.number_format, "", locale)
     } else {
-        crate::format::format_currency_in(value, &spec.currency, &spec.number_format, locale)
+        crate::format::format_currency_in_with_decimals(
+            value,
+            &spec.currency,
+            &spec.number_format,
+            locale,
+            spec.decimals,
+        )
     };
     // Never replace an existing but malformed value with an empty draft: the
     // user must see the value that needs correction.

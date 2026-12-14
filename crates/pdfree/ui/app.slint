@@ -447,6 +447,7 @@ component FormCheckBox inherits Rectangle {
 
     in property <bool> focus-pending: false;
     callback focus-taken();
+    callback focus-enter();
     init => { if focus-pending { check.focus(); focus-taken(); } }
     changed focus-pending => { if focus-pending { check.focus(); focus-taken(); } }
     check := CheckBox {
@@ -458,6 +459,7 @@ component FormCheckBox inherits Rectangle {
         enabled: root.enabled;
         checked <=> root.checked;
         toggled => { root.toggled(); }
+        changed has-focus => { if self.has-focus { root.focus-enter(); } }
     }
     if Theme.dark && !Theme.high-contrast: Text {
         x: 26px;
@@ -626,6 +628,9 @@ export component AppWindow inherits Window {
     in-out property <float> form-edit-w;
     in-out property <float> form-edit-h;
     in-out property <bool> form-edit-focus-pending: false;
+    // True while a page-field editor (inside the page, not the form panel)
+    // owns focus. Used to make one F6 press move to the panel.
+    in-out property <bool> page-editor-focus: false;
     in-out property <string> form-label;
     in-out property <string> form-section;
     in-out property <string> form-name;
@@ -677,6 +682,7 @@ export component AppWindow inherits Window {
     callback form-select(int);
     callback form-option(int,bool);
     callback form-drag(int,float,float,int,bool);
+    callback form-key-move(int,float,float,bool);
     in-out property <int> form-focus: 0;
     in-out property <int> form-blur: 0;
     in-out property <bool> page-tools-visible: false;
@@ -907,7 +913,7 @@ export component AppWindow inherits Window {
             clipboard-text.copy();
         }
     }
-    public function focus-document() { keys.focus(); }
+    public function focus-document() { root.page-editor-focus = false; keys.focus(); }
     public function focus-search() { search-entry.focus(); }
     public function focus-rename() { rename-edit.focus(); rename-edit.select-all(); }
     public function focus-note() { note-edit.focus(); }
@@ -957,7 +963,13 @@ export component AppWindow inherits Window {
                 if root.form-check-action != "" && event.text == Key.Escape { root.action("form-check-cancel"); return accept; }
                 // F6 moves between the page and the form panel without trapping Tab.
                 if event.text == Key.F6 {
-                    if keys.has-focus && root.form-mode>0 { root.form-panel-focus += 1; } else { root.form-list-focus = false; root.focus-document(); }
+                    if (keys.has-focus || root.page-editor-focus) && root.form-mode>0 {
+                        root.page-editor-focus = false;
+                        root.form-panel-focus += 1;
+                    } else {
+                        root.form-list-focus = false;
+                        root.focus-document();
+                    }
                     return accept;
                 }
             if event.modifiers.control {
@@ -1335,6 +1347,7 @@ export component AppWindow inherits Window {
                                 property <int> request: root.form-list-focus-request;
                                 init => { if pending { self.focus(); root.form-value-focus-pending = false; } }
                                 changed request => { if pending { self.focus(); root.form-value-focus-pending = false; } }
+                                changed pending => { if pending { self.focus(); root.form-value-focus-pending = false; } }
                                 key-pressed(event) => {
                                     // A key proves the list owns focus, so a row
                                     // rebuild after a toggle can focus it again.
@@ -1526,23 +1539,28 @@ export component AppWindow inherits Window {
                             if root.form-value-kind==1 && !root.form-password: TextEdit {
                                 accessible-label: root.form-text.value_for + (root.form-label == "" ? root.form-text.selected_field : root.form-label);
                                 height: 110px; text <=> root.form-value; enabled: root.form-editable && !root.file-busy;
-                                changed has-focus => {if !self.has-focus {root.form-blur+=1;}}
+                                changed has-focus => { if self.has-focus { root.page-editor-focus = true; } else { root.page-editor-focus = false; root.form-blur += 1; } }
                                 key-pressed(event) => { if event.text==Key.Tab { root.form-value = self.text; root.action(event.modifiers.shift ? "form-previous" : "form-next"); return accept; } return reject; }
                             }
                             if root.form-value-kind==4 || root.form-value-kind==5: selected-check := FormCheckBox {
                                 text: root.form-text.selected;
                                 focus-pending: root.form-value-focus-pending;
                                 focus-taken => { root.form-value-focus-pending = false; }
+                                focus-enter => { root.form-list-focus = true; }
                                 label: root.form-text.selected + " " + (root.form-label == "" ? root.form-text.selected_field : root.form-label);
                                 checked <=> root.form-checked;
                                 enabled: root.form-editable && !root.file-busy;
                                 toggled => { root.action("form-toggle"); }
                             }
                             if root.form-value-kind==6: ComboBox {
-                                property <bool> value-focus: root.form-value-focus-pending;
+                                property <bool> value-focus: root.form-value-focus-pending || root.form-list-focus;
+                                property <int> request: root.form-list-focus-request;
                                 init => { if value-focus { self.focus(); root.form-value-focus-pending = false; } }
                                 changed value-focus => { if value-focus { self.focus(); root.form-value-focus-pending = false; } }
-                                model: root.form-choice-labels; accessible-label: root.form-text.value_for + (root.form-label == "" ? root.form-text.selected_field : root.form-label); current-index <=> root.form-choice; enabled: root.form-editable && !root.file-busy; selected(value) => { root.action("form-choice"); } }
+                                changed request => { if value-focus { self.focus(); root.form-value-focus-pending = false; } }
+                                model: root.form-choice-labels; accessible-label: root.form-text.value_for + (root.form-label == "" ? root.form-text.selected_field : root.form-label); current-index <=> root.form-choice; enabled: root.form-editable && !root.file-busy; selected(value) => { root.action("form-choice"); }
+                                changed has-focus => { if self.has-focus { root.form-list-focus = true; } }
+                            }
 
                             if root.form-value-kind==8: VerticalLayout {
                                 ToolButton { text: root.form-text.sign_type; accessible-label: root.form-text.sign_type; enabled: root.form-editable && !root.file-busy; clicked => {root.action("form-sign-type");} }
@@ -1700,13 +1718,13 @@ export component AppWindow inherits Window {
                     // commits the draft.
                     // A negative index means the field's page is not in the
                     // layout (single or facing view); no editor is shown.
-                    if root.form-mode>0 && root.form-selected && root.form-edit-index>=0 && root.form-editable && root.high-contrast && (root.form-kind==0 || root.form-kind==2 || root.form-kind==3): FormPageEditorOutline {
+                    if root.form-mode>0 && root.form-selected && root.form-edit-index>=0 && root.form-editable && root.high-contrast && (root.form-value-kind==0 || root.form-value-kind==2 || root.form-value-kind==3): FormPageEditorOutline {
                         editor-x: root.form-edit-x * 1px;
                         editor-y: root.form-edit-y * 1px;
                         editor-w: root.form-edit-w * 1px;
                         editor-h: max(root.form-edit-h * 1px, 22px);
                     }
-                    if root.form-mode>0 && root.form-selected && root.form-edit-index>=0 && root.form-editable && (root.form-kind==0 || root.form-kind==2 || root.form-kind==3): LineEdit {
+                    if root.form-mode>0 && root.form-selected && root.form-edit-index>=0 && root.form-editable && (root.form-value-kind==0 || root.form-value-kind==2 || root.form-value-kind==3): LineEdit {
                         x: root.form-edit-x * 1px;
                         y: root.form-edit-y * 1px;
                         width: root.form-edit-w * 1px;
@@ -1724,16 +1742,16 @@ export component AppWindow inherits Window {
                         enabled: !root.file-busy;
                         edited => { root.form-value = self.text; }
                         accepted => { root.form-value = self.text; root.action("form-commit"); }
-                        changed has-focus => { if !self.has-focus { root.form-value = self.text; root.form-blur += 1; } }
+                        changed has-focus => { if self.has-focus { root.page-editor-focus = true; } else { root.page-editor-focus = false; root.form-value = self.text; root.form-blur += 1; } }
                         key-pressed(event) => { if event.text==Key.Tab { root.form-value = self.text; root.action(event.modifiers.shift ? "form-previous" : "form-next"); return accept; } return reject; }
                     }
-                    if root.form-mode>0 && root.form-selected && root.form-edit-index>=0 && root.form-editable && root.high-contrast && root.form-kind==1: FormPageEditorOutline {
+                    if root.form-mode>0 && root.form-selected && root.form-edit-index>=0 && root.form-editable && root.high-contrast && root.form-value-kind==1: FormPageEditorOutline {
                         editor-x: root.form-edit-x * 1px;
                         editor-y: root.form-edit-y * 1px;
                         editor-w: root.form-edit-w * 1px;
                         editor-h: max(root.form-edit-h * 1px, 22px);
                     }
-                    if root.form-mode>0 && root.form-selected && root.form-edit-index>=0 && root.form-editable && root.form-kind==1: TextEdit {
+                    if root.form-mode>0 && root.form-selected && root.form-edit-index>=0 && root.form-editable && root.form-value-kind==1: TextEdit {
                         accessible-label: root.form-text.value_for + (root.form-label == "" ? root.form-text.selected_field : root.form-label);
                         x: root.form-edit-x * 1px;
                         y: root.form-edit-y * 1px;
@@ -1747,16 +1765,16 @@ export component AppWindow inherits Window {
                         text: root.form-value;
                         enabled: !root.file-busy;
                         edited => { root.form-value = self.text; }
-                        changed has-focus => { if !self.has-focus { root.form-value = self.text; root.form-blur += 1; } }
+                        changed has-focus => { if self.has-focus { root.page-editor-focus = true; } else { root.page-editor-focus = false; root.form-value = self.text; root.form-blur += 1; } }
                         key-pressed(event) => { if event.text==Key.Tab { root.form-value = self.text; root.action(event.modifiers.shift ? "form-previous" : "form-next"); return accept; } return reject; }
                     }
-                    if root.form-mode>0 && root.form-selected && root.form-edit-index>=0 && root.form-editable && root.high-contrast && root.form-kind==6: FormPageEditorOutline {
+                    if root.form-mode>0 && root.form-selected && root.form-edit-index>=0 && root.form-editable && root.high-contrast && root.form-value-kind==6: FormPageEditorOutline {
                         editor-x: root.form-edit-x * 1px;
                         editor-y: root.form-edit-y * 1px;
                         editor-w: root.form-edit-w * 1px;
                         editor-h: root.form-edit-h * 1px;
                     }
-                    if root.form-mode>0 && root.form-selected && root.form-edit-index>=0 && root.form-editable && root.form-kind==6: ComboBox {
+                    if root.form-mode>0 && root.form-selected && root.form-edit-index>=0 && root.form-editable && root.form-value-kind==6: ComboBox {
                         accessible-label: root.form-text.value_for + root.form-label;
                         x: root.form-edit-x * 1px;
                         y: root.form-edit-y * 1px;

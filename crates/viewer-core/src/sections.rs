@@ -77,6 +77,9 @@ pub fn repeated(fields: &[FormField], selected: &FieldSpec, used: &[String]) -> 
     let height = selected.rect.bottom - selected.rect.top;
     // Keep a copy inside the selected table. Two tables on one page can use
     // the same member names, and those names alone do not identify a table.
+    // Start with the selected row, then grow through nearby rows that overlap
+    // its horizontal span. Another table below with the same x-ranges but a
+    // separate vertical gap is not part of this table.
     let (table_left, table_right) = fields
         .iter()
         .filter(on_page)
@@ -92,10 +95,53 @@ pub fn repeated(fields: &[FormField], selected: &FieldSpec, used: &[String]) -> 
                 )
             },
         );
+    let mut table_top = fields
+        .iter()
+        .filter(on_page)
+        .filter(|field| {
+            split(&field.spec.label).is_some_and(|(field_section, _)| field_section == section)
+        })
+        .map(|field| field.spec.rect.top)
+        .fold(f32::INFINITY, f32::min);
+    let mut table_bottom = fields
+        .iter()
+        .filter(on_page)
+        .filter(|field| {
+            split(&field.spec.label).is_some_and(|(field_section, _)| field_section == section)
+        })
+        .map(|field| field.spec.rect.bottom)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let row_gap = (height * 4.).max(36.);
+    loop {
+        let mut grown = false;
+        for field in fields.iter().filter(on_page) {
+            if field.spec.rect.right <= table_left || field.spec.rect.left >= table_right {
+                continue;
+            }
+            if field.spec.rect.top < table_top && field.spec.rect.bottom >= table_top - row_gap {
+                table_top = table_top.min(field.spec.rect.top);
+                grown = true;
+            }
+            if field.spec.rect.bottom > table_bottom
+                && field.spec.rect.top <= table_bottom + row_gap
+            {
+                table_bottom = table_bottom.max(field.spec.rect.bottom);
+                grown = true;
+            }
+        }
+        if !grown {
+            break;
+        }
+    }
     let mut sections = fields
         .iter()
         .filter(on_page)
-        .filter(|field| field.spec.rect.right > table_left && field.spec.rect.left < table_right)
+        .filter(|field| {
+            field.spec.rect.right > table_left
+                && field.spec.rect.left < table_right
+                && field.spec.rect.bottom > table_top
+                && field.spec.rect.top < table_bottom
+        })
         .filter_map(|field| split(&field.spec.label).map(|(section, _)| section.to_string()))
         .collect::<Vec<_>>();
     sections.sort();

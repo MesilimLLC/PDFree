@@ -1000,6 +1000,16 @@ fn set_value(
     value: &FormValue,
     check_permissions: bool,
 ) -> Result<usize> {
+    set_value_inner(doc, id, value, check_permissions, true)
+}
+
+fn set_value_inner(
+    doc: &mut PdfDocument,
+    id: FieldRef,
+    value: &FormValue,
+    check_permissions: bool,
+    refresh: bool,
+) -> Result<usize> {
     let f = locate(doc, id)?;
     if check_permissions && !f.editable {
         return Err(f.reason);
@@ -1069,22 +1079,38 @@ fn set_value(
     } else if !w.set_value(doc, &value.text(), true).map_err(err)? {
         return Err("The PDF field rejected this value.".into());
     }
-    // Refresh every widget sharing the field, including appearances on other pages.
+    if refresh {
+        refresh_widgets(doc, &[(id.field, f.spec.kind)])?;
+    }
+    Ok(f.spec.page)
+}
+
+/// Refresh only the fields a batch touched, once, instead of scanning every
+/// page for every imported value.
+fn refresh_widgets(doc: &mut PdfDocument, fields: &[(i32, FieldKind)]) -> Result<()> {
+    let mut targets = fields.to_vec();
+    targets.sort_by_key(|(field, _)| *field);
+    targets.dedup_by_key(|(field, _)| *field);
     for index in 0..doc.page_count().map_err(err)? {
         let mut p = doc.load_pdf_page(index).map_err(err)?;
+        let mut changed = false;
         for mut linked in p.widgets() {
             let o = terminal(&linked.annotation().object())?;
-            if o.as_indirect().map_err(err)? == id.field {
-                if matches!(f.spec.kind, FieldKind::List | FieldKind::Dropdown) {
+            let object = o.as_indirect().map_err(err)?;
+            if let Some((_, kind)) = targets.iter().find(|(field, _)| *field == object) {
+                if matches!(kind, FieldKind::List | FieldKind::Dropdown) {
                     choice_appearance(doc, index as usize, linked.xref().map_err(err)?)?;
                 } else {
                     linked.update().map_err(err)?;
                 }
+                changed = true;
             }
         }
-        p.update().map_err(err)?;
+        if changed {
+            p.update().map_err(err)?;
+        }
     }
-    Ok(f.spec.page)
+    Ok(())
 }
 pub(crate) fn apply(doc: &mut PdfDocument, edit: &FormEdit) -> Result<usize> {
     ensure_writable(doc)?;
@@ -1159,7 +1185,7 @@ pub(crate) fn apply(doc: &mut PdfDocument, edit: &FormEdit) -> Result<usize> {
             regenerate(doc)?;
             Ok(specs[0].page)
         }
-        FormEdit::SetValue { id, value } => set_value(doc, *id, value, true),
+        FormEdit::SetValue { id, value } => set_value_inner(doc, *id, value, true, true),
         FormEdit::SetValues(values) => {
             if values.is_empty() {
                 return Err("There are no values to apply.".into());
@@ -1170,11 +1196,37 @@ pub(crate) fn apply(doc: &mut PdfDocument, edit: &FormEdit) -> Result<usize> {
                     crate::constants::MAX_SHEET_FIELDS
                 ));
             }
-            // One command sets the whole file, so the import is one undo step.
-            let mut page = 0;
+            // Resolve all rows before writing. Radio members share one parent
+            // field, so an unchanged sibling'"'"'s Off row must not overwrite
+            // the member this file selected.
+            let mut resolved: Vec<(FieldRef, i32, FieldKind, FormValue)> = Vec::new();
             for value in values {
-                page = set_value(doc, value.id, &value.value, true)?;
+                let f = locate(doc, value.id)?;
+                if f.spec.kind == FieldKind::Radio {
+                    let key = f.id.field;
+                    let incoming = value.value.text();
+                    if let Some((_, _, _, existing)) =
+                        resolved.iter_mut().find(|(_, field, _, _)| *field == key)
+                    {
+                        if existing.text().eq_ignore_ascii_case("off")
+                            && !incoming.eq_ignore_ascii_case("off")
+                        {
+                            *existing = value.value.clone();
+                        }
+                        continue;
+                    }
+                    resolved.push((value.id, key, f.spec.kind, value.value.clone()));
+                } else {
+                    resolved.push((value.id, value.id.field, f.spec.kind, value.value.clone()));
+                }
             }
+            let mut page = 0;
+            let mut touched = Vec::new();
+            for (id, _, kind, value) in &resolved {
+                page = set_value_inner(doc, *id, value, true, false)?;
+                touched.push((id.field, *kind));
+            }
+            refresh_widgets(doc, &touched)?;
             Ok(page)
         }
         FormEdit::Confirm(id) => {

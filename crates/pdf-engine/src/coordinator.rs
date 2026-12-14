@@ -162,6 +162,8 @@ struct ReviewScan {
     count: usize,
     // Fields for the form-panel field browser.
     catalog: Vec<viewer_core::FormField>,
+    // Pages whose geometry was read successfully.
+    pages: Vec<usize>,
     // A page could not be read, so `count` and `catalog` are only a lower bound.
     failed: bool,
 }
@@ -258,6 +260,10 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
     let mut annotation_cache = HashMap::new();
     let mut source_path = std::path::PathBuf::new();
     let mut source_stamp: Option<crate::digital_signatures::SourceStamp> = None;
+    // Detection cache identity for revision 0. Save As can change
+    // `source_stamp` for later signing while the in-memory/history baseline
+    // still describes the original document bytes.
+    let mut revision_zero_stamp: Option<crate::digital_signatures::SourceStamp> = None;
     let mut session_password: Option<String> = None;
     let mut notes_queue = std::collections::VecDeque::new();
     let mut notes_cache = HashMap::new();
@@ -312,6 +318,7 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
             document_id = open.document;
             source_path = open.path.clone().unwrap_or_default();
             source_stamp = crate::digital_signatures::SourceStamp::read(&source_path).ok();
+            revision_zero_stamp = source_stamp.clone();
             session_password = open.password.clone();
             notes_queue.clear();
             notes_cache.clear();
@@ -485,7 +492,7 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                     // Cached results describe the source bytes. An edited
                     // in-memory revision must always be scanned again.
                     let cached = if *revision == 0 {
-                        source_stamp
+                        revision_zero_stamp
                             .as_ref()
                             .and_then(|stamp| detection_cache.get(&stamp.digest()))
                             .cloned()
@@ -762,6 +769,10 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                                 if switch {
                                     source_path = path.clone();
                                     document = baseline;
+                                    // The baseline/history describe the
+                                    // pre-save in-memory document, not the
+                                    // newly written file, so keep the revision
+                                    // zero cache identity unchanged.
                                     if let Some(h) = initial {
                                         journal = Some(h);
                                     }
@@ -1008,7 +1019,7 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                     let count = job.found.len();
                     let cached_pages = job.cached_pages;
                     let cache_pages = if job.revision == 0 {
-                        source_stamp
+                        revision_zero_stamp
                             .as_ref()
                             .map(|stamp| (stamp.digest(), std::mem::take(&mut job.fresh)))
                     } else {
@@ -1074,7 +1085,7 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                     // Completed pages remain useful when a later page fails or
                     // the user cancels. They are still only for revision 0.
                     if job.revision == 0
-                        && let Some(stamp) = source_stamp.as_ref()
+                        && let Some(stamp) = revision_zero_stamp.as_ref()
                     {
                         remember_pages(
                             &mut detection_cache,
@@ -1104,6 +1115,7 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
             form_queue = pages.into_iter().filter(|p| *p < geometry.len()).collect();
         }
         if let Some((id, rev)) = pending_review.take()
+            && document.is_some()
             && id == document_id
             && rev == journal.as_ref().map_or(0, |h| h.revision())
         {
@@ -1113,10 +1125,12 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                 next_page: 0,
                 count: 0,
                 catalog: Vec::new(),
+                pages: Vec::new(),
                 failed: false,
             });
         }
         if let Some((id, rev)) = pending_check.take()
+            && document.is_some()
             && id == document_id
         {
             if rev == journal.as_ref().map_or(0, |h| h.revision()) {
@@ -1133,6 +1147,7 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
             }
         }
         if let Some((id, rev)) = pending_values.take()
+            && document.is_some()
             && id == document_id
         {
             if rev == journal.as_ref().map_or(0, |h| h.revision()) {
@@ -1325,10 +1340,43 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                     scan.next_page += 1;
                     match crate::forms::page(doc, page) {
                         Ok(fields) => {
-                            scan.fields.extend(fields);
-                            scan.truncated =
-                                scan.fields.len() >= crate::constants::MAX_SHEET_FIELDS;
-                            scan.fields.truncate(crate::constants::MAX_SHEET_FIELDS);
+                            // Match the values file's exportable rows. Raw
+                            // read-only, password, signature, and duplicate
+                            // radio widgets must not consume the cap.
+                            let mut groups = scan
+                                .fields
+                                .iter()
+                                .filter(|field| {
+                                    field.spec.kind == viewer_core::FieldKind::Radio
+                                        && !field.spec.group.is_empty()
+                                })
+                                .map(|field| field.spec.group.clone())
+                                .collect::<std::collections::BTreeSet<_>>();
+                            let exportable = fields.into_iter().filter(|field| {
+                                !field.password
+                                    && (field.spec.kind.is_text()
+                                        || matches!(
+                                            field.spec.kind,
+                                            viewer_core::FieldKind::Checkbox
+                                                | viewer_core::FieldKind::Radio
+                                                | viewer_core::FieldKind::Dropdown
+                                                | viewer_core::FieldKind::List
+                                        ))
+                                    && !matches!(
+                                        field.spec.kind,
+                                        viewer_core::FieldKind::DigitalSignature
+                                    )
+                                    && (field.spec.kind != viewer_core::FieldKind::Radio
+                                        || field.spec.group.is_empty()
+                                        || groups.insert(field.spec.group.clone()))
+                            });
+                            for field in exportable {
+                                if scan.fields.len() == crate::constants::MAX_SHEET_FIELDS {
+                                    scan.truncated = true;
+                                    break;
+                                }
+                                scan.fields.push(field);
+                            }
                         }
                         // An unreadable page makes the list a lower bound; say so.
                         Err(_) => scan.failed = true,
@@ -1373,6 +1421,7 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                             count: scan.count,
                             catalog: scan.catalog,
                             complete: !scan.failed,
+                            pages: scan.pages,
                         },
                     );
                 }

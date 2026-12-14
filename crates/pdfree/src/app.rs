@@ -510,6 +510,7 @@ impl State {
                 _ => {}
             }
         }
+        self.retry_deferred(ui);
         self.update_map(ui);
         if self.viewport.sizes.is_empty() {
             if let Some(event_data) = self.benchmark.benchmark_empty_window(

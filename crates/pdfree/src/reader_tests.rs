@@ -773,7 +773,7 @@ fn switching_text_fields_commits_the_old_draft_to_the_old_field() {
     wait(&mut state.borrow_mut(), &ui, |_, u| {
         !u.get_file_busy() && u.get_form_name().as_str() == "second"
     });
-    let state = state.borrow();
+    let mut state = state.borrow_mut();
     let fields = state.forms.records.values().flatten().collect::<Vec<_>>();
     let first = fields.iter().find(|f| f.spec.name == "first").unwrap();
     let second = fields.iter().find(|f| f.spec.name == "second").unwrap();
@@ -1711,7 +1711,8 @@ fn page_insert_and_delete_navigate_to_their_focus_page() {
     state.borrow_mut().tick(&ui);
     assert_eq!(state.borrow().viewport.current_page, 15);
     ui.set_page_range("3".into());
-    edit_action(&state, &ui, "delete-pages");
+    state.borrow_mut().action(&ui, "delete-pages");
+    edit_action(&state, &ui, "confirm-delete-pages");
     assert_eq!(ui.get_page_count(), 21);
     assert_eq!(
         state.borrow().viewport.current_page,
@@ -1844,7 +1845,8 @@ fn undo_and_redo_of_page_changes_keep_the_scrolled_view() {
 
     // Delete the added page, then return to the same view.
     ui.set_page_range("21".into());
-    edit_action(&state, &ui, "delete-pages");
+    state.borrow_mut().action(&ui, "delete-pages");
+    edit_action(&state, &ui, "confirm-delete-pages");
     assert_eq!(ui.get_page_count(), 20);
     state.borrow_mut().navigate(&ui, 10);
     state.borrow_mut().tick(&ui);
@@ -3189,37 +3191,16 @@ fn save_waits_for_the_completion_check_and_shows_the_count() {
         ui.get_form_check_summary()
     );
 
-    // Saving from the close prompt must use the same gate. The dialog stays
-    // open, and the file stays unchanged, until the check allows the save.
+    // The close prompt'"'"'s Save acts on the reader'"'"'s explicit choice rather
+    // than opening a second completion dialog behind it.
     assert!(!state.borrow_mut().request_close(&ui));
     assert!(ui.get_pending_open());
     state.borrow_mut().action(&ui, "pending-save");
-    assert!(
-        ui.get_file_busy(),
-        "the pending save must start the completion check"
-    );
-    assert_eq!(ui.get_form_check_action(), "Save");
-    wait(&mut state.borrow_mut(), &ui, |_, u| {
-        !u.get_form_checking() && u.get_form_issues().row_count() > 0
-    });
-    assert_eq!(ui.get_form_check_action(), "Save");
-    assert!(
-        ui.get_form_check_summary()
-            .contains("1 required field is empty"),
-        "{}",
-        ui.get_form_check_summary()
-    );
-    assert!(ui.get_pending_open(), "the close prompt must stay open");
-    assert!(!state.borrow_mut().take_close_request());
-    assert_eq!(
-        std::fs::read(&target).unwrap(),
-        original,
-        "the held pending save must not write the file"
-    );
-    state.borrow_mut().action(&ui, "form-check-cancel");
-    assert!(ui.get_pending_open());
-    state.borrow_mut().action(&ui, "pending-cancel");
+    wait(&mut state.borrow_mut(), &ui, |_, u| !u.get_file_busy());
     assert!(!ui.get_pending_open());
+    assert!(state.borrow_mut().take_close_request());
+    let saved_target = std::fs::read(&target).unwrap();
+    assert_ne!(saved_target, original);
 
     // Rename saves the document too, so it must wait for the same check.
     state.borrow_mut().action(&ui, "rename-start");
@@ -3244,7 +3225,7 @@ fn save_waits_for_the_completion_check_and_shows_the_count() {
     );
     assert_eq!(
         std::fs::read(&target).unwrap(),
-        original,
+        saved_target,
         "the held rename must not rewrite the original"
     );
     state.borrow_mut().action(&ui, "form-check-cancel");

@@ -85,7 +85,12 @@ pub fn is_weak(label: &str) -> bool {
     }
     // A label that ends in a function word is a cut-off sentence: "cash is",
     // "Pursuant to ARTICLE 2, the".
-    if words.last().is_some_and(|word| listed(word, CUT_WORDS)) {
+    // A trailing single-letter designator ("Plan A", "EXHIBIT A") is part
+    // of the name, not the article "a".
+    if let Some(last) = words.last()
+        && listed(last, CUT_WORDS)
+        && !(last.eq_ignore_ascii_case("a") && words.len() <= 4)
+    {
         return true;
     }
     if words.len() > 8 {
@@ -147,6 +152,10 @@ fn topic(label: &str) -> Option<String> {
         {
             continue;
         }
+        // A bare number is not a useful field name.
+        if word.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
         picked.push(capitalize(word));
         if picked.len() == 3 {
             break;
@@ -166,14 +175,50 @@ fn clean_heading(heading: &str) -> Option<String> {
 }
 
 fn is_number_word(word: &str) -> bool {
-    word.chars().all(|c| c.is_ascii_digit())
-        || (!word.is_empty()
-            && word.chars().all(|c| {
-                matches!(
-                    c.to_ascii_lowercase(),
-                    'i' | 'v' | 'x' | 'l' | 'c' | 'd' | 'm'
-                )
-            }))
+    if word.chars().all(|c| c.is_ascii_digit()) {
+        return true;
+    }
+    // Roman numerals use subtractive notation. Accept valid forms such as
+    // XIII and XIV, but not ordinary words like CIVIC or CIVIL that happen to
+    // use the same letters.
+    fn take(bytes: &[u8], at: &mut usize, one: u8, five: u8, ten: u8) -> bool {
+        let mut count = 0;
+        while bytes.get(*at) == Some(&one) {
+            *at += 1;
+            count += 1;
+        }
+        if count > 3 {
+            return false;
+        }
+        if bytes.get(*at) == Some(&five) {
+            *at += 1;
+            if count != 0 {
+                return false;
+            }
+            while bytes.get(*at) == Some(&one) {
+                *at += 1;
+                count += 1;
+            }
+            if count > 3 {
+                return false;
+            }
+        } else if bytes.get(*at) == Some(&ten) {
+            *at += 1;
+            if count != 1 {
+                return false;
+            }
+        }
+        true
+    }
+    let bytes = word.as_bytes();
+    let mut at = 0;
+    while bytes.get(at) == Some(&b'M') {
+        at += 1;
+    }
+    take(bytes, &mut at, b'C', b'D', b'M')
+        && take(bytes, &mut at, b'X', b'L', b'C')
+        && take(bytes, &mut at, b'I', b'V', b'X')
+        && at == bytes.len()
 }
 
 fn section_marker(heading: &str) -> Option<usize> {
@@ -194,9 +239,14 @@ pub fn heading_is_bare_marker(heading: &str) -> bool {
         return false;
     };
     let tokens = words(heading);
-    tokens[index + 1..]
-        .iter()
-        .all(|word| is_number_word(word) || listed(word, SECTION_WORDS))
+    // A prefix such as "Payment Section 2" describes the section; only
+    // section/number markers ("Section 2", "Payment Section") count as bare.
+    tokens.iter().enumerate().all(|(i, word)| {
+        i == index
+            || is_number_word(word)
+            || listed(word, SECTION_WORDS)
+            || (i < index && word.chars().all(|c| c.is_ascii_digit() || c == '.'))
+    })
 }
 
 /// Build a clearer label from the section heading and the weak text.
@@ -210,10 +260,12 @@ pub fn suggestion(label: &str, heading: Option<&str>) -> Option<String> {
         return topic;
     };
     let lower_heading = heading.to_ascii_lowercase();
-    if topic
-        .as_deref()
-        .is_some_and(|topic| lower_heading.contains(&topic.to_ascii_lowercase()))
-    {
+    if topic.as_deref().is_some_and(|topic| {
+        let topic = topic.to_ascii_lowercase();
+        lower_heading
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| word == topic)
+    }) {
         return Some(heading);
     }
     // "EXHIBIT 1" plus an amount is useful. The same marker plus another
