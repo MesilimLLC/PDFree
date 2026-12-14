@@ -104,8 +104,14 @@ fn check_scan_event(
     scan.next_page += 1;
     match crate::forms::page(doc, page) {
         Ok(fields) => {
-            scan.issues.extend(viewer_core::page_issues(&fields));
-            scan.truncated = scan.issues.len() >= crate::constants::MAX_FORM_ISSUES;
+            let found = viewer_core::page_issues(&fields);
+            let remaining = crate::constants::MAX_FORM_ISSUES.saturating_sub(scan.issues.len());
+            if found.len() > remaining {
+                scan.issues.extend(found.into_iter().take(remaining));
+                scan.truncated = true;
+            } else {
+                scan.issues.extend(found);
+            }
         }
         // An unreadable page makes the list a lower bound; report that.
         Err(_) => scan.failed = true,
@@ -185,6 +191,7 @@ struct CheckScan {
 struct ValuesScan {
     document: u64,
     revision: u64,
+    mode: crate::FormValuesMode,
     next_page: usize,
     fields: Vec<viewer_core::FormField>,
     // A page could not be read, so fields may be missing.
@@ -256,7 +263,7 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
     // Kept across iterations so a command that ends an iteration early cannot lose it.
     let mut pending_review: Option<(u64, u64)> = None;
     let mut pending_check: Option<(u64, u64)> = None;
-    let mut pending_values: Option<(u64, u64)> = None;
+    let mut pending_values: Option<(u64, u64, crate::FormValuesMode)> = None;
     let mut annotation_cache = HashMap::new();
     let mut source_path = std::path::PathBuf::new();
     let mut source_stamp: Option<crate::digital_signatures::SourceStamp> = None;
@@ -1146,7 +1153,7 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                 emit(&shared, &events, stale_issues_event(id, rev, 0));
             }
         }
-        if let Some((id, rev)) = pending_values.take()
+        if let Some((id, rev, mode)) = pending_values.take()
             && document.is_some()
             && id == document_id
         {
@@ -1154,6 +1161,7 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                 values_scan = Some(ValuesScan {
                     document: id,
                     revision: rev,
+                    mode,
                     next_page: 0,
                     fields: Vec::new(),
                     failed: false,
@@ -1352,25 +1360,30 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                                 })
                                 .map(|field| field.spec.group.clone())
                                 .collect::<std::collections::BTreeSet<_>>();
-                            let exportable = fields.into_iter().filter(|field| {
-                                !field.password
-                                    && (field.spec.kind.is_text()
-                                        || matches!(
-                                            field.spec.kind,
-                                            viewer_core::FieldKind::Checkbox
-                                                | viewer_core::FieldKind::Radio
-                                                | viewer_core::FieldKind::Dropdown
-                                                | viewer_core::FieldKind::List
-                                        ))
-                                    && !matches!(
-                                        field.spec.kind,
-                                        viewer_core::FieldKind::DigitalSignature
-                                    )
-                                    && (field.spec.kind != viewer_core::FieldKind::Radio
-                                        || field.spec.group.is_empty()
-                                        || groups.insert(field.spec.group.clone()))
+                            let selected = fields.into_iter().filter(|field| match scan.mode {
+                                crate::FormValuesMode::Export => {
+                                    // Match the writer'"'"'s eligibility exactly so
+                                    // read-only rows cannot consume the cap.
+                                    let exportable = field.editable
+                                        && !field.password
+                                        && (field.spec.kind.is_text()
+                                            || matches!(
+                                                field.spec.kind,
+                                                viewer_core::FieldKind::Checkbox
+                                                    | viewer_core::FieldKind::Radio
+                                                    | viewer_core::FieldKind::Dropdown
+                                                    | viewer_core::FieldKind::List
+                                            ));
+                                    exportable
+                                        && (field.spec.kind != viewer_core::FieldKind::Radio
+                                            || field.spec.group.is_empty()
+                                            || groups.insert(field.spec.group.clone()))
+                                }
+                                crate::FormValuesMode::Import | crate::FormValuesMode::Layout => {
+                                    true
+                                }
                             });
-                            for field in exportable {
+                            for field in selected {
                                 if scan.fields.len() == crate::constants::MAX_SHEET_FIELDS {
                                     scan.truncated = true;
                                     break;

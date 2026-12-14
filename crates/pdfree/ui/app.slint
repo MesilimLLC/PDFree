@@ -2363,7 +2363,7 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     alignment: end; spacing: 8px;
                     if root.pending-open: ToolButton { text: "Cancel"; clicked => { root.action("pending-cancel"); } }
-                    if root.pending-open: ToolButton { tone: 2; text: "Discard"; clicked => { root.action("pending-discard"); } }
+                    if root.pending-open: ToolButton { tone: 2; text: "Discard"; enabled: !root.file-busy; clicked => { root.action("pending-discard"); } }
                     if root.pending-open: ToolButton { tone: 1; text: root.file-busy ? "Saving…" : "Save"; enabled: !root.file-busy; clicked => { root.action("pending-save"); } }
                     if !root.pending-open: ToolButton { text: root.note-read-only ? "Close" : "Cancel"; clicked => { root.action("cancel-note"); } }
                     if root.note-visible && root.annotation-editable && !root.note-read-only: ToolButton { tone: 2; text: "Delete"; enabled: !root.file-busy; clicked => { root.action("delete-annotation"); } }

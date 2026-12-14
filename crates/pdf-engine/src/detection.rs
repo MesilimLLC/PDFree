@@ -190,27 +190,64 @@ impl Detection {
         Ok(true)
     }
     fn drain(&mut self) -> Result<()> {
+        let mut first_error = None;
         let mut index = 0;
         while index < self.active.len() {
             match self.active[index].receiver.try_recv() {
                 Ok(result) => {
                     let worker = self.active.remove(index);
                     let _ = worker.handle.join();
-                    let fields = result?;
-                    self.processed += 1;
-                    self.fresh.insert(worker.page, fields.clone());
-                    self.found.extend(fields);
-                    self.check_field_limit()?;
+                    match result {
+                        Ok(fields) => {
+                            self.processed += 1;
+                            self.fresh.insert(worker.page, fields.clone());
+                            self.found.extend(fields);
+                            if let Err(error) = self.check_field_limit() {
+                                first_error.get_or_insert(error);
+                                break;
+                            }
+                        }
+                        Err(error) => {
+                            first_error.get_or_insert(error);
+                        }
+                    }
                 }
                 Err(mpsc::TryRecvError::Empty) => index += 1,
                 Err(mpsc::TryRecvError::Disconnected) => {
                     let worker = self.active.remove(index);
                     let _ = worker.handle.join();
-                    return Err("OCR worker stopped unexpectedly.".into());
+                    first_error.get_or_insert_with(|| "OCR worker stopped unexpectedly.".into());
                 }
             }
         }
-        Ok(())
+        // Drain any results that are already ready. Workers still running
+        // stay in the active list for the next advance.
+        let mut index = 0;
+        while index < self.active.len() {
+            match self.active[index].receiver.try_recv() {
+                Ok(Ok(fields)) => {
+                    let worker = self.active.remove(index);
+                    let _ = worker.handle.join();
+                    self.fresh.insert(worker.page, fields);
+                }
+                Ok(Err(error)) => {
+                    let worker = self.active.remove(index);
+                    let _ = worker.handle.join();
+                    first_error.get_or_insert(error);
+                }
+                Err(mpsc::TryRecvError::Empty) => index += 1,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    let worker = self.active.remove(index);
+                    let _ = worker.handle.join();
+                    first_error.get_or_insert_with(|| "OCR worker stopped unexpectedly.".into());
+                }
+            }
+        }
+        if let Some(error) = first_error {
+            Err(error)
+        } else {
+            Ok(())
+        }
     }
     fn check_field_limit(&self) -> Result<()> {
         if self.found.len() > crate::constants::MAX_DETECTION_FIELDS {
@@ -1970,7 +2007,7 @@ fn inferred_radio_group(
             .map(|(rect, _)| rect.top)
             .fold(f32::INFINITY, f32::min);
         return Some(format!(
-            "{}_radio_{}_{}",
+            "{}_radio_h_{}_{}",
             prefix,
             left.round() as i32,
             top.round() as i32
@@ -1986,10 +2023,10 @@ fn inferred_radio_group(
             .map(|(rect, _)| rect.left)
             .fold(f32::INFINITY, f32::min);
         return Some(format!(
-            "{}_radio_{}_{}",
+            "{}_radio_v_{}_{}",
             prefix,
-            top.round() as i32,
-            left.round() as i32
+            left.round() as i32,
+            top.round() as i32
         ));
     }
     None

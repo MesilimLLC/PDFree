@@ -178,49 +178,6 @@ pub fn snapshot(ui: &AppWindow) -> UiSettings {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn malformed_values_fall_back_or_clamp() {
-        let saved = decode(
-            r#"{"sidebar_width":"wide","bookmarks_width":-4,"form_width":9999,"dark_mode":"yes","high_contrast":1,"locale":"fr-FR"}"#,
-        );
-        assert_eq!(saved.sidebar_width, 180.0);
-        assert_eq!(saved.bookmarks_width, 160.0);
-        assert_eq!(saved.form_width, 480.0);
-        assert!(!saved.dark_mode);
-        assert!(!saved.high_contrast);
-        assert_eq!(saved.locale, "en-US");
-    }
-
-    #[test]
-    fn invalid_json_uses_defaults() {
-        assert_eq!(decode("not json"), UiSettings::default());
-    }
-
-    #[test]
-    fn stored_locale_is_trimmed_and_case_normalized() {
-        assert_eq!(decode(r#"{"locale":" ES-es "}"#).locale, "es-ES");
-    }
-    #[cfg(windows)]
-    #[test]
-    fn recents_accept_drive_paths_but_not_unc_or_device_paths() {
-        assert!(is_local_recent(r"C:\docs\file.pdf"));
-        assert!(is_local_recent("C:/docs/file.pdf"));
-        for path in [
-            r"C:relative.pdf",
-            r"\\server\share\file.pdf",
-            "//server/share/file.pdf",
-            "//?/C:/file.pdf",
-            "//./C:/file.pdf",
-        ] {
-            assert!(!is_local_recent(path), "{path}");
-        }
-    }
-}
-
 pub fn set_recents(ui: &AppWindow, mut paths: Vec<SharedString>) {
     if !ui.get_recents_enabled() {
         paths.clear();
@@ -283,4 +240,47 @@ pub fn remember(ui: &AppWindow, path: &std::path::Path) {
         .take(RECENT_LIMIT)
         .collect();
     set_recents(ui, paths);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn malformed_values_fall_back_or_clamp() {
+        let saved = decode(
+            r#"{"sidebar_width":"wide","bookmarks_width":-4,"form_width":9999,"dark_mode":"yes","high_contrast":1,"locale":"fr-FR"}"#,
+        );
+        assert_eq!(saved.sidebar_width, 180.0);
+        assert_eq!(saved.bookmarks_width, 160.0);
+        assert_eq!(saved.form_width, 480.0);
+        assert!(!saved.dark_mode);
+        assert!(!saved.high_contrast);
+        assert_eq!(saved.locale, "en-US");
+    }
+
+    #[test]
+    fn invalid_json_uses_defaults() {
+        assert_eq!(decode("not json"), UiSettings::default());
+    }
+
+    #[test]
+    fn stored_locale_is_trimmed_and_case_normalized() {
+        assert_eq!(decode(r#"{"locale":" ES-es "}"#).locale, "es-ES");
+    }
+    #[cfg(windows)]
+    #[test]
+    fn recents_accept_drive_paths_but_not_unc_or_device_paths() {
+        assert!(is_local_recent(r"C:\docs\file.pdf"));
+        assert!(is_local_recent("C:/docs/file.pdf"));
+        for path in [
+            r"C:relative.pdf",
+            r"\\server\share\file.pdf",
+            "//server/share/file.pdf",
+            "//?/C:/file.pdf",
+            "//./C:/file.pdf",
+        ] {
+            assert!(!is_local_recent(path), "{path}");
+        }
+    }
 }

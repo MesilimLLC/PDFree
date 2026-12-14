@@ -167,6 +167,15 @@ impl fmt::Display for EngineError {
 }
 impl std::error::Error for EngineError {}
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FormValuesMode {
+    /// Rows the values-file writer would emit.
+    Export,
+    /// All rows the values-file importer may diagnose, including locked ones.
+    Import,
+    /// Every widget, including signatures, passwords, and radio members.
+    Layout,
+}
 #[derive(Debug)]
 pub enum Event {
     Signed {
@@ -350,7 +359,7 @@ struct Desired {
     forms: Option<(u64, u64, Vec<usize>)>,
     review_count: Option<(u64, u64)>,
     form_check: Option<(u64, u64)>,
-    form_values: Option<(u64, u64)>,
+    form_values: Option<(u64, u64, FormValuesMode)>,
     outlines: Option<(u64, u64)>,
     links: Option<(u64, u64, Vec<usize>)>,
     annotations: Option<(u64, u64, Vec<usize>)>,
@@ -508,7 +517,12 @@ impl Engine {
     /// Collect every fillable field of the document at `revision`, for a
     /// values file. The result arrives as `Event::FormValues`.
     pub fn form_values(&self, document: u64, revision: u64) {
-        self.shared.desired.lock().unwrap().form_values = Some((document, revision));
+        self.form_values_with_mode(document, revision, FormValuesMode::Export);
+    }
+
+    /// Request form values with a scan policy suited to the caller.
+    pub fn form_values_with_mode(&self, document: u64, revision: u64, mode: FormValuesMode) {
+        self.shared.desired.lock().unwrap().form_values = Some((document, revision, mode));
         let _ = self.wake.try_send(());
     }
     /// Check required fields and values across every page at `revision`.

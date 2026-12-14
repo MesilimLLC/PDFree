@@ -368,11 +368,9 @@ fn field_value(field: &FormField, raw: &str, buttons: &[String]) -> Result<FormV
                 return Err(format!("choose one of: {}", options.join(", ")));
             };
             let value = FormValue::Text(value);
-            if field.export_values.is_empty() {
-                field.spec.validate_value(&value)?;
-            } else if !field.export_values.contains(&value.text()) {
-                return Err(format!("choose one of: {}", field.export_values.join(", ")));
-            }
+            let options =
+                (!field.export_values.is_empty()).then_some(field.export_values.as_slice());
+            field.spec.validate_value_with_options(&value, options)?;
             Ok(value)
         }
         FieldKind::List => {
@@ -436,10 +434,8 @@ pub fn import(fields: &[FormField], text: &str) -> Result<SheetImport, String> {
                 let raw = |index: usize| {
                     imported_literal(row.cells.get(index).map(String::as_str).unwrap_or(""))
                 };
-                let label_col = field_col;
-                let name_col = name_col;
                 (name_col.map(|i| raw(i).trim().is_empty()).unwrap_or(true))
-                    && label_col
+                    && field_col
                         .and_then(|i| row.cells.get(i))
                         .is_some_and(|cell| cell.trim() == label)
                     && raw(page_col).trim().parse::<usize>().ok() == Some(page + 1)

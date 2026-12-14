@@ -1,5 +1,6 @@
 use super::State;
 use crate::{AppWindow, FormBrowserRow, FormIssueRow, FormOption, FormSurface, FormText};
+use pdf_engine::FormValuesMode;
 use pdf_engine::{EditCommand, Event};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::collections::{BTreeMap, BTreeSet};
@@ -314,7 +315,6 @@ fn merge_catalog(
     mut known: BTreeMap<FieldRef, FormField>,
     catalog: &[FormField],
     complete: bool,
-    keep_known_values: bool,
     scanned_pages: &[usize],
 ) -> BTreeMap<FieldRef, FormField> {
     let mut merged: BTreeMap<FieldRef, FormField> = catalog
@@ -322,7 +322,7 @@ fn merge_catalog(
         .cloned()
         .map(|mut field| {
             if let Some(current) = known.remove(&field.id)
-                && keep_known_values
+                && !scanned_pages.contains(&field.spec.page)
             {
                 field.value = current.value;
             }
@@ -506,7 +506,6 @@ pub(crate) struct Forms {
     browser_partial: bool,
     // The first complete review scan after a revision change supplies fresh
     // values; a partial scan leaves the flag set for the pages it missed.
-    browser_values_stale: bool,
     // A browser target chosen while a draft was being saved. The exact id
     // makes a name fallback unnecessary. Apply it after the new revision.
     browser_pending: Option<(FieldRef, TextRect)>,
@@ -561,8 +560,9 @@ impl State {
     /// A partial scan can miss a page that was evicted first, so keep them.
     fn merge_browser_catalog(&mut self, catalog: &[FormField], complete: bool, pages: &[usize]) {
         let known = std::mem::take(&mut self.forms.browser);
-        let keep_known_values = !self.forms.browser_values_stale;
-        self.forms.browser = merge_catalog(known, catalog, complete, keep_known_values, pages);
+        // Values from the current scan win for pages it read. Cached values
+        // remain only as a fallback for pages that could not be read.
+        self.forms.browser = merge_catalog(known, catalog, complete, pages);
         // A stale catalog row may have been deleted in the revision being
         // scanned. Do not let its pending selection block later restores.
         if let Some(pending) = &self.forms.pending
@@ -578,14 +578,9 @@ impl State {
             self.forms.pending = None;
         }
         // A partial scan does not read every page, so its values stay stale
-        // until a complete scan supplies the rest.
-        if complete {
-            self.forms.browser_values_stale = false;
-        }
+        // until a complete scan supplies the rest. Keep the old values only
+        // as a fallback for pages this scan could not read.
         self.remember_values();
-        // Values in the just-scanned page records are now authoritative;
-        // later partial scans must not overwrite them with the stale cache.
-        self.forms.browser_values_stale = false;
     }
     fn selected_form(&self) -> Option<FormField> {
         self.forms
@@ -1104,8 +1099,7 @@ impl State {
         if self.forms.field_map_save.is_some() || self.forms.field_map_load.is_some() {
             self.forms.field_map_requested = true;
         }
-        self.engine
-            .form_values(self.document.document, self.editor.revision);
+        self.request_form_values();
     }
     fn apply_field_map(&mut self, ui: &AppWindow, saved: Vec<FieldSpec>, existing: &[FormField]) {
         if self.form_commit(ui) {
@@ -1256,8 +1250,7 @@ impl State {
         if self.forms.values_import.is_some() {
             self.forms.values_requested = true;
         }
-        self.engine
-            .form_values(self.document.document, self.editor.revision);
+        self.request_form_values();
     }
     fn form_pending(&mut self, page: usize, name: String, widget: Option<i32>, reveal: bool) {
         self.forms.pending = Some(PendingSelection {
@@ -1269,8 +1262,23 @@ impl State {
             focus: reveal,
         });
     }
+    pub(super) fn completion_check_running(&self) -> bool {
+        self.forms.check_action.is_some() && self.forms.check_busy
+    }
     pub(super) fn cancel_held_action(&mut self) {
         self.forms.check_action = None;
+        self.forms.certificate_target = None;
+    }
+    fn request_form_values(&self) {
+        let mode = if self.forms.field_map_save.is_some() || self.forms.field_map_load.is_some() {
+            FormValuesMode::Layout
+        } else if self.forms.values_export.is_some() {
+            FormValuesMode::Export
+        } else {
+            FormValuesMode::Import
+        };
+        self.engine
+            .form_values_with_mode(self.document.document, self.editor.revision, mode);
     }
     pub(super) fn retry_deferred(&mut self, ui: &AppWindow) {
         if ui.get_file_busy() {
@@ -1279,8 +1287,7 @@ impl State {
         if !self.forms.values_requested && self.forms.values_import.is_some() {
             self.forms.values_stale = false;
             self.forms.values_requested = true;
-            self.engine
-                .form_values(self.document.document, self.editor.revision);
+            self.request_form_values();
             return;
         }
         if !self.forms.field_map_requested
@@ -1288,8 +1295,7 @@ impl State {
         {
             self.forms.field_map_stale = false;
             self.forms.field_map_requested = true;
-            self.engine
-                .form_values(self.document.document, self.editor.revision);
+            self.request_form_values();
         }
     }
     fn form_submit(&mut self, ui: &AppWindow, edit: FormEdit) {
@@ -1349,7 +1355,18 @@ impl State {
         if f.value.text() == value.text() {
             return false;
         }
-        if let Err(e) = f.spec.validate_value(&value) {
+        let validation = match &value {
+            FormValue::Text(_)
+                if f.spec.kind == FieldKind::Dropdown || f.spec.kind == FieldKind::List =>
+            {
+                f.spec.validate_value_with_options(
+                    &value,
+                    (!f.export_values.is_empty()).then_some(f.export_values.as_slice()),
+                )
+            }
+            _ => f.spec.validate_value(&value),
+        };
+        if let Err(e) = validation {
             self.form_error(ui, e);
             return true;
         }
@@ -1587,6 +1604,7 @@ impl State {
                 return true;
             }
             if !self.form_gate(ui, action) {
+                self.forms.certificate_target = self.selected_form().map(|field| field.id);
                 self.forms.certificate_request = Some(self.document.document);
             } else {
                 self.forms.certificate_target = self.selected_form().map(|field| field.id);
@@ -1599,6 +1617,7 @@ impl State {
         }
         if action == "form-digital-stop" {
             self.engine.cancel_signing();
+            self.forms.certificate_target = None;
             return true;
         }
         if !action.starts_with("form-") {
@@ -1626,6 +1645,7 @@ impl State {
                 ui.set_digital_password("".into());
                 self.forms.certificate = None;
                 self.forms.signed_target = None;
+                self.forms.certificate_target = None;
             }
             "form-digital-apply" => self.apply_digital_signature(ui),
             "form-sign-type" | "form-sign-draw" => {
@@ -1772,6 +1792,9 @@ impl State {
                     } else {
                         "Off".into()
                     };
+                    if let Some(row) = self.forms.browser.get_mut(&f.id) {
+                        row.value = FormValue::Text(text.clone());
+                    }
                     self.form_pending(f.spec.page, f.spec.name, Some(f.id.widget), false);
                     self.form_submit(
                         ui,
@@ -1786,6 +1809,9 @@ impl State {
                 if let Some(f) = self.selected_form()
                     && let Some(v) = f.export_values.get(ui.get_form_choice() as usize)
                 {
+                    if let Some(row) = self.forms.browser.get_mut(&f.id) {
+                        row.value = FormValue::Text(v.clone());
+                    }
                     self.form_pending(f.spec.page, f.spec.name.clone(), Some(f.id.widget), false);
                     self.form_submit(
                         ui,
@@ -2089,7 +2115,15 @@ impl State {
         ui.set_form_checked(f.value.text() == f.export_value);
         ui.set_form_required(f.spec.required);
         ui.set_form_readonly(f.spec.read_only);
-        ui.set_form_options_text(f.spec.options.join("\n").into());
+        ui.set_form_options_text(
+            f.spec
+                .options
+                .join(
+                    "
+",
+                )
+                .into(),
+        );
         ui.set_form_group(f.spec.group.clone().into());
         ui.set_form_date(f.spec.date_format.into());
         ui.set_form_number_format(f.spec.number_format.into());
@@ -2350,6 +2384,8 @@ impl State {
             self.forms.signed_target = Some(target);
             ui.set_digital_password("".into());
             ui.set_digital_visible(true);
+        } else {
+            self.forms.certificate_target = None;
         }
     }
     fn apply_digital_signature(&mut self, ui: &AppWindow) {
@@ -2361,8 +2397,10 @@ impl State {
             self.forms.certificate.take(),
             self.forms.signed_target.take(),
         ) else {
+            self.forms.certificate_target = None;
             return;
         };
+        self.forms.certificate_target = None;
         let password = pdf_engine::SecretPassword::new(ui.get_digital_password().to_string());
         ui.set_digital_password("".into());
         ui.set_digital_visible(false);
@@ -2831,7 +2869,6 @@ impl State {
                 // supplies them.
                 self.forms.browser_loaded = false;
                 self.forms.browser_partial = false;
-                self.forms.browser_values_stale = false;
                 // Revision ids can return after undo. Force a fresh review
                 // scan instead of reusing a request recorded for this id.
                 self.forms.review_requested = None;
@@ -2876,8 +2913,7 @@ impl State {
                     if mapping {
                         if !self.forms.field_map_stale {
                             self.forms.field_map_stale = true;
-                            self.engine
-                                .form_values(self.document.document, self.editor.revision);
+                            self.request_form_values();
                         } else {
                             self.forms.field_map_save = None;
                             self.forms.field_map_load = None;
@@ -2888,8 +2924,7 @@ impl State {
                         }
                     } else if !self.forms.values_stale {
                         self.forms.values_stale = true;
-                        self.engine
-                            .form_values(self.document.document, self.editor.revision);
+                        self.request_form_values();
                     } else {
                         self.forms.values_export = None;
                         self.forms.values_import = None;
@@ -3508,7 +3543,13 @@ mod field_map_tests {
 
     #[test]
     fn browser_values_stay_short_and_single_line() {
-        assert_eq!(short_text(" one\n  two "), "one two");
+        assert_eq!(
+            short_text(
+                " one
+  two "
+            ),
+            "one two"
+        );
         let short = short_text(&"a".repeat(40));
         assert_eq!(short.chars().count(), 29);
         assert!(short.ends_with('…'));
@@ -3566,21 +3607,21 @@ mod field_map_tests {
         ]);
         let scan = vec![field(scanned, "scanned", "New scan value")];
 
-        let partial = merge_catalog(known.clone(), &scan, false, true, &[1]);
+        let partial = merge_catalog(known.clone(), &scan, false, &[1]);
         assert_eq!(partial.len(), 2, "a partial scan keeps known fields");
         assert_eq!(partial[&evicted].value.text(), "Preserved");
         assert_eq!(
             partial[&scanned].value.text(),
-            "Old value",
-            "a known page value wins over the review scan"
+            "New scan value",
+            "a scanned page value wins over the review scan"
         );
 
-        let complete = merge_catalog(known.clone(), &scan, true, true, &[1]);
+        let complete = merge_catalog(known.clone(), &scan, true, &[1]);
         assert_eq!(complete.len(), 1, "a complete scan drops removed fields");
         assert!(!complete.contains_key(&evicted));
-        assert_eq!(complete[&scanned].value.text(), "Old value");
+        assert_eq!(complete[&scanned].value.text(), "New scan value");
 
-        let partial_fresh = merge_catalog(known.clone(), &scan, false, false, &[1]);
+        let partial_fresh = merge_catalog(known.clone(), &scan, false, &[1]);
         assert_eq!(
             partial_fresh.len(),
             2,
@@ -3593,7 +3634,7 @@ mod field_map_tests {
             "a partial scan of a new revision supplies the value it reads"
         );
 
-        let fresh = merge_catalog(known, &scan, true, false, &[1]);
+        let fresh = merge_catalog(known, &scan, true, &[1]);
         assert_eq!(
             fresh[&scanned].value.text(),
             "New scan value",
