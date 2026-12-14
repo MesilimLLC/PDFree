@@ -7768,6 +7768,158 @@ fn browser_focus_returns_to_the_list_when_a_form_load_or_save_fails() {
 }
 
 #[test]
+fn another_action_clears_the_chosen_confirmation_continuation() {
+    let (_window, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    let id = state
+        .borrow()
+        .forms
+        .browser
+        .keys()
+        .next()
+        .copied()
+        .expect("a browser field");
+    state
+        .borrow_mut()
+        .forms
+        .test_set_chosen_confirmation(vec![id]);
+    state.borrow_mut().form_action(&ui, "form-language");
+    let state = state.borrow();
+    assert!(
+        !state.forms.test_confirmation_is_chosen(),
+        "another action must drop the chosen batch"
+    );
+    assert_eq!(
+        state.forms.test_pending_action(),
+        None,
+        "the held confirmation action must not replay without its batch"
+    );
+}
+
+#[test]
+fn file_done_does_not_replay_navigation_before_the_page_loads() {
+    let (_window, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&1)
+    });
+    let row = browser_field_rows(&ui)
+        .into_iter()
+        .find(|row| row.name == "account_email")
+        .expect("the last field on page 1");
+    ui.invoke_form_browser_select(row.page, row.field, row.widget);
+    ui.invoke_action("form-next".into());
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    let target = state
+        .borrow()
+        .forms
+        .test_navigation()
+        .map(|(_, page, _, _)| page);
+    assert_eq!(target, Some(1), "Next waits for the page 2 fields");
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        Some("form-enter-next")
+    );
+
+    let (document, operation) = {
+        let state = state.borrow();
+        (state.document.document, state.editor.operation)
+    };
+    let done = Event::FileDone {
+        document,
+        operation,
+        path: "out.pdf".into(),
+        kind: pdf_engine::FileAction::Save,
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &done));
+    let state_now = state.borrow();
+    assert_eq!(
+        state_now
+            .forms
+            .test_navigation()
+            .map(|(_, page, _, _)| page),
+        Some(1),
+        "FileDone must not advance past an unloaded target page"
+    );
+    assert_eq!(
+        state_now.forms.test_pending_action(),
+        Some("form-enter-next"),
+        "the navigation action must stay pending"
+    );
+    drop(state_now);
+
+    // A failed read cannot resume a continuation for that page.
+    let failed = Event::ReaderError {
+        document,
+        operation: "forms",
+        page: Some(1),
+        message: "Could not read the page.".into(),
+    };
+    assert!(state.borrow_mut().form_event(&ui, &failed));
+    assert_eq!(state.borrow().forms.test_navigation(), None);
+    assert_eq!(state.borrow().forms.test_pending_action(), None);
+
+    // Build a new continuation, then close the panel. FileDone must not
+    // move the reader or replay the action after the panel is gone.
+    ui.invoke_action("form-next".into());
+    assert_eq!(
+        state
+            .borrow()
+            .forms
+            .test_navigation()
+            .map(|(_, page, _, _)| page),
+        Some(1)
+    );
+    ui.set_form_mode(0);
+    assert!(!state.borrow_mut().form_event(&ui, &done));
+    assert_eq!(state.borrow().forms.test_navigation(), None);
+    assert_eq!(state.borrow().forms.test_pending_action(), None);
+}
+
+#[test]
+fn failed_page_read_is_removed_from_wanted_for_retry() {
+    let (_window, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&1)
+    });
+    let row = browser_field_rows(&ui)
+        .into_iter()
+        .find(|row| row.name == "member_phone")
+        .expect("the unloaded page 2 field");
+    ui.invoke_form_browser_select(row.page, row.field, row.widget);
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    assert!(
+        state.borrow().forms.test_wanted().contains(&1),
+        "the selection requests the unloaded page"
+    );
+    assert!(state.borrow().forms.test_has_pending());
+
+    let document = state.borrow().document.document;
+    let failed = Event::ReaderError {
+        document,
+        operation: "forms",
+        page: Some(1),
+        message: "Could not read the page.".into(),
+    };
+    assert!(state.borrow_mut().form_event(&ui, &failed));
+    assert!(
+        !state.borrow().forms.test_wanted().contains(&1),
+        "the failed page must leave wanted so a retry sends a new request"
+    );
+    assert!(!state.borrow().forms.test_has_pending());
+
+    ui.invoke_form_browser_select(row.page, row.field, row.widget);
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    assert!(
+        state.borrow().forms.test_wanted().contains(&1),
+        "a second click must put the failed page back in the request"
+    );
+}
+
+#[test]
 fn browser_focus_does_not_return_after_tab_or_a_shortcut_and_a_failure() {
     let (window, ui, state) = browser_three_field_form(false);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);

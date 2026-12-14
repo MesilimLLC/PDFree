@@ -841,6 +841,27 @@ impl Forms {
     pub(super) fn test_wanted(&self) -> &[usize] {
         &self.wanted
     }
+    #[cfg(test)]
+    pub(super) fn test_pending_action(&self) -> Option<&str> {
+        self.pending_action.as_deref()
+    }
+    #[cfg(test)]
+    pub(super) fn test_navigation(&self) -> Option<(bool, usize, usize, bool)> {
+        self.navigation
+    }
+    #[cfg(test)]
+    pub(super) fn test_has_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+    #[cfg(test)]
+    pub(super) fn test_set_chosen_confirmation(&mut self, ids: Vec<FieldRef>) {
+        self.confirmation = Some(Confirmation::Chosen(ids));
+        self.pending_action = Some("form-confirm-high".into());
+    }
+    #[cfg(test)]
+    pub(super) fn test_confirmation_is_chosen(&self) -> bool {
+        matches!(self.confirmation.as_ref(), Some(Confirmation::Chosen(_)))
+    }
 }
 impl State {
     pub(super) fn reset_forms(&mut self, ui: &AppWindow) {
@@ -2040,12 +2061,31 @@ impl State {
     }
     /// Resume an action that waited for an asynchronous save or page load.
     fn resume_pending_action(&mut self, ui: &AppWindow) {
+        if ui.get_form_mode() == 0 {
+            // The form panel is closed. A continuation from its old session
+            // must not move the reader or reopen a review action.
+            self.forms.navigation = None;
+            self.forms.pending_action = None;
+            return;
+        }
         if ui.get_file_busy() || self.forms.pending.is_some() {
             return;
         }
-        if let Some(action) = self.forms.pending_action.take() {
-            self.action(ui, &action);
+        let Some(action) = self.forms.pending_action.clone() else {
+            return;
+        };
+        // A navigation action needs the target page records. Another page
+        // event must not make it skip the target and advance the queue.
+        if matches!(action.as_str(), "form-enter-next" | "form-enter-previous")
+            && self
+                .forms
+                .navigation
+                .is_some_and(|(_, page, _, _)| !self.forms.records.contains_key(&page))
+        {
+            return;
         }
+        self.forms.pending_action = None;
+        self.action(ui, &action);
     }
     fn form_submit(&mut self, ui: &AppWindow, edit: FormEdit) {
         if !ui.get_file_busy() {
@@ -2254,6 +2294,10 @@ impl State {
             )
         {
             self.forms.confirmation = None;
+            if self.forms.pending_action.as_deref() == Some("form-confirm-high") {
+                // The held confirmation no longer has its chosen batch.
+                self.forms.pending_action = None;
+            }
         }
         if action == "form-language" {
             let locale = crate::i18n::locale_for_index(ui.get_form_locale());
@@ -2530,6 +2574,7 @@ impl State {
                     self.forms.auto_detect_page = None;
                     self.forms.navigation = None;
                     self.forms.pending = None;
+                    self.forms.pending_action = None;
                     self.forms.selected = None;
                     self.forms.browser_checked.clear();
                     ui.set_form_selected(false);
@@ -4349,6 +4394,22 @@ impl State {
                     self.forms.pending = None;
                     self.forms.browser_pending = None;
                     self.forms.pending_properties = None;
+                    // Let the next click request the failed page again.
+                    self.forms.wanted.retain(|wanted| Some(*wanted) != *page);
+                }
+                // A navigation continuation for this page cannot resume.
+                if self
+                    .forms
+                    .navigation
+                    .is_some_and(|(_, target, _, _)| Some(target) == *page)
+                {
+                    self.forms.navigation = None;
+                    if matches!(
+                        self.forms.pending_action.as_deref(),
+                        Some("form-enter-next" | "form-enter-previous")
+                    ) {
+                        self.forms.pending_action = None;
+                    }
                 }
                 if ui.get_file_busy() {
                     if focus.is_some() {
