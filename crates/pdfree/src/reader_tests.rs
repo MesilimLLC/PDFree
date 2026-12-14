@@ -5800,73 +5800,80 @@ fn field_browser_deletes_checked_fields_in_one_undo_and_advances_review() {
     );
 }
 
+fn test_form_field(page: usize, review: bool) -> viewer_core::FormField {
+    let id = viewer_core::FieldRef {
+        field: 1000 + page as i32,
+        widget: 1000 + page as i32,
+        page,
+    };
+    viewer_core::FormField {
+        id,
+        spec: viewer_core::FieldSpec {
+            page,
+            name: format!("page_{page}_field"),
+            label: format!("Page {} field", page + 1),
+            kind: viewer_core::FieldKind::Text,
+            rect: viewer_core::TextRect {
+                left: 40.,
+                top: 40.,
+                right: 240.,
+                bottom: 66.,
+            },
+            required: false,
+            read_only: false,
+            options: vec![],
+            group: String::new(),
+            review,
+            date_format: "YYYY-MM-DD".into(),
+            number_format: "1,234.56".into(),
+            currency: String::new(),
+            decimals: 2,
+        },
+        value: viewer_core::FormValue::Text(String::new()),
+        export_values: Vec::new(),
+        export_value: String::new(),
+        editable: true,
+        signable: false,
+        authorable: true,
+        reason: String::new(),
+        detection: None,
+        password: false,
+        multi_select: false,
+    }
+}
+
 #[test]
-fn form_refresh_keeps_sixteen_active_pages_beside_the_review_page() {
+fn form_refresh_keeps_eighteen_active_pages_beside_pending_and_review_pages() {
     let (_, ui, state) = browser_three_field_form(false);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
-    let field = |page: usize, review: bool| {
-        let id = viewer_core::FieldRef {
-            field: 1000 + page as i32,
-            widget: 1000 + page as i32,
-            page,
-        };
-        viewer_core::FormField {
-            id,
-            spec: viewer_core::FieldSpec {
-                page,
-                name: format!("page_{page}_field"),
-                label: format!("Page {} field", page + 1),
-                kind: viewer_core::FieldKind::Text,
-                rect: viewer_core::TextRect {
-                    left: 40.,
-                    top: 40.,
-                    right: 240.,
-                    bottom: 66.,
-                },
-                required: false,
-                read_only: false,
-                options: vec![],
-                group: String::new(),
-                review,
-                date_format: "YYYY-MM-DD".into(),
-                number_format: "1,234.56".into(),
-                currency: String::new(),
-                decimals: 2,
-            },
-            value: viewer_core::FormValue::Text(String::new()),
-            export_values: Vec::new(),
-            export_value: String::new(),
-            editable: true,
-            signable: false,
-            authorable: true,
-            reason: String::new(),
-            detection: None,
-            password: false,
-            multi_select: false,
-        }
-    };
-    let review = {
+    let field = test_form_field;
+    let (pending, review) = {
         let mut state = state.borrow_mut();
-        for page in 0..16 {
+        for page in 0..18 {
             state.forms.records.insert(page, vec![field(page, false)]);
         }
-        let review = field(16, true);
+        let pending = field(18, false);
+        state.forms.browser.insert(pending.id, pending.clone());
+        let review = field(19, true);
         state.forms.browser.insert(review.id, review.clone());
-        review
+        (pending, review)
     };
-    // Pages 0..15 are the 16 active pages. Page 16 is the review page outside
-    // the active batch. Both the request and the records must keep all of them.
+    // Pages 0..17 are 18 active pages, above the old 16-page limit. Page 18 is
+    // the pending target and page 19 is the review page. The request and the
+    // records must keep all of them.
+    ui.invoke_form_browser_select(pending.id.page as i32, pending.id.field, pending.id.widget);
     state.borrow_mut().action(&ui, "form-review");
     state
         .borrow_mut()
-        .form_refresh(&ui, &(0..16).collect::<Vec<_>>());
+        .form_refresh(&ui, &(0..18).collect::<Vec<_>>());
 
     {
         let state = state.borrow();
         let wanted = state.forms.test_wanted();
-        assert_eq!(wanted.first(), Some(&16), "the review page loads first");
-        assert_eq!(wanted.len(), 17);
-        for page in 0..16 {
+        assert_eq!(wanted.first(), Some(&19), "the review page loads first");
+        assert_eq!(wanted.len(), 20);
+        assert!(wanted.contains(&18), "the pending page stays requested");
+        for page in 0..18 {
             assert!(
                 wanted.contains(&page),
                 "active page {page} must stay in the request"
@@ -5878,16 +5885,16 @@ fn form_refresh_keeps_sixteen_active_pages_beside_the_review_page() {
         }
     }
     let surfaces = ui.get_form_surfaces();
-    assert_eq!(surfaces.row_count(), 16);
+    assert_eq!(surfaces.row_count(), 18);
     assert!(
         surfaces
             .iter()
-            .any(|surface| surface.label == "Page 16 field"),
+            .any(|surface| surface.label == "Page 18 field"),
         "the last active page must keep its form overlay"
     );
 
-    // Loading the review page must add its fields without evicting an active
-    // page. The page event rebuilds the overlay model.
+    // Loading the pending page and the review page must add their fields
+    // without evicting any active page.
     let (document, revision) = {
         let state = state.borrow();
         (state.document.document, state.editor.revision)
@@ -5897,30 +5904,86 @@ fn form_refresh_keeps_sixteen_active_pages_beside_the_review_page() {
         &Event::Forms {
             document,
             revision,
-            page: 16,
+            page: 19,
             fields: vec![review],
         }
     ));
+    assert_eq!(ui.get_form_surfaces().row_count(), 19);
+    assert!(state.borrow().forms.records.contains_key(&19));
+    assert!(state.borrow_mut().form_event(
+        &ui,
+        &Event::Forms {
+            document,
+            revision,
+            page: 18,
+            fields: vec![pending],
+        }
+    ));
     let surfaces = ui.get_form_surfaces();
-    assert_eq!(surfaces.row_count(), 17);
-    for page in 0..16 {
+    assert_eq!(surfaces.row_count(), 20);
+    for page in 0..20 {
         assert!(
             state.borrow().forms.records.contains_key(&page),
-            "active page {page} must survive the review page load"
+            "page {page} must survive both extra page loads"
         );
     }
-    assert!(
-        surfaces
-            .iter()
-            .any(|surface| surface.label == "Page 16 field"),
-        "the active page overlay must survive the review page load"
-    );
-    assert!(
-        surfaces
-            .iter()
-            .any(|surface| surface.label == "Page 17 field"),
-        "the review page overlay must load"
-    );
+    for label in ["Page 18 field", "Page 19 field", "Page 20 field"] {
+        assert!(
+            surfaces.iter().any(|surface| surface.label == label),
+            "{label} must keep its form overlay"
+        );
+    }
+}
+
+#[test]
+fn form_refresh_keeps_sixty_four_active_pages() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window: window.clone(),
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = new_window().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180., 850.));
+    ui.show().unwrap();
+    let state = Rc::new(RefCell::new(State::new(
+        Trace::new(Instant::now(), None).unwrap(),
+        false,
+    )));
+    state.borrow_mut().open(&ui, fixture("thousand.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_ready() && u.get_page_count() == 1000
+    });
+    state.borrow_mut().action(&ui, "form-prepare");
+    wait(&mut state.borrow_mut(), &ui, |_, u| u.get_form_mode() > 0);
+    {
+        let mut state = state.borrow_mut();
+        for page in 0..64 {
+            state
+                .forms
+                .records
+                .insert(page, vec![test_form_field(page, false)]);
+        }
+    }
+    state
+        .borrow_mut()
+        .form_refresh(&ui, &(0..64).collect::<Vec<_>>());
+    {
+        let state = state.borrow();
+        let wanted = state.forms.test_wanted();
+        assert_eq!(wanted.len(), 64, "the full active budget must be requested");
+        for page in 0..64 {
+            assert!(
+                wanted.contains(&page),
+                "active page {page} must stay in the request"
+            );
+            assert!(
+                state.forms.records.contains_key(&page),
+                "active page {page} must keep its form records"
+            );
+        }
+    }
+    assert_eq!(ui.get_form_surfaces().row_count(), 64);
 }
 
 #[test]

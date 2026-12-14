@@ -661,7 +661,7 @@ fn a_check_request_from_a_stale_revision_is_answered_so_the_ui_can_retry() {
 }
 
 #[test]
-fn form_pages_delivers_sixteen_active_pages_and_a_review_page() {
+fn form_pages_delivers_eighteen_active_pages_with_pending_and_review() {
     let e = Engine::spawn(1);
     e.open(
         1,
@@ -669,19 +669,19 @@ fn form_pages_delivers_sixteen_active_pages_and_a_review_page() {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/office.pdf"),
     );
     wait(&e, |v| matches!(v, Event::Opened { .. }));
-    let fields = (0..17)
+    let fields = (0..20)
         .map(|page| {
             let mut spec = field(FieldKind::Text, &format!("page_{page}_field"), 40.);
             spec.page = page;
-            spec.review = page == 16;
+            spec.review = page == 19;
             spec
         })
         .collect();
     assert!(e.edit(1, 0, 1, 2, EditCommand::Form(FormEdit::Create(fields))));
     let revision = changed(&e);
-    e.form_pages(1, revision, (0..17).collect());
+    e.form_pages(1, revision, (0..20).collect());
     let mut pages = std::collections::BTreeSet::new();
-    while pages.len() < 17 {
+    while pages.len() < 20 {
         match e
             .events
             .recv_timeout(Duration::from_secs(30))
@@ -696,7 +696,7 @@ fn form_pages_delivers_sixteen_active_pages_and_a_review_page() {
     }
     assert_eq!(
         pages.into_iter().collect::<Vec<_>>(),
-        (0..17).collect::<Vec<_>>()
+        (0..20).collect::<Vec<_>>()
     );
 }
 

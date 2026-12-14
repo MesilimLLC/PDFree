@@ -4,8 +4,10 @@
 /// Maximum number of pages a document may have before being rejected.
 pub const MAX_PAGES: usize = 1_000_000;
 
-/// Maximum number of pages the reader lays out at once.
-pub const MAX_ACTIVE_FORM_PAGES: usize = 16;
+/// Maximum active pages kept in one form request. An 8K portrait window at the
+/// minimum zoom can show more than 40 16:9 pages at once, so this is above the
+/// old limit and leaves room for short pages.
+pub const MAX_ACTIVE_FORM_PAGES: usize = 64;
 
 /// Maximum number of pages requested in a single forms query. Two spare slots
 /// keep a pending target and the review page beside the active layout.
