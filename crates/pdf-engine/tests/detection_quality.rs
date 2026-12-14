@@ -35,6 +35,10 @@ fn fixture(index: usize) -> (PathBuf, Vec<(TextRect, FieldKind)>) {
         let (path, truth, _) = weak_caption_scan_case();
         return (path, truth);
     }
+    if index == 145 {
+        let (path, truth, _) = weak_caption_radio_scan_case();
+        return (path, truth);
+    }
     let category = index % 6;
     // Keep the authored layout on the page for every index. The reserved
     // indices use four repeated vertical positions, not one that pushes the
@@ -42,16 +46,7 @@ fn fixture(index: usize) -> (PathBuf, Vec<(TextRect, FieldKind)>) {
     let shift = (index / 6) as f32 % 4. * 5.;
     let height = 620.;
     let width = 440.;
-    let mut pdf = PdfDocument::new();
-    pdf.new_page((width, height)).unwrap();
-    let font = pdf
-        .new_object_from_str("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
-        .unwrap();
-    let font = pdf.add_object(&font).unwrap();
-    let mut fonts = pdf.new_dict().unwrap();
-    fonts.dict_put("F1", font).unwrap();
-    let mut resources = pdf.new_dict().unwrap();
-    resources.dict_put("Font", fonts).unwrap();
+    let mut pdf = text_page(width, height);
     let mut text = "0.8 w ".to_string();
     let mut truth = vec![];
     // Detection does not type a field from its caption. These word-labelled
@@ -152,12 +147,7 @@ fn fixture(index: usize) -> (PathBuf, Vec<(TextRect, FieldKind)>) {
             }
         }
     }
-    let stream = pdf
-        .add_stream(&Buffer::from_bytes(text.as_bytes()).unwrap(), None, false)
-        .unwrap();
-    let mut page = pdf.find_page(0).unwrap();
-    page.dict_put("Resources", resources).unwrap();
-    page.dict_put("Contents", stream).unwrap();
+    set_content(&mut pdf, &text);
     if category != 0 {
         let pix = pdf
             .load_page(0)
@@ -248,11 +238,74 @@ fn fixture(index: usize) -> (PathBuf, Vec<(TextRect, FieldKind)>) {
     (path, truth)
 }
 
-/// A held-out scan of the weak-caption rule. A 12 pt checkbox sits beside a
-/// long consent sentence and stays a review checkbox. A 20 pt decorative
-/// square under weak prose must not become a field.
-fn weak_caption_scan_case() -> (PathBuf, Vec<(TextRect, FieldKind)>, TextRect) {
-    let (width, height) = (440., 620.);
+/// Write a hollow PDF circle with four Bezier curves. The scan raster pass
+/// sees a round control with no dark corners.
+fn write_circle(text: &mut String, r: TextRect, height: f32) {
+    let cx = (r.left + r.right) / 2.;
+    let cy = height - (r.top + r.bottom) / 2.;
+    let radius = (r.right - r.left) / 2.;
+    let (left, right) = (cx - radius, cx + radius);
+    let (top, bottom) = (cy + radius, cy - radius);
+    let k = 0.552_284_8 * radius;
+    let (xr, xl, yt, yb) = (cx + k, cx - k, cy + k, cy - k);
+    text.push_str(&format!(
+        "{cx:.4} {top:.4} m {xr:.4} {top:.4} {right:.4} {yt:.4} {right:.4} {cy:.4} c \
+         {right:.4} {yb:.4} {xr:.4} {bottom:.4} {cx:.4} {bottom:.4} c \
+         {xl:.4} {bottom:.4} {left:.4} {yb:.4} {left:.4} {cy:.4} c \
+         {left:.4} {yt:.4} {xl:.4} {top:.4} {cx:.4} {top:.4} c S "
+    ));
+}
+
+/// Render one authored page into a scanned image on a new PDF page.
+fn save_scanned(pdf: PdfDocument, width: f32, height: f32, stem: &str) -> PathBuf {
+    let pix = pdf
+        .load_page(0)
+        .unwrap()
+        .to_pixmap(
+            &Matrix::new_scale(3., 3.),
+            &Colorspace::device_rgb(),
+            false,
+            false,
+        )
+        .unwrap();
+    let image = Image::from_pixmap(&pix).unwrap();
+    let mut scan = PdfDocument::new();
+    scan.new_page((width, height)).unwrap();
+    let image = scan.add_image(&image).unwrap();
+    let mut x = scan.new_dict().unwrap();
+    x.dict_put("Scan", image).unwrap();
+    let mut scan_resources = scan.new_dict().unwrap();
+    scan_resources.dict_put("XObject", x).unwrap();
+    let content = format!("q {width} 0 0 {height} 0 0 cm /Scan Do Q ");
+    let stream = scan
+        .add_stream(
+            &Buffer::from_bytes(content.as_bytes()).unwrap(),
+            None,
+            false,
+        )
+        .unwrap();
+    let mut page = scan.find_page(0).unwrap();
+    page.dict_put("Resources", scan_resources).unwrap();
+    page.dict_put("Contents", stream).unwrap();
+    let path = temp_pdf(&format!("held-out-{stem}"));
+    scan.save(path.to_str().unwrap()).unwrap();
+    path
+}
+
+/// A unique temporary PDF path for one generated fixture.
+fn temp_pdf(stem: &str) -> PathBuf {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path =
+        std::env::temp_dir().join(format!("pdfree-{stem}-{}-{stamp}.pdf", std::process::id()));
+    assert!(!path.exists());
+    path
+}
+
+/// A one-page PDF with a Helvetica `F1` font and page resources.
+fn text_page(width: f32, height: f32) -> PdfDocument {
     let mut pdf = PdfDocument::new();
     pdf.new_page((width, height)).unwrap();
     let font = pdf
@@ -263,6 +316,26 @@ fn weak_caption_scan_case() -> (PathBuf, Vec<(TextRect, FieldKind)>, TextRect) {
     fonts.dict_put("F1", font).unwrap();
     let mut resources = pdf.new_dict().unwrap();
     resources.dict_put("Font", fonts).unwrap();
+    let mut page = pdf.find_page(0).unwrap();
+    page.dict_put("Resources", resources).unwrap();
+    pdf
+}
+
+/// Attach one content stream to the first page.
+fn set_content(pdf: &mut PdfDocument, text: &str) {
+    let stream = pdf
+        .add_stream(&Buffer::from_bytes(text.as_bytes()).unwrap(), None, false)
+        .unwrap();
+    let mut page = pdf.find_page(0).unwrap();
+    page.dict_put("Contents", stream).unwrap();
+}
+
+/// A held-out scan of the weak-caption rule. A 12 pt checkbox sits beside a
+/// long consent sentence and stays a review checkbox. A 20 pt decorative
+/// square under weak prose must not become a field.
+fn weak_caption_scan_case() -> (PathBuf, Vec<(TextRect, FieldKind)>, TextRect) {
+    let (width, height) = (440., 620.);
+    let mut pdf = text_page(width, height);
     let mut text = "0.8 w ".to_string();
     let mut truth = vec![];
 
@@ -315,52 +388,71 @@ fn weak_caption_scan_case() -> (PathBuf, Vec<(TextRect, FieldKind)>, TextRect) {
         notes.bottom - notes.top
     ));
 
-    let stream = pdf
-        .add_stream(&Buffer::from_bytes(text.as_bytes()).unwrap(), None, false)
-        .unwrap();
-    let mut page = pdf.find_page(0).unwrap();
-    page.dict_put("Resources", resources).unwrap();
-    page.dict_put("Contents", stream).unwrap();
+    set_content(&mut pdf, &text);
+    let path = save_scanned(pdf, width, height, "weak-caption");
+    (path, truth, decorative)
+}
 
-    let pix = pdf
-        .load_page(0)
-        .unwrap()
-        .to_pixmap(
-            &Matrix::new_scale(3., 3.),
-            &Colorspace::device_rgb(),
-            false,
-            false,
-        )
-        .unwrap();
-    let image = Image::from_pixmap(&pix).unwrap();
-    let mut scan = PdfDocument::new();
-    scan.new_page((width, height)).unwrap();
-    let image = scan.add_image(&image).unwrap();
-    let mut x = scan.new_dict().unwrap();
-    x.dict_put("Scan", image).unwrap();
-    let mut scan_resources = scan.new_dict().unwrap();
-    scan_resources.dict_put("XObject", x).unwrap();
-    let content = format!("q {width} 0 0 {height} 0 0 cm /Scan Do Q ");
-    let stream = scan
-        .add_stream(
-            &Buffer::from_bytes(content.as_bytes()).unwrap(),
-            None,
-            false,
-        )
-        .unwrap();
-    let mut page = scan.find_page(0).unwrap();
-    page.dict_put("Resources", scan_resources).unwrap();
-    page.dict_put("Contents", stream).unwrap();
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let path = std::env::temp_dir().join(format!(
-        "pdfree-held-out-weak-caption-{}-{stamp}.pdf",
-        std::process::id()
+/// A held-out scan of radio circles under a weak caption. Two hollow circles
+/// with weak option captions form one group and stay in review. A larger
+/// hollow circle under weak prose must stay decorative.
+fn weak_caption_radio_scan_case() -> (PathBuf, Vec<(TextRect, FieldKind)>, TextRect) {
+    let (width, height) = (440., 620.);
+    let mut pdf = text_page(width, height);
+    let mut text = "1.2 w ".to_string();
+    let mut truth = vec![];
+
+    // A weak group caption must not name or hide the two option controls.
+    text.push_str(&format!(
+        "BT /F1 9 Tf 40 {} Td (The following selections are for office use only.) Tj ET ",
+        height - 105.
     ));
-    assert!(!path.exists());
-    scan.save(path.to_str().unwrap()).unwrap();
+    for (label, top) in [("Answer", 145.), ("Entry", 185.)] {
+        let circle = TextRect {
+            left: 40.,
+            top,
+            right: 54.,
+            bottom: top + 14.,
+        };
+        truth.push((circle, FieldKind::Radio));
+        write_circle(&mut text, circle, height);
+        text.push_str(&format!(
+            "BT /F1 11 Tf 64 {} Td ({label}) Tj ET ",
+            height - top - 10.
+        ));
+    }
+
+    // A larger hollow circle under weak prose is decorative.
+    text.push_str(&format!(
+        "BT /F1 10 Tf 160 {} Td (The following space is for office use only.) Tj ET ",
+        height - 265.
+    ));
+    let decorative = TextRect {
+        left: 260.,
+        top: 300.,
+        right: 280.,
+        bottom: 320.,
+    };
+    write_circle(&mut text, decorative, height);
+
+    let notes = TextRect {
+        left: 160.,
+        top: 500.,
+        right: 420.,
+        bottom: 570.,
+    };
+    truth.push((notes, FieldKind::Multiline));
+    text.push_str(&format!(
+        "BT /F1 11 Tf 20 {} Td (Notes) Tj ET {} {} {} {} re S ",
+        height - 512.,
+        notes.left,
+        height - notes.bottom,
+        notes.right - notes.left,
+        notes.bottom - notes.top
+    ));
+
+    set_content(&mut pdf, &text);
+    let path = save_scanned(pdf, width, height, "weak-caption-radios");
     (path, truth, decorative)
 }
 
@@ -396,16 +488,7 @@ fn detect_page(path: &Path, page: usize) -> Vec<viewer_core::FormField> {
 
 fn two_row_variant() -> PathBuf {
     let (width, height) = (500., 360.);
-    let mut pdf = PdfDocument::new();
-    pdf.new_page((width, height)).unwrap();
-    let font = pdf
-        .new_object_from_str("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
-        .unwrap();
-    let font = pdf.add_object(&font).unwrap();
-    let mut fonts = pdf.new_dict().unwrap();
-    fonts.dict_put("F1", font).unwrap();
-    let mut resources = pdf.new_dict().unwrap();
-    resources.dict_put("Font", fonts).unwrap();
+    let mut pdf = text_page(width, height);
     let mut text = "0.8 w ".to_string();
     for (label, x) in [("Name", 190.), ("Notes", 350.)] {
         text.push_str(&format!(
@@ -451,21 +534,8 @@ fn two_row_variant() -> PathBuf {
             height - top - 22.
         ));
     }
-    let stream = pdf
-        .add_stream(&Buffer::from_bytes(text.as_bytes()).unwrap(), None, false)
-        .unwrap();
-    let mut page = pdf.find_page(0).unwrap();
-    page.dict_put("Resources", resources).unwrap();
-    page.dict_put("Contents", stream).unwrap();
-    let path = std::env::temp_dir().join(format!(
-        "pdfree-two-row-{}-{}.pdf",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    assert!(!path.exists());
+    set_content(&mut pdf, &text);
+    let path = temp_pdf("two-row");
     pdf.save(path.to_str().unwrap()).unwrap();
     path
 }
@@ -490,16 +560,7 @@ fn layout_variant(
     TextRect,
 ) {
     let (width, height) = (600., 700.);
-    let mut pdf = PdfDocument::new();
-    pdf.new_page((width, height)).unwrap();
-    let font = pdf
-        .new_object_from_str("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
-        .unwrap();
-    let font = pdf.add_object(&font).unwrap();
-    let mut fonts = pdf.new_dict().unwrap();
-    fonts.dict_put("F1", font).unwrap();
-    let mut resources = pdf.new_dict().unwrap();
-    resources.dict_put("Font", fonts).unwrap();
+    let mut pdf = text_page(width, height);
     let mut text = "0.8 w ".to_string();
     let mut truth = vec![];
     let write_text = |text: &mut String, value: &str, x: f32, top: f32| {
@@ -578,54 +639,14 @@ fn layout_variant(
     write_box(&mut text, notes);
     truth.push((notes, FieldKind::Multiline));
 
-    let stream = pdf
-        .add_stream(&Buffer::from_bytes(text.as_bytes()).unwrap(), None, false)
-        .unwrap();
-    let mut page = pdf.find_page(0).unwrap();
-    page.dict_put("Resources", resources).unwrap();
-    page.dict_put("Contents", stream).unwrap();
-    if scanned {
-        let pix = pdf
-            .load_page(0)
-            .unwrap()
-            .to_pixmap(
-                &Matrix::new_scale(3., 3.),
-                &Colorspace::device_rgb(),
-                false,
-                false,
-            )
-            .unwrap();
-        let image = Image::from_pixmap(&pix).unwrap();
-        let mut scan = PdfDocument::new();
-        scan.new_page((width, height)).unwrap();
-        let image = scan.add_image(&image).unwrap();
-        let mut x = scan.new_dict().unwrap();
-        x.dict_put("Scan", image).unwrap();
-        let mut scan_resources = scan.new_dict().unwrap();
-        scan_resources.dict_put("XObject", x).unwrap();
-        let content = format!("q {width} 0 0 {height} 0 0 cm /Scan Do Q ");
-        let stream = scan
-            .add_stream(
-                &Buffer::from_bytes(content.as_bytes()).unwrap(),
-                None,
-                false,
-            )
-            .unwrap();
-        let mut page = scan.find_page(0).unwrap();
-        page.dict_put("Resources", scan_resources).unwrap();
-        page.dict_put("Contents", stream).unwrap();
-        pdf = scan;
-    }
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let path = std::env::temp_dir().join(format!(
-        "pdfree-held-out-layout-{}-{stamp}.pdf",
-        std::process::id()
-    ));
-    assert!(!path.exists());
-    pdf.save(path.to_str().unwrap()).unwrap();
+    set_content(&mut pdf, &text);
+    let path = if scanned {
+        save_scanned(pdf, width, height, "layout")
+    } else {
+        let path = temp_pdf("held-out-layout");
+        pdf.save(path.to_str().unwrap()).unwrap();
+        path
+    };
     (path, truth, body, single, notes)
 }
 
@@ -834,6 +855,43 @@ fn held_out_scan_keeps_a_small_weak_caption_checkbox_only() {
 }
 
 #[test]
+fn held_out_scan_keeps_radio_circles_under_a_weak_caption() {
+    let (path, truth, decorative) = weak_caption_radio_scan_case();
+    let fields = detect_page(&path, 0);
+    assert_eq!(fields.len(), truth.len(), "{fields:#?}");
+    let radios = fields
+        .iter()
+        .filter(|field| field.spec.kind == FieldKind::Radio)
+        .collect::<Vec<_>>();
+    assert_eq!(radios.len(), 2, "{fields:#?}");
+    assert!(
+        radios.iter().all(|field| !field.spec.group.is_empty()),
+        "both circles must keep one radio group: {fields:#?}"
+    );
+    assert_eq!(
+        radios[0].spec.group, radios[1].spec.group,
+        "the two circles must share a group: {fields:#?}"
+    );
+    for label in ["Answer", "Entry"] {
+        assert!(
+            radios.iter().any(|field| field.spec.label == label),
+            "missing weak radio caption {label}: {fields:#?}"
+        );
+    }
+    assert!(
+        radios.iter().all(|field| field.spec.review),
+        "weak radio captions must stay in review: {fields:#?}"
+    );
+    assert!(
+        !fields
+            .iter()
+            .any(|field| iou(field.spec.rect, decorative) >= 0.3),
+        "the decorative circle became a field: {fields:#?}"
+    );
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn held_out_english_forms_meet_detection_precision_and_recall_gate() {
     let mut true_positive = 0;
     let mut predicted = 0;
@@ -844,6 +902,9 @@ fn held_out_english_forms_meet_detection_precision_and_recall_gate() {
     let mut checkbox_expected = 0;
     let mut checkbox_matched = 0;
     let mut checkbox_extra = 0;
+    let mut radio_expected = 0;
+    let mut radio_matched = 0;
+    let mut radio_extra = 0;
     let mut cases = vec![];
     let development = std::env::var("PDFREE_FORM_DEVELOPMENT_CASES").ok();
     let indices = development
@@ -853,7 +914,7 @@ fn held_out_english_forms_meet_detection_precision_and_recall_gate() {
                 .map(|v| v.parse::<usize>().unwrap())
                 .collect::<Vec<_>>()
         })
-        .unwrap_or_else(|| (120..145).collect());
+        .unwrap_or_else(|| (120..146).collect());
     for index in indices.iter().copied() {
         let (path, truth) = fixture(index);
         let e = Engine::spawn(1);
@@ -891,6 +952,10 @@ fn held_out_english_forms_meet_detection_precision_and_recall_gate() {
             .iter()
             .filter(|(_, kind)| *kind == FieldKind::Checkbox)
             .count();
+        radio_expected += truth
+            .iter()
+            .filter(|(_, kind)| *kind == FieldKind::Radio)
+            .count();
         for field in &fields {
             let best = truth
                 .iter()
@@ -923,6 +988,13 @@ fn held_out_english_forms_meet_detection_precision_and_recall_gate() {
                     checkbox_extra += 1;
                 }
             }
+            if field.spec.kind == FieldKind::Radio {
+                if matched_kind == Some(FieldKind::Radio) {
+                    radio_matched += 1;
+                } else {
+                    radio_extra += 1;
+                }
+            }
         }
         let notes_index = truth
             .iter()
@@ -943,17 +1015,17 @@ fn held_out_english_forms_meet_detection_precision_and_recall_gate() {
         correct_types += typed;
         predicted += fields.len();
         expected += truth.len();
-        let category = if index == 144 {
-            "weak_caption_scan"
-        } else {
-            [
+        let category = match index {
+            144 => "weak_caption_checkbox_scan",
+            145 => "weak_caption_radio_scan",
+            _ => [
                 "native",
                 "scan",
                 "skew_clockwise",
                 "skew_counterclockwise",
                 "low_contrast",
                 "mixed",
-            ][index % 6]
+            ][index % 6],
         };
         cases.push(serde_json::json!({"case":index,"category":category,"expected":truth.len(),"predicted":fields.len(),"matched":matched,"correct_types":typed,"detections":fields.iter().map(|f|serde_json::json!({"label":f.spec.label,"kind":format!("{:?}",f.spec.kind),"rect":[f.spec.rect.left,f.spec.rect.top,f.spec.rect.right,f.spec.rect.bottom],"score":f.detection.as_ref().map(|c|c.score)})).collect::<Vec<_>>()}));
         drop(e);
@@ -963,7 +1035,7 @@ fn held_out_english_forms_meet_detection_precision_and_recall_gate() {
     let recall = true_positive as f64 / expected.max(1) as f64;
     let high_precision = high_correct as f64 / high.max(1) as f64;
     let type_accuracy = correct_types as f64 / true_positive.max(1) as f64;
-    let report = serde_json::json!({"dataset":if development.is_some(){"development"}else{"held_out"},"forms":indices.len(),"fields":expected,"matched":true_positive,"predicted":predicted,"precision":precision,"recall":recall,"high_confidence_precision":high_precision,"type_accuracy":type_accuracy,"checkboxes":{"expected":checkbox_expected,"matched":checkbox_matched,"extra":checkbox_extra},"cases":cases});
+    let report = serde_json::json!({"dataset":if development.is_some(){"development"}else{"held_out"},"forms":indices.len(),"fields":expected,"matched":true_positive,"predicted":predicted,"precision":precision,"recall":recall,"high_confidence_precision":high_precision,"type_accuracy":type_accuracy,"checkboxes":{"expected":checkbox_expected,"matched":checkbox_matched,"extra":checkbox_extra},"radios":{"expected":radio_expected,"matched":radio_matched,"extra":radio_extra},"cases":cases});
     println!("{report}");
     if let Some(folder) = std::env::var_os("PDFREE_FORM_EVIDENCE_DIR") {
         let folder = PathBuf::from(folder);
@@ -983,4 +1055,9 @@ fn held_out_english_forms_meet_detection_precision_and_recall_gate() {
         "checkbox recall gate failed: {report}"
     );
     assert_eq!(checkbox_extra, 0, "extra checkboxes: {report}");
+    assert_eq!(
+        radio_matched, radio_expected,
+        "radio recall gate failed: {report}"
+    );
+    assert_eq!(radio_extra, 0, "extra radios: {report}");
 }
