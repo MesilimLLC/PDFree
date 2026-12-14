@@ -60,7 +60,7 @@ impl ZoomSnapshot {
             tile.x += sx;
             tile.y += sy;
             let bounds = [tile.x, tile.y, tile.w, tile.h];
-            if intersect_area(bounds, clip) > 0. {
+            if intersect_area(bounds, viewport_anchor) > 0. {
                 if tiles.len() == MAX_TILES {
                     return None;
                 }
@@ -79,7 +79,8 @@ impl ZoomSnapshot {
             .filter_map(|mut page| {
                 page.x += sx;
                 page.y += sy;
-                (intersect_area([page.x, page.y, page.w, page.h], clip) > 0.).then_some(page)
+                (intersect_area([page.x, page.y, page.w, page.h], viewport_anchor) > 0.)
+                    .then_some(page)
             })
             .collect();
         Some(Self {

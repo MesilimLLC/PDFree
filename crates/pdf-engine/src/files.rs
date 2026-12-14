@@ -239,17 +239,14 @@ impl PreparedRename {
                 }),
             );
         }
-        let backup = loop {
+        let (backup, backup_file) = loop {
             let path = target.with_file_name(format!(
                 ".pdfree-backup-{}-{}.pdf",
                 std::process::id(),
                 TEMP_ID.fetch_add(1, Ordering::Relaxed)
             ));
             match create_private_file(&path) {
-                Ok(file) => {
-                    drop(file);
-                    break path;
-                }
+                Ok(file) => break (path, file),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(e) => {
                     return (
@@ -264,7 +261,7 @@ impl PreparedRename {
                 }
             }
         };
-        match replace_file(&target, &staged.0, &backup) {
+        match replace_file(&target, &staged.0, &backup, backup_file) {
             Ok(()) => {
                 let _ = fs::remove_file(&backup);
                 sync_parent(&target);
@@ -292,7 +289,11 @@ impl PreparedRename {
                     return (
                         baseline,
                         Err(CommitFailure {
-                            path: backup.clone(),
+                            path: if target.exists() {
+                                target.clone()
+                            } else {
+                                backup.clone()
+                            },
                             message: format!(
                                 "Saving failed ({e}). Original recovery copy is at {}. Draft annotations remain available; use Open to recover.",
                                 backup.display()
@@ -334,7 +335,12 @@ fn rollback_rename(
     })
 }
 #[cfg(windows)]
-fn replace_file(target: &Path, replacement: &Path, backup: &Path) -> std::io::Result<()> {
+fn replace_file(
+    target: &Path,
+    replacement: &Path,
+    backup: &Path,
+    backup_file: File,
+) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     let wide = |p: &Path| {
         p.as_os_str()
@@ -345,6 +351,8 @@ fn replace_file(target: &Path, replacement: &Path, backup: &Path) -> std::io::Re
     let target = wide(target);
     let replacement = wide(replacement);
     let backup = wide(backup);
+    // ReplaceFileW needs to replace the reserved path, so close its handle first.
+    drop(backup_file);
     if unsafe {
         windows_sys::Win32::Storage::FileSystem::ReplaceFileW(
             target.as_ptr(),
@@ -362,9 +370,14 @@ fn replace_file(target: &Path, replacement: &Path, backup: &Path) -> std::io::Re
     }
 }
 #[cfg(not(windows))]
-fn replace_file(target: &Path, replacement: &Path, backup: &Path) -> std::io::Result<()> {
+fn replace_file(
+    target: &Path,
+    replacement: &Path,
+    backup: &Path,
+    backup_file: File,
+) -> std::io::Result<()> {
     let original = fs::metadata(target)?;
-    copy_recovery_file(target, backup, &original)?;
+    let backup_file = copy_recovery_file(target, backup, backup_file, &original)?;
     let replacement_file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -374,6 +387,7 @@ fn replace_file(target: &Path, replacement: &Path, backup: &Path) -> std::io::Re
     replacement_file.sync_all()?;
     fs::rename(replacement, target)?;
     sync_parent(target);
+    drop(backup_file);
     Ok(())
 }
 
@@ -381,21 +395,35 @@ fn replace_file(target: &Path, replacement: &Path, backup: &Path) -> std::io::Re
 fn copy_recovery_file(
     target: &Path,
     backup: &Path,
+    mut recovery: File,
     original: &std::fs::Metadata,
-) -> std::io::Result<()> {
+) -> std::io::Result<File> {
     use std::io;
+    use std::io::{Seek, SeekFrom};
 
     let result = (|| {
         let mut source = fs::File::open(target)?;
-        let mut recovery = OpenOptions::new().write(true).truncate(true).open(backup)?;
+        recovery.set_len(0)?;
+        recovery.seek(SeekFrom::Start(0))?;
         io::copy(&mut source, &mut recovery)?;
         recovery.set_permissions(original.permissions())?;
         recovery.sync_all()
     })();
-    if result.is_err() {
-        let _ = fs::remove_file(backup);
+    if let Err(error) = result {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if let (Ok(reserved), Ok(path_entry)) =
+                (recovery.metadata(), fs::symlink_metadata(backup))
+                && reserved.dev() == path_entry.dev()
+                && reserved.ino() == path_entry.ino()
+            {
+                let _ = fs::remove_file(backup);
+            }
+        }
+        return Err(error);
     }
-    result
+    Ok(recovery)
 }
 
 pub(crate) fn save(
@@ -715,13 +743,13 @@ mod transaction_tests {
         let backup = dir.join("backup.pdf");
         fs::write(&target, b"original PDF").unwrap();
         fs::write(&replacement, b"updated PDF").unwrap();
-        OpenOptions::new()
+        let backup_file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&backup)
             .unwrap();
 
-        replace_file(&target, &replacement, &backup).unwrap();
+        replace_file(&target, &replacement, &backup, backup_file).unwrap();
 
         assert_eq!(fs::read(&target).unwrap(), b"updated PDF");
         assert_eq!(fs::read(&backup).unwrap(), b"original PDF");
@@ -737,13 +765,13 @@ mod transaction_tests {
         let replacement = dir.join("missing-replacement.pdf");
         let backup = dir.join("backup.pdf");
         fs::write(&target, b"original PDF").unwrap();
-        OpenOptions::new()
+        let backup_file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&backup)
             .unwrap();
 
-        assert!(replace_file(&target, &replacement, &backup).is_err());
+        assert!(replace_file(&target, &replacement, &backup, backup_file).is_err());
 
         assert_eq!(fs::read(&target).unwrap(), b"original PDF");
         assert_eq!(fs::read(&backup).unwrap(), b"original PDF");
@@ -762,13 +790,13 @@ mod transaction_tests {
         fs::write(&target, b"original PDF").unwrap();
         fs::set_permissions(&target, Permissions::from_mode(0o640)).unwrap();
         fs::write(&replacement, b"updated PDF").unwrap();
-        OpenOptions::new()
+        let backup_file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&backup)
             .unwrap();
 
-        replace_file(&target, &replacement, &backup).unwrap();
+        replace_file(&target, &replacement, &backup, backup_file).unwrap();
 
         assert_eq!(
             fs::metadata(&target).unwrap().permissions().mode() & 0o777,

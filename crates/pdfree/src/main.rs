@@ -12,6 +12,9 @@ use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEve
 use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
 slint::include_modules!();
 
+#[cfg(target_os = "linux")]
+static REDUCED_MOTION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
 enum DialogResult {
     Certificate {
         document: u64,
@@ -49,12 +52,54 @@ fn reduced_motion() -> bool {
 
 #[cfg(target_os = "linux")]
 fn reduced_motion() -> bool {
-    std::process::Command::new("gsettings")
-        .args(["get", "org.gnome.desktop.interface", "enable-animations"])
+    REDUCED_MOTION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(target_os = "linux")]
+fn read_portal_reduced_motion() -> Option<bool> {
+    let output = std::process::Command::new("gdbus")
+        .args([
+            "call",
+            "--session",
+            "--dest",
+            "org.freedesktop.portal.Desktop",
+            "--object-path",
+            "/org/freedesktop/portal/desktop",
+            "--method",
+            "org.freedesktop.portal.Settings.Read",
+            "org.freedesktop.appearance",
+            "reduced-motion",
+        ])
         .output()
         .ok()
-        .filter(|output| output.status.success())
-        .is_some_and(|output| String::from_utf8_lossy(&output.stdout).trim() == "false")
+        .filter(|output| output.status.success())?;
+    let output = String::from_utf8_lossy(&output.stdout);
+    let value = output
+        .rsplit("uint32 ")
+        .next()?
+        .split(|character: char| !character.is_ascii_digit())
+        .next()?;
+    match value {
+        "0" => Some(false),
+        "1" => Some(true),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn start_motion_preference_monitor() {
+    use std::sync::atomic::Ordering;
+    let _ = std::thread::Builder::new()
+        .name("pdfree-motion-preference".into())
+        .spawn(|| {
+            loop {
+                REDUCED_MOTION.store(
+                    read_portal_reduced_motion().unwrap_or(true),
+                    Ordering::Relaxed,
+                );
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        });
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
@@ -71,6 +116,8 @@ fn sync_motion(ui: &AppWindow, trace: &trace::Trace, initial: bool) {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "linux")]
+    start_motion_preference_monitor();
     let started = std::time::Instant::now();
     let mut args = std::env::args_os().skip(1);
     let mut path = None;

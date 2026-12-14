@@ -115,6 +115,29 @@ fn first_field_starts_at_page_one_and_scan_result_keeps_its_scope() {
     wait(&mut state, &ui, |_, ui| ui.get_form_selected());
     assert_eq!(ui.get_current_page_number(), 1);
 
+    let text_field = state
+        .forms
+        .records
+        .values()
+        .flatten()
+        .position(|field| field.editable && field.spec.kind.is_text())
+        .expect("fixture has an editable text field") as i32;
+    ui.invoke_form_select(text_field);
+    let changed_text = "Saved before first-field navigation";
+    ui.set_form_value(changed_text.into());
+    state.navigate(&ui, 1);
+    state.action(&ui, "form-first");
+    wait(&mut state, &ui, |state, ui| {
+        !ui.get_file_busy()
+            && ui.get_current_page_number() == 1
+            && state
+                .forms
+                .records
+                .values()
+                .flatten()
+                .any(|field| field.value.text() == changed_text)
+    });
+
     state.forms.detection_scope = Some("page 1".into());
     ui.set_form_scan_scope(2);
     state.form_event(

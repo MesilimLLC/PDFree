@@ -390,18 +390,24 @@ impl State {
                 }
             }
             "form-first" => {
-                if !ui.get_file_busy() && !self.viewport.sizes.is_empty() && !self.form_commit(ui) {
-                    self.forms.auto_detect_page = None;
-                    self.forms.review_only = false;
-                    self.forms.pending_action = None;
-                    self.forms.navigation = Some((false, 0, self.viewport.sizes.len(), false));
-                    self.form_error(ui, "");
-                    self.navigate(ui, 0);
-                    if self.forms.records.contains_key(&0) {
-                        self.form_navigate(ui, false, true, false);
+                if !ui.get_file_busy() && !self.viewport.sizes.is_empty() {
+                    if self.form_commit(ui) {
+                        if ui.get_file_busy() {
+                            self.forms.pending_action = Some(action.into());
+                        }
                     } else {
-                        self.forms.wanted.clear();
-                        self.forms.pending_action = Some("form-enter-next".into());
+                        self.forms.auto_detect_page = None;
+                        self.forms.review_only = false;
+                        self.forms.pending_action = None;
+                        self.forms.navigation = Some((false, 0, self.viewport.sizes.len(), false));
+                        self.form_error(ui, "");
+                        self.navigate(ui, 0);
+                        if self.forms.records.contains_key(&0) {
+                            self.form_navigate(ui, false, true, false);
+                        } else {
+                            self.forms.wanted.clear();
+                            self.forms.pending_action = Some("form-enter-next".into());
+                        }
                     }
                 }
             }

@@ -22,9 +22,11 @@ pub struct SecretPassword {
 }
 impl SecretPassword {
     pub fn new(mut value: String) -> Self {
-        let mut wide = value.encode_utf16().collect::<Vec<_>>();
+        let mut wide = Vec::with_capacity(value.len().saturating_add(1));
+        wide.extend(value.encode_utf16());
         wide.push(0);
-        let mut utf8 = value.as_bytes().to_vec();
+        let mut utf8 = Vec::with_capacity(value.len().saturating_add(1));
+        utf8.extend_from_slice(value.as_bytes());
         utf8.push(0);
         unsafe {
             for byte in value.as_mut_vec() {

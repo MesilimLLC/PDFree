@@ -1090,8 +1090,13 @@ fn submit_print_to_cups(
     let cleanup_dir = directory
         .or_else(|| path.parent().map(PathBuf::from))
         .ok_or("Print folder is unavailable")?;
+    // Keep normal window close blocked until lp accepts or rejects the job.
+    if let Some(ui) = ui.upgrade() {
+        ui.set_file_busy(true);
+    }
     let worker_path = path.clone();
     let worker_directory = cleanup_dir.clone();
+    let worker_ui = ui.clone();
     let worker = std::thread::Builder::new()
         .name("pdfree-cups-submit".into())
         .spawn(move || {
@@ -1102,15 +1107,19 @@ fn submit_print_to_cups(
                 Err(error) => error,
             };
             let _ = slint::invoke_from_event_loop(move || {
-                if let Some(ui) = ui.upgrade()
-                    && ui.get_file_message() == "Submitting PDF to CUPS…"
-                {
-                    ui.set_file_message(message.into());
+                if let Some(ui) = worker_ui.upgrade() {
+                    ui.set_file_busy(false);
+                    if ui.get_file_message() == "Submitting PDF to CUPS…" {
+                        ui.set_file_message(message.into());
+                    }
                 }
             });
         });
     if let Err(error) = worker {
         cleanup_print_directory(Some(&cleanup_dir));
+        if let Some(ui) = ui.upgrade() {
+            ui.set_file_busy(false);
+        }
         return Err(format!("Could not start the CUPS submission: {error}"));
     }
     Ok(())
