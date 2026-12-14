@@ -156,6 +156,60 @@ fn export_uses_clear_names_and_quotes_special_values() {
 }
 
 #[test]
+fn export_neutralizes_formula_cells_and_import_restores_them() {
+    let dangerous = field(
+        0,
+        1,
+        "=name",
+        "=1+1",
+        FieldKind::Text,
+        FormValue::Text("@SUM(A1:A2)".into()),
+    );
+    let negative = field(
+        0,
+        2,
+        "negative",
+        "Negative",
+        FieldKind::Number,
+        FormValue::Text("-1.25".into()),
+    );
+    let fields = [dangerous, negative];
+    let csv = sheet::export(&fields);
+    assert!(
+        csv.contains("'=1+1,'=name,Text,'@SUM(A1:A2)\r\n"),
+        "{csv:?}"
+    );
+    assert!(
+        csv.contains("1,Negative,negative,Number,-1.25\r\n"),
+        "{csv:?}"
+    );
+
+    let plan = sheet::import(&fields, &csv).unwrap();
+    assert_eq!(plan.invalid, []);
+    assert_eq!(plan.values.len(), 2);
+    assert_eq!(plan.values[0].value, FormValue::Text("@SUM(A1:A2)".into()));
+    assert_eq!(plan.values[1].value, FormValue::Text("-1.25".into()));
+}
+
+#[test]
+fn text_values_round_trip_whitespace_and_crlf() {
+    let value = "  indented\r\nnext\n";
+    let text_field = field(
+        0,
+        1,
+        "notes",
+        "Notes",
+        FieldKind::Text,
+        FormValue::Text(value.into()),
+    );
+    let exported = sheet::export(std::slice::from_ref(&text_field));
+    let csv = format!("\u{feff}\r\n{}", exported.trim_start_matches('\u{feff}'));
+    let plan = sheet::import(&[text_field], &csv).unwrap();
+    assert_eq!(plan.values.len(), 1);
+    assert_eq!(plan.values[0].value, FormValue::Text(value.into()));
+}
+
+#[test]
 fn import_matches_page_and_name_and_reports_rows_without_a_field() {
     let fields = [
         field(
@@ -281,6 +335,100 @@ fn radio_group_is_one_row_with_one_key() {
     let plan = sheet::import(&fields, "Page,Name,Value\r\n1,p1_choice,Second\r\n").unwrap();
     assert_eq!(plan.values.len(), 1);
     assert_eq!(plan.values[0].id.widget, 1);
+    assert_eq!(plan.values[0].value, FormValue::Text("Second".into()));
+}
+
+#[test]
+fn label_only_radio_rows_match_group_representatives_before_siblings() {
+    let mut first_no = field(
+        0,
+        1,
+        "question_one",
+        "No",
+        FieldKind::Radio,
+        FormValue::Text("Off".into()),
+    );
+    first_no.id.field = 10;
+    first_no.spec.group = "question_one".into();
+    first_no.export_value = "No".into();
+    let mut first_yes = field(
+        0,
+        2,
+        "question_one",
+        "Yes",
+        FieldKind::Radio,
+        FormValue::Text("Off".into()),
+    );
+    first_yes.id.field = 10;
+    first_yes.spec.group = "question_one".into();
+    first_yes.export_value = "Yes".into();
+    let mut second_yes = field(
+        0,
+        3,
+        "question_two",
+        "Yes",
+        FieldKind::Radio,
+        FormValue::Text("Off".into()),
+    );
+    second_yes.id.field = 20;
+    second_yes.spec.group = "question_two".into();
+    second_yes.export_value = "Yes".into();
+    let mut second_no = field(
+        0,
+        4,
+        "question_two",
+        "No",
+        FieldKind::Radio,
+        FormValue::Text("Off".into()),
+    );
+    second_no.id.field = 20;
+    second_no.spec.group = "question_two".into();
+    second_no.export_value = "No".into();
+
+    let fields = [first_no, first_yes, second_yes, second_no];
+    let plan = sheet::import(&fields, "Page,Field,Value\r\n1,Yes,Yes\r\n").unwrap();
+    assert!(plan.invalid.is_empty(), "{:?}", plan.invalid);
+    assert_eq!(plan.values.len(), 1);
+    assert_eq!(plan.values[0].id.field, 20);
+    assert_eq!(plan.values[0].id.widget, 3);
+}
+
+#[test]
+fn radio_export_and_import_keep_members_across_pages() {
+    let mut first = field(
+        0,
+        1,
+        "choice",
+        "First",
+        FieldKind::Radio,
+        FormValue::Text("Second".into()),
+    );
+    first.id.field = 42;
+    first.spec.group = "choice".into();
+    first.export_value = "First".into();
+    let mut second = field(
+        1,
+        2,
+        "choice",
+        "Second",
+        FieldKind::Radio,
+        FormValue::Text("Second".into()),
+    );
+    second.id.field = 42;
+    second.spec.group = "choice".into();
+    second.export_value = "Second".into();
+    let fields = [first, second];
+    let csv = sheet::export(&fields);
+    assert_eq!(sheet::export_rows(&fields), 1);
+    assert!(
+        csv.contains("1,Second,choice,Radio button,Second\r\n"),
+        "{csv}"
+    );
+
+    let plan = sheet::import(&fields, &csv).unwrap();
+    assert!(plan.invalid.is_empty(), "{:?}", plan.invalid);
+    assert_eq!(plan.values.len(), 1);
+    assert_eq!(plan.values[0].id.field, 42);
     assert_eq!(plan.values[0].value, FormValue::Text("Second".into()));
 }
 

@@ -310,6 +310,29 @@ fn temp_pdf(stem: &str) -> PathBuf {
     path
 }
 
+fn remove_temp_pdf(path: &Path) {
+    let mut last_error = None;
+    for _ in 0..40 {
+        match std::fs::remove_file(path) {
+            Ok(()) => return,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::PermissionDenied
+                    || error.raw_os_error() == Some(32) =>
+            {
+                last_error = Some(error);
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(error) => panic!("could not remove test PDF {}: {error}", path.display()),
+        }
+    }
+    panic!(
+        "could not remove test PDF {} after waiting for its handle to close: {}",
+        path.display(),
+        last_error.expect("at least one removal attempt failed")
+    );
+}
+
 /// A one-page PDF with a Helvetica `F1` font and page resources.
 fn text_page(width: f32, height: f32) -> PdfDocument {
     let mut pdf = PdfDocument::new();
@@ -688,7 +711,7 @@ fn held_out_two_row_table_cells_keep_row_and_column_labels() {
             .all(|field| matches!(field.spec.kind, FieldKind::Text | FieldKind::Multiline)),
         "a table cell must not take another type: {fields:#?}"
     );
-    std::fs::remove_file(path).unwrap();
+    remove_temp_pdf(&path);
 }
 
 #[test]
@@ -830,7 +853,7 @@ fn assert_layout_variant(scanned: bool) {
         "the body-text frame became a field (scanned={scanned}): {fields:#?}"
     );
     drop(e);
-    std::fs::remove_file(path).unwrap();
+    remove_temp_pdf(&path);
 }
 
 #[test]
@@ -857,7 +880,7 @@ fn held_out_scan_keeps_a_small_weak_caption_checkbox_only() {
             .any(|field| iou(field.spec.rect, decorative) >= 0.3),
         "the decorative square became a field: {fields:#?}"
     );
-    std::fs::remove_file(path).unwrap();
+    remove_temp_pdf(&path);
 }
 
 #[test]
@@ -894,7 +917,7 @@ fn held_out_scan_keeps_radio_circles_under_a_weak_caption() {
             .any(|field| iou(field.spec.rect, decorative) >= 0.3),
         "the decorative circle became a field: {fields:#?}"
     );
-    std::fs::remove_file(path).unwrap();
+    remove_temp_pdf(&path);
 }
 
 #[test]
@@ -1035,7 +1058,7 @@ fn held_out_english_forms_meet_detection_precision_and_recall_gate() {
         };
         cases.push(serde_json::json!({"case":index,"category":category,"expected":truth.len(),"predicted":fields.len(),"matched":matched,"correct_types":typed,"detections":fields.iter().map(|f|serde_json::json!({"label":f.spec.label,"kind":format!("{:?}",f.spec.kind),"rect":[f.spec.rect.left,f.spec.rect.top,f.spec.rect.right,f.spec.rect.bottom],"score":f.detection.as_ref().map(|c|c.score)})).collect::<Vec<_>>()}));
         drop(e);
-        std::fs::remove_file(path).unwrap();
+        remove_temp_pdf(&path);
     }
     let precision = true_positive as f64 / predicted.max(1) as f64;
     let recall = true_positive as f64 / expected.max(1) as f64;

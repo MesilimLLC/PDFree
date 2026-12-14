@@ -8,6 +8,7 @@
 use crate::forms::{FieldKind, FormField, FormValue, FormValueEdit};
 
 pub const SHEET_HEADER: [&str; 5] = ["Page", "Field", "Name", "Type", "Value"];
+pub const MAX_SHEET_BYTES: usize = 4 * 1024 * 1024;
 
 /// The field holds a value this file can carry. Signatures are not text
 /// values, passwords must not be written to a plain file, and a read-only
@@ -63,26 +64,82 @@ pub fn field_name(field: &FormField) -> &str {
     &field.spec.name
 }
 
+/// Return one matching row target per logical field. Label-only radio rows
+/// follow the historical representative member's label; sibling export
+/// values remain available for validating the group's answer.
+fn label_matches<'a>(fields: &'a [FormField], page: usize, label: &str) -> Vec<&'a FormField> {
+    let mut radio_groups = std::collections::BTreeSet::new();
+    let representatives = fields
+        .iter()
+        .filter(|field| field.spec.page == page)
+        .filter(|field| {
+            if field.spec.kind != FieldKind::Radio {
+                return field_label(field) == label;
+            }
+            if !radio_groups.insert(field.id.field) {
+                return false;
+            }
+            field_label(field) == label
+        })
+        .collect::<Vec<_>>();
+    if representatives
+        .iter()
+        .any(|field| field_label(field) == label)
+    {
+        return representatives;
+    }
+    // Older label-only files can name a non-representative option. Keep that
+    // route when no group's export representative has the requested label.
+    fields
+        .iter()
+        .filter(|field| field.spec.page == page && field_label(field) == label)
+        .collect()
+}
+
 const LITERAL_PREFIX: &str = "'";
 
 fn imported_literal(cell: &str) -> &str {
     // Reverse literal_cell for cells that were neutralized on export.
     cell.strip_prefix(LITERAL_PREFIX)
-        .filter(|rest| matches!(rest.as_bytes().first(), Some(b'=' | b'+' | b'-' | b'@')))
+        .filter(|rest| {
+            matches!(
+                rest.trim_start_matches(char::is_whitespace)
+                    .as_bytes()
+                    .first(),
+                Some(b'=' | b'+' | b'-' | b'@')
+            ) && !is_number_cell(rest)
+        })
         .unwrap_or(cell)
 }
+
+fn is_number_cell(cell: &str) -> bool {
+    let value = cell.trim();
+    let value = value
+        .strip_prefix('-')
+        .or_else(|| value.strip_prefix('+'))
+        .unwrap_or(value);
+    let mut decimal = false;
+    let mut digits = 0;
+    for ch in value.chars() {
+        if ch.is_ascii_digit() {
+            digits += 1;
+        } else if matches!(ch, '.' | ',') && !decimal {
+            decimal = true;
+        } else {
+            return false;
+        }
+    }
+    digits > 0
+}
+
 fn literal_cell(cell: &str) -> String {
     // Preserve legitimate numbers (including negative values) while
     // neutralizing spreadsheet formulas. The apostrophe is a spreadsheet
     // text marker; import removes it to restore the original literal.
-    let numeric = cell
-        .trim_start_matches(['+', '-'])
-        .bytes()
-        .all(|b| b.is_ascii_digit() || b == b'.' || b == b',')
-        && cell.bytes().any(|b| b.is_ascii_digit());
+    let trimmed = cell.trim_start_matches(char::is_whitespace);
     if !cell.is_empty()
-        && !numeric
-        && matches!(cell.as_bytes()[0], b'=' | b'+' | b'-' | b'@')
+        && !is_number_cell(cell)
+        && matches!(trimmed.as_bytes().first(), Some(b'=' | b'+' | b'-' | b'@'))
         && !cell.starts_with(LITERAL_PREFIX)
     {
         format!("{LITERAL_PREFIX}{cell}")
@@ -101,14 +158,12 @@ fn quote(cell: &str) -> String {
 }
 
 /// Fields that need a row. A radio group is one field, so only its first
-/// exchangeable member writes a row; every member shares the group name.
+/// exchangeable member writes a row; every member shares the parent field ID.
 fn exportable(fields: &[FormField]) -> impl Iterator<Item = &FormField> {
     let mut groups = std::collections::BTreeSet::new();
     fields.iter().filter(move |field| {
         exchangeable(field)
-            && (field.spec.kind != FieldKind::Radio
-                || field.spec.group.is_empty()
-                || groups.insert(field.spec.group.clone()))
+            && (field.spec.kind != FieldKind::Radio || groups.insert(field.id.field))
     })
 }
 
@@ -126,12 +181,11 @@ pub fn export(fields: &[FormField]) -> String {
     for field in exportable(fields) {
         let mut label = field_label(field);
         let mut value = field.value.text();
-        if field.spec.kind == FieldKind::Radio && !field.spec.group.is_empty() {
+        if field.spec.kind == FieldKind::Radio {
             // Name the row after the selected member so the label and value agree.
             let selected = fields.iter().find(|other| {
-                other.spec.page == field.spec.page
-                    && other.spec.kind == FieldKind::Radio
-                    && other.spec.group == field.spec.group
+                other.spec.kind == FieldKind::Radio
+                    && other.id.field == field.id.field
                     && !other.value.text().is_empty()
                     && !other.value.text().eq_ignore_ascii_case("off")
             });
@@ -139,9 +193,8 @@ pub fn export(fields: &[FormField]) -> String {
                 value = selected.value.text();
             }
             if let Some(member) = fields.iter().find(|other| {
-                other.spec.page == field.spec.page
-                    && other.spec.kind == FieldKind::Radio
-                    && other.spec.group == field.spec.group
+                other.spec.kind == FieldKind::Radio
+                    && other.id.field == field.id.field
                     && !other.export_value.is_empty()
                     && other.export_value == value
             }) {
@@ -193,6 +246,7 @@ fn parse(text: &str) -> Result<Vec<Row>, String> {
                 }
                 '\r' if chars.peek() == Some(&'\n') => {
                     chars.next();
+                    cell.push('\r');
                     cell.push('\n');
                     line += 1;
                 }
@@ -211,19 +265,27 @@ fn parse(text: &str) -> Result<Vec<Row>, String> {
                 chars.next();
                 line += 1;
                 cells.push(std::mem::take(&mut cell));
-                rows.push(Row {
-                    line: row_line,
-                    cells: std::mem::take(&mut cells),
-                });
+                if cells.iter().any(|value| !value.trim().is_empty()) {
+                    rows.push(Row {
+                        line: row_line,
+                        cells: std::mem::take(&mut cells),
+                    });
+                } else {
+                    cells.clear();
+                }
                 row_line = line;
             }
             '\n' => {
                 line += 1;
                 cells.push(std::mem::take(&mut cell));
-                rows.push(Row {
-                    line: row_line,
-                    cells: std::mem::take(&mut cells),
-                });
+                if cells.iter().any(|value| !value.trim().is_empty()) {
+                    rows.push(Row {
+                        line: row_line,
+                        cells: std::mem::take(&mut cells),
+                    });
+                } else {
+                    cells.clear();
+                }
                 row_line = line;
             }
             _ => cell.push(c),
@@ -286,10 +348,10 @@ pub struct SheetImport {
 fn button_choices(fields: &[FormField], field: &FormField) -> Vec<String> {
     let mut values = vec!["Off".to_string()];
     values.extend(field.export_values.iter().cloned());
-    if field.spec.kind == FieldKind::Radio && !field.spec.group.is_empty() {
+    if field.spec.kind == FieldKind::Radio {
         for other in fields {
             if other.spec.kind == FieldKind::Radio
-                && other.spec.group == field.spec.group
+                && other.id.field == field.id.field
                 && !other.export_value.is_empty()
             {
                 values.push(other.export_value.clone());
@@ -397,6 +459,9 @@ fn field_value(field: &FormField, raw: &str, buttons: &[String]) -> Result<FormV
 /// label; repeated rows with the same page and label take the next field in
 /// document order. Old four-column files have no Name column and use labels.
 pub fn import(fields: &[FormField], text: &str) -> Result<SheetImport, String> {
+    if text.len() > MAX_SHEET_BYTES {
+        return Err("The values file is larger than 4 MiB.".into());
+    }
     let rows = parse(text)?;
     let Some(header) = rows.first() else {
         return Err(
@@ -422,26 +487,27 @@ pub fn import(fields: &[FormField], text: &str) -> Result<SheetImport, String> {
         std::collections::BTreeSet::new();
     let mut seen_fields: std::collections::BTreeSet<(usize, crate::forms::FieldRef)> =
         std::collections::BTreeSet::new();
-    let mut radio_groups: std::collections::BTreeMap<(usize, String), usize> =
+    let mut radio_groups: std::collections::BTreeMap<i32, usize> =
         std::collections::BTreeMap::new();
     // A values file written before read-only rows were exported contains
     // only fillable rows. Detect that shape per page/label so old files keep
     // their occurrence order while new files keep blocked rows in place.
-    let label_counts = |label: &str, page: usize| {
-        rows[1..]
-            .iter()
-            .filter(|row| {
-                let raw = |index: usize| {
-                    imported_literal(row.cells.get(index).map(String::as_str).unwrap_or(""))
-                };
-                (name_col.map(|i| raw(i).trim().is_empty()).unwrap_or(true))
-                    && field_col
-                        .and_then(|i| row.cells.get(i))
-                        .is_some_and(|cell| cell.trim() == label)
-                    && raw(page_col).trim().parse::<usize>().ok() == Some(page + 1)
-            })
-            .count()
-    };
+    let mut label_counts = std::collections::BTreeMap::<(usize, String), usize>::new();
+    for row in &rows[1..] {
+        let raw =
+            |index: usize| imported_literal(row.cells.get(index).map(String::as_str).unwrap_or(""));
+        if name_col.map(|i| raw(i).trim().is_empty()).unwrap_or(true) {
+            let page = raw(page_col).trim().parse::<usize>().ok();
+            let label = field_col
+                .and_then(|i| row.cells.get(i))
+                .map(|cell| imported_literal(cell).trim().to_string());
+            if let (Some(page), Some(label)) = (page.filter(|page| *page > 0), label)
+                && !label.is_empty()
+            {
+                *label_counts.entry((page - 1, label)).or_default() += 1;
+            }
+        }
+    }
     for row in &rows[1..] {
         if row.cells.iter().all(|c| c.trim().is_empty()) {
             continue;
@@ -496,21 +562,22 @@ pub fn import(fields: &[FormField], text: &str) -> Result<SheetImport, String> {
             // consumed by an earlier row.
             let key = (page - 1, label.clone());
             let occurrence = *taken.get(&key).unwrap_or(&0);
-            let all_for_label = || {
-                fields
-                    .iter()
-                    .filter(|f| f.spec.page == page - 1 && field_label(f) == label)
-            };
-            let total = all_for_label().count();
-            let fillable_total = all_for_label().filter(|f| exchangeable(f)).count();
-            let legacy = label_counts(&label, page - 1) <= fillable_total;
+            let all_for_label = || label_matches(fields, page - 1, &label);
+            let total = all_for_label().len();
+            let fillable_total = all_for_label().iter().filter(|f| exchangeable(f)).count();
+            let legacy = label_counts
+                .get(&(page - 1, label.clone()))
+                .copied()
+                .unwrap_or_default()
+                <= fillable_total;
             let field = if legacy && fillable_total < total {
                 all_for_label()
+                    .into_iter()
                     .filter(|f| exchangeable(f))
                     .nth(occurrence)
-                    .or_else(|| all_for_label().nth(occurrence))
+                    .or_else(|| all_for_label().into_iter().nth(occurrence))
             } else {
-                all_for_label().nth(occurrence)
+                all_for_label().into_iter().nth(occurrence)
             };
             if field.is_some() {
                 taken.insert(key, occurrence + 1);
@@ -561,8 +628,8 @@ pub fn import(fields: &[FormField], text: &str) -> Result<SheetImport, String> {
                 // Radio widgets share one logical group value. Keep one edit
                 // per group, and prefer a real selected member over an
                 // unchanged Off row.
-                if field.spec.kind == FieldKind::Radio && !field.spec.group.is_empty() {
-                    let key = (field.spec.page, field.spec.group.clone());
+                if field.spec.kind == FieldKind::Radio {
+                    let key = field.id.field;
                     if let Some(index) = radio_groups.get(&key).copied() {
                         let existing = &mut plan.values[index];
                         if existing.value.text().eq_ignore_ascii_case("off")

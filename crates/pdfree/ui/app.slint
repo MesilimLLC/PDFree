@@ -818,35 +818,37 @@ export component AppWindow inherits Window {
     callback deck-step(int);
     property <int> more-index;
     function focus_more(index: int) {
-        if index < 0 || index > 10 { return; }
+        if index < 0 || index > 11 { return; }
         root.more-index = index;
         if index == 0 { more-print.focus-item(); }
-        else if index == 1 { more-read.focus-item(); }
-        else if index == 2 { more-theme.focus-item(); }
-        else if index == 3 { more-deck.focus-item(); }
-        else if index == 4 { more-close.focus-item(); }
-        else if index == 5 { more-help.focus-item(); }
-        else if index == 6 { more-about.focus-item(); }
-        else if index == 7 { more-recents.focus-item(); }
-        else if index == 8 { more-clear.focus-item(); }
-        else if index == 9 { more-pages.focus-item(); }
+        else if index == 1 { more-theme.focus-item(); }
+        else if index == 2 { more-contrast.focus-item(); }
+        else if index == 3 { more-read.focus-item(); }
+        else if index == 4 { more-deck.focus-item(); }
+        else if index == 5 { more-close.focus-item(); }
+        else if index == 6 { more-help.focus-item(); }
+        else if index == 7 { more-about.focus-item(); }
+        else if index == 8 { more-recents.focus-item(); }
+        else if index == 9 { more-clear.focus-item(); }
+        else if index == 10 { more-pages.focus-item(); }
         else { more-annotations.focus-item(); }
     }
     function move_more(index: int, direction: int) {
         if direction > 0 {
             let print = index == 0 && !more-print.enabled ? 1 : index;
-            let read = print == 1 && !more-read.enabled ? 2 : print;
-            let close = read == 4 && !more-close.enabled ? 5 : read;
-            let recents = close == 8 && !more-clear.enabled ? 9 : close;
-            let next = recents == 9 && !more-pages.enabled ? 10 : recents;
-            if next != 10 || more-annotations.enabled { root.focus_more(next); }
+            let read = print == 3 && !more-read.enabled ? 4 : print;
+            let close = read == 5 && !more-close.enabled ? 6 : read;
+            let clear = close == 9 && !more-clear.enabled ? 10 : close;
+            let pages = clear == 10 && !more-pages.enabled ? 11 : clear;
+            if pages != 11 || more-annotations.enabled { root.focus_more(pages); }
         } else {
-            let annotations = index == 10 && !more-annotations.enabled ? 9 : index;
-            let pages = annotations == 9 && !more-pages.enabled ? 8 : annotations;
-            let recents = pages == 8 && !more-clear.enabled ? 7 : pages;
-            let close = recents == 4 && !more-close.enabled ? 3 : recents;
-            let next = close == 1 && !more-read.enabled ? 0 : close;
-            if next != 0 || more-print.enabled { root.focus_more(next); }
+            let annotations = index == 11 && !more-annotations.enabled ? 10 : index;
+            let pages = annotations == 10 && !more-pages.enabled ? 9 : annotations;
+            let clear = pages == 9 && !more-clear.enabled ? 8 : pages;
+            let close = clear == 5 && !more-close.enabled ? 4 : clear;
+            let read = close == 3 && !more-read.enabled ? 2 : close;
+            let print = read == 0 && !more-print.enabled ? -1 : read;
+            if print >= 0 { root.focus_more(print); }
         }
     }
     callback recent-accept(int);
@@ -1434,7 +1436,7 @@ export component AppWindow inherits Window {
                             }
                             Text { text: root.form-text.issue_help; wrap: word-wrap; color: Theme.text-secondary; font-size: Theme.font-s; }
                         }
-                        if root.form-check-action != "": ToolButton { text: root.form-text.continue_to + root.form-check-action; accessible-label: root.form-text.continue_to + root.form-check-action; horizontal-stretch: 1; enabled: !root.file-busy; clicked => { root.action("form-check-continue"); } }
+                        if root.form-check-action != "": ToolButton { text: root.form-text.continue_to + root.form-check-action; accessible-label: root.form-text.continue_to + root.form-check-action; horizontal-stretch: 1; enabled: !root.file-busy && !root.form-checking; clicked => { root.action("form-check-continue"); } }
                         if root.form-review-count > 0 || root.form-review-partial: Rectangle {
                             height: 28px; background: Theme.warning-background; border-radius: Theme.radius-s;
                             Text { x: 8px; width: parent.width - 16px; height: 100%; accessible-live-region: AccessibleLiveness.polite; text: root.form-review-partial ? (root.form-review-count > 0 ? root.form-text.review_partial_many + root.form-review-count + root.form-text.review_many : root.form-text.review_partial) : root.form-review-count == 1 ? root.form-text.review_one : root.form-review-count + root.form-text.review_many; color: Theme.warning; font-size: Theme.font-s; font-weight: 600; vertical-alignment: center; overflow: elide; }
@@ -1539,12 +1541,12 @@ export component AppWindow inherits Window {
                             if root.form-value-kind==1 && !root.form-password: TextEdit {
                                 accessible-label: root.form-text.value_for + (root.form-label == "" ? root.form-text.selected_field : root.form-label);
                                 height: 110px; text <=> root.form-value; enabled: root.form-editable && !root.file-busy;
-                                changed has-focus => { if self.has-focus { root.page-editor-focus = true; } else { root.page-editor-focus = false; root.form-blur += 1; } }
+                                changed has-focus => { if !self.has-focus { root.form-blur += 1; } }
                                 key-pressed(event) => { if event.text==Key.Tab { root.form-value = self.text; root.action(event.modifiers.shift ? "form-previous" : "form-next"); return accept; } return reject; }
                             }
                             if root.form-value-kind==4 || root.form-value-kind==5: selected-check := FormCheckBox {
                                 text: root.form-text.selected;
-                                focus-pending: root.form-value-focus-pending;
+                                focus-pending: root.form-value-focus-pending || root.form-list-focus;
                                 focus-taken => { root.form-value-focus-pending = false; }
                                 focus-enter => { root.form-list-focus = true; }
                                 label: root.form-text.selected + " " + (root.form-label == "" ? root.form-text.selected_field : root.form-label);
@@ -1587,7 +1589,7 @@ export component AppWindow inherits Window {
                         x: page.x * 1px; y: page.y * 1px;
                         width: page.w * 1px; height: page.h * 1px;
                         background: Theme.page;
-                        Text { visible: page.loading; text: "Loading page " + page.number; color: Theme.text-secondary; horizontal-alignment: center; vertical-alignment: center; }
+                        Text { visible: page.loading; text: "Loading page " + page.number; color: #223b54; horizontal-alignment: center; vertical-alignment: center; }
                     }
                     for tile in root.previews: Image {
                         x: tile.x * 1px; y: tile.y * 1px;
@@ -1800,8 +1802,7 @@ export component AppWindow inherits Window {
                                 let dx = event.text == Key.LeftArrow ? -step : event.text == Key.RightArrow ? step : 0;
                                 let dy = event.text == Key.UpArrow ? -step : event.text == Key.DownArrow ? step : 0;
                                 if dx != 0 || dy != 0 {
-                                    root.form-drag(root.form-edit-index, root.form-edit-x, root.form-edit-y, 0, false);
-                                    root.form-drag(root.form-edit-index, root.form-edit-x + dx, root.form-edit-y + dy, 2, false);
+                                    root.form-key-move(root.form-edit-index, dx, dy, false);
                                     return accept;
                                 }
                                 if event.text == " " || event.text == Key.Return {
@@ -1831,8 +1832,7 @@ export component AppWindow inherits Window {
                                 let dx = event.text == Key.LeftArrow ? -step : event.text == Key.RightArrow ? step : 0;
                                 let dy = event.text == Key.UpArrow ? -step : event.text == Key.DownArrow ? step : 0;
                                 if dx != 0 || dy != 0 {
-                                    root.form-drag(root.form-edit-index, root.form-edit-x + root.form-edit-w, root.form-edit-y + root.form-edit-h, 0, true);
-                                    root.form-drag(root.form-edit-index, root.form-edit-x + root.form-edit-w + dx, root.form-edit-y + root.form-edit-h + dy, 2, true);
+                                    root.form-key-move(root.form-edit-index, dx, dy, true);
                                     return accept;
                                 }
                                 if event.text == " " || event.text == Key.Return {
@@ -2178,7 +2178,7 @@ export component AppWindow inherits Window {
         Rectangle {
             x: parent.width - self.width - 8px; y: root.more-menu-visible ? 46px : 38px;
             animate y { duration: root.reduced-motion ? 0ms : 150ms; easing: ease-out; }
-            width: 250px; height: (root.toolbar-wide ? 300px : 377px) + (root.recents-enabled ? 36px : 0px);
+            width: 250px; height: (root.toolbar-wide ? 332px : 409px) + (root.recents-enabled ? 36px : 0px);
             background: Theme.surface; border-width: 1px; border-color: Theme.border; border-radius: Theme.radius;
             // Encloses the items so an Escape pressed on a focused item bubbles here and closes the menu.
             more-keys := FocusScope {
@@ -2186,7 +2186,7 @@ export component AppWindow inherits Window {
                 key-pressed(event) => {
                     if event.text == Key.Escape { root.more-menu-visible = false; more-btn.focus-button(); return accept; }
                     if event.text == Key.Home { root.move_more(0, 1); return accept; }
-                    if event.text == Key.End { root.move_more(10, -1); return accept; }
+                    if event.text == Key.End { root.move_more(11, -1); return accept; }
                     if event.text == Key.Tab { root.more-menu-visible = false; more-btn.focus-button(); return reject; }
                     if event.text == Key.UpArrow || event.text == Key.DownArrow {
                         let direction = event.text == Key.UpArrow ? -1 : 1;
@@ -2207,7 +2207,7 @@ export component AppWindow inherits Window {
                     padding: Theme.space-s; spacing: Theme.space-xs;
                     more-print := MenuItem { text: "Print"; icon: Icons.print; hint: "Ctrl+P"; enabled: root.ready && !root.file-busy && !root.rename-active; clicked => { root.more-menu-visible = false; root.action("print"); root.focus-document(); } }
                     more-theme := MenuItem { text: root.dark-mode ? "Light mode" : "Dark mode"; icon: root.dark-mode ? Icons.sun : Icons.moon; clicked => { root.more-menu-visible = false; root.dark-mode = !root.dark-mode; root.focus-document(); } }
-                    MenuItem { text: root.high-contrast ? "Use normal contrast" : "Use high contrast"; clicked => { root.more-menu-visible = false; root.high-contrast = !root.high-contrast; root.focus-document(); } }
+                    more-contrast := MenuItem { text: root.high-contrast ? "Use normal contrast" : "Use high contrast"; clicked => { root.more-menu-visible = false; root.high-contrast = !root.high-contrast; root.focus-document(); } }
                     more-read := MenuItem { text: "Read page text"; enabled: root.ready && !root.file-busy && !root.rename-active; clicked => { root.more-menu-visible = false; root.action("read-page-text"); } }
                     more-deck := MenuItem { text: "Command Deck"; hint: "Ctrl+K"; clicked => { root.deck-from-more = true; root.more-menu-visible = false; root.action("command-deck"); } }
                     more-close := MenuItem { text: "Close document"; hint: "Ctrl+W"; enabled: root.ready || root.loading || root.password-required; clicked => { root.more-menu-visible = false; root.action("close-document"); } }
@@ -2363,7 +2363,7 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     alignment: end; spacing: 8px;
                     if root.pending-open: ToolButton { text: "Cancel"; clicked => { root.action("pending-cancel"); } }
-                    if root.pending-open: ToolButton { tone: 2; text: "Discard"; enabled: !root.file-busy; clicked => { root.action("pending-discard"); } }
+                    if root.pending-open: ToolButton { tone: 2; text: "Discard"; enabled: !root.file-busy || root.form-checking; clicked => { root.action("pending-discard"); } }
                     if root.pending-open: ToolButton { tone: 1; text: root.file-busy ? "Saving…" : "Save"; enabled: !root.file-busy; clicked => { root.action("pending-save"); } }
                     if !root.pending-open: ToolButton { text: root.note-read-only ? "Close" : "Cancel"; clicked => { root.action("cancel-note"); } }
                     if root.note-visible && root.annotation-editable && !root.note-read-only: ToolButton { tone: 2; text: "Delete"; enabled: !root.file-busy; clicked => { root.action("delete-annotation"); } }
