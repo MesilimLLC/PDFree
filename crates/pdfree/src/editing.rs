@@ -2,10 +2,15 @@ use super::State;
 use crate::{AnnotationItem, AnnotationSurface, AppWindow};
 use pdf_engine::{EditCommand, Event, FileAction, NativeAnnotation};
 use slint::{ComponentHandle, ModelRc, VecModel};
-#[cfg(target_os = "linux")]
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
+};
 use viewer_core::{Annotation, Layout, parse_pages, validate_pdf_name};
+
+#[cfg(not(target_os = "linux"))]
+static PRINT_COPY_ID: AtomicU64 = AtomicU64::new(0);
 #[derive(Clone, Copy)]
 pub enum ToolDialog {
     Insert,
@@ -314,15 +319,17 @@ impl State {
                 ui.set_file_message("Could not prepare a print copy in the temp folder.".into());
                 return;
             }
-            let mut target = directory.join(format!("{stem}-print-{}.pdf", self.editor.operation));
-            let mut unique = 1;
-            while std::fs::symlink_metadata(&target).is_ok() {
-                target = directory.join(format!(
-                    "{stem}-print-{}-{}.pdf",
-                    self.editor.operation, unique
-                ));
-                unique += 1;
-            }
+            // Print copies remain on disk for the asynchronous spooler. Use a
+            // process-wide sequence so concurrent documents cannot choose the
+            // same path, even when their operation counters match.
+            let target = loop {
+                let id = PRINT_COPY_ID.fetch_add(1, Ordering::Relaxed);
+                let candidate =
+                    directory.join(format!("{stem}-print-{}-{id}.pdf", std::process::id()));
+                if std::fs::symlink_metadata(&candidate).is_err() {
+                    break candidate;
+                }
+            };
             target
         };
         let started = self.engine.print_copy(

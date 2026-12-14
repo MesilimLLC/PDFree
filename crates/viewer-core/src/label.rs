@@ -7,7 +7,7 @@ const FUNCTION_WORDS: &[&str] = &[
     "that", "which", "who", "whom", "whose", "this", "these", "those", "it", "its", "is", "are",
     "was", "were", "be", "been", "being", "has", "have", "had", "do", "does", "did", "shall",
     "should", "will", "would", "can", "could", "may", "might", "must", "if", "when", "while",
-    "because", "than", "then", "so", "such",
+    "because", "than", "then", "so", "such", "not", "what", "quite",
 ];
 
 const GENERIC_LABELS: &[&str] = &[
@@ -32,7 +32,7 @@ const CUT_WORDS: &[&str] = &[
     "a", "an", "and", "as", "at", "for", "from", "in", "of", "on", "or", "the", "to", "with",
     "that", "which", "who", "whom", "whose", "is", "are", "was", "were", "be", "been", "being",
     "has", "have", "had", "shall", "should", "will", "would", "can", "could", "may", "might",
-    "must", "if", "when", "while", "because", "than", "then", "so", "such",
+    "must", "if", "when", "while", "because", "than", "then", "so", "such", "not", "what", "quite",
 ];
 
 const SECTION_WORDS: &[&str] = &[
@@ -367,6 +367,9 @@ mod tests {
             "Value 2",
             "",
             "cash is",
+            "this is not a",
+            "what a",
+            "quite a",
             "FOR",
             "This is to certify that",
         ] {
@@ -381,6 +384,7 @@ mod tests {
             "X",
             "Total amount due",
             "Name of the applicant",
+            "Signature of Authorized Officer A",
         ] {
             assert!(!is_weak(label), "{label:?} must be strong");
         }

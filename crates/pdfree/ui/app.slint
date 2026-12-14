@@ -484,6 +484,7 @@ component WorkbenchChoice inherits InputFrame {
     in property <[string]> model <=> editor.model;
     in-out property <int> current-index <=> editor.current-index;
     in-out property <string> current-value <=> editor.current-value;
+    out property <bool> has-focus: editor.has-focus;
     callback selected <=> editor.selected;
     focused: editor.has-focus;
     forward-focus: editor;
@@ -492,20 +493,6 @@ component WorkbenchChoice inherits InputFrame {
         enabled: root.enabled; accessible-label: root.input-label;
     }
 }
-
-component WorkbenchCheck inherits Rectangle {
-    in property <bool> enabled <=> editor.enabled;
-    in property <string> text <=> editor.text;
-    in-out property <bool> checked <=> editor.checked;
-    callback toggled <=> editor.toggled;
-    min-height: 24px;
-    border-radius: Theme.radius-s;
-    border-width: editor.has-focus ? 1px : 0px;
-    border-color: Theme.accent;
-    forward-focus: editor;
-    editor := CheckBox { x: 4px; width: parent.width - 8px; font-size: Theme.font-m; }
-}
-
 
 // A multi-select option draws its own checkbox. The list around the rows owns
 // keyboard focus, so the rows can be rebuilt after a value change.
@@ -592,6 +579,7 @@ component FormCheckBox inherits Rectangle {
     in property <bool> focus-pending: false;
     callback focus-taken();
     callback focus-enter();
+    callback focus-leave();
     init => { if focus-pending { check.focus(); focus-taken(); } }
     changed focus-pending => { if focus-pending { check.focus(); focus-taken(); } }
     check := CheckBox {
@@ -603,7 +591,10 @@ component FormCheckBox inherits Rectangle {
         enabled: root.enabled;
         checked <=> root.checked;
         toggled => { root.toggled(); }
-        changed has-focus => { if self.has-focus { root.focus-enter(); } }
+        changed has-focus => {
+            if self.has-focus { root.focus-enter(); }
+            else { root.focus-leave(); }
+        }
     }
     if Theme.dark && !Theme.high-contrast: Text {
         x: 26px;
@@ -677,6 +668,9 @@ export component AppWindow inherits Window {
     in-out property <bool> form-list-focus: false;
     // Incremented after each list rebuild to ask the scope for focus again.
     in-out property <int> form-list-focus-request: 0;
+    // Incremented after keyboard nudging to restore focus to the same handle.
+    in-out property <int> form-handle-focus-request: 0;
+    in-out property <int> form-handle-focus-kind: 0;
     // Incremented by F6 to move focus from the page into the form panel.
     in-out property <int> form-panel-focus: 0;
     in-out property <bool> form-authorable: false;
@@ -1784,12 +1778,13 @@ export component AppWindow inherits Window {
                                 ToolButton { text: root.form-text.export_values; accessible-label: root.form-text.export_values; horizontal-stretch: 1; enabled: !root.file-busy; clicked => { root.action("form-export-values"); } }
                                 ToolButton { text: root.form-text.import_values; accessible-label: root.form-text.import_values; horizontal-stretch: 1; enabled: !root.file-busy; clicked => { root.action("form-import-values"); } }
                             }
-                            }
+                        }
                             if root.detection-status != "": Text { text: root.detection-status; wrap: word-wrap; color: Theme.text-secondary; }
                             HorizontalLayout {
                                 ToolButton { text: root.form-text.review_uncertain; accessible-label: root.form-text.review_uncertain; horizontal-stretch: 1; enabled: !root.file-busy; clicked => { root.action("form-review"); } }
                             }
                             if root.form-detecting: ToolButton { text: root.form-text.cancel_detection; accessible-label: root.form-text.cancel_detection; clicked => {root.action("form-cancel-detection");} }
+                        }
                         VerticalLayout {
                             spacing: 8px;
                             Text { text: root.form-text.field_list; font-weight: 700; color: Theme.text-primary; accessible-role: AccessibleRole.text; }
@@ -1827,6 +1822,7 @@ export component AppWindow inherits Window {
                                 focus-pending: root.form-value-focus-pending || root.form-list-focus;
                                 focus-taken => { root.form-value-focus-pending = false; }
                                 focus-enter => { root.form-list-focus = true; }
+                                focus-leave => { root.form-list-focus = false; }
                                 label: root.form-text.selected + " " + (root.form-label == "" ? root.form-text.selected_field : root.form-label);
                                 checked <=> root.form-checked;
                                 enabled: root.form-editable && !root.file-busy;
@@ -1841,14 +1837,17 @@ export component AppWindow inherits Window {
                                 input-label: root.form-text.value_for + (root.form-label == "" ? root.form-text.selected_field : root.form-label);
                                 model: root.form-choice-labels; current-index <=> root.form-choice; enabled: root.form-editable && !root.file-busy;
                                 selected(value) => { root.action("form-choice"); }
-                                changed has-focus => { if self.has-focus { root.form-list-focus = true; } }
+                                changed has-focus => { root.form-list-focus = self.has-focus; }
                             }
+                            if root.form-value-kind==8: VerticalLayout {
+                                ToolButton { outlined: true; text: root.form-text.sign_type; accessible-label: root.form-text.sign_type; enabled: root.form-editable && !root.file-busy; clicked => {root.action("form-sign-type");} }
+                                ToolButton { outlined: true; text: root.form-text.sign_draw; accessible-label: root.form-text.sign_draw; enabled: root.form-editable && !root.file-busy; clicked => {root.action("form-sign-draw");} }
+                                ToolButton { outlined: true; text: root.form-text.sign_import; accessible-label: root.form-text.sign_import; enabled: root.form-editable && !root.file-busy; clicked => {root.action("signature-import");} }
+                                ToolButton { outlined: true; text: root.form-text.sign_clear; accessible-label: root.form-text.sign_clear; enabled: root.form-editable && !root.file-busy; clicked => {root.action("form-sign-clear");} }
                             }
                             if root.form-value-kind==9: ToolButton { outlined: true; text: root.form-text.sign_certificate; accessible-label: root.form-text.sign_certificate; enabled: root.form-signable && !root.file-busy; clicked => {root.action("certificate-select");} }
                                                         if root.digital-signing: ToolButton { outlined: true; text: root.form-text.cancel_signing; accessible-label: root.form-text.cancel_signing; clicked => { root.action("form-digital-stop"); } }
                         }
-
-                    }
                     }
                     }
                     ResizeHandle { x: parent.width - 4px; height: 100%; label: "Resize form panel"; target <=> root.form-width; min-width-value: 240px; max-width-value: 480px; }
@@ -2071,6 +2070,19 @@ export component AppWindow inherits Window {
                         width: 14px; height: 14px; background: Theme.page-handle; border-width: move-fs.has-focus ? 3px : 1px; border-color: Theme.page-handle-border;
                         move-fs := FocusScope {
                             width: 100%; height: 100%;
+                            property <int> focus-request: root.form-handle-focus-request;
+                            init => {
+                                if focus-request > 0 && root.form-handle-focus-kind == 1 {
+                                    self.focus();
+                                    root.form-handle-focus-kind = 0;
+                                }
+                            }
+                            changed focus-request => {
+                                if root.form-handle-focus-kind == 1 {
+                                    self.focus();
+                                    root.form-handle-focus-kind = 0;
+                                }
+                            }
                             focus-on-click: false;
                             accessible-role: AccessibleRole.button;
                             accessible-label: root.form-text.move_field + (root.form-label == "" ? root.form-text.selected_field : root.form-label);
@@ -2101,6 +2113,19 @@ export component AppWindow inherits Window {
                         width: 9px; height: 9px; background: Theme.page-handle; border-width: resize-fs.has-focus ? 3px : (Theme.high-contrast ? 1px : 0px); border-color: Theme.page-handle-border;
                         resize-fs := FocusScope {
                             width: 100%; height: 100%;
+                            property <int> focus-request: root.form-handle-focus-request;
+                            init => {
+                                if focus-request > 0 && root.form-handle-focus-kind == 2 {
+                                    self.focus();
+                                    root.form-handle-focus-kind = 0;
+                                }
+                            }
+                            changed focus-request => {
+                                if root.form-handle-focus-kind == 2 {
+                                    self.focus();
+                                    root.form-handle-focus-kind = 0;
+                                }
+                            }
                             focus-on-click: false;
                             accessible-role: AccessibleRole.button;
                             accessible-label: root.form-text.resize_field + (root.form-label == "" ? root.form-text.selected_field : root.form-label);

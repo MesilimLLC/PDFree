@@ -69,23 +69,39 @@ pub fn field_name(field: &FormField) -> &str {
 /// values remain available for validating the group's answer.
 fn label_matches<'a>(fields: &'a [FormField], page: usize, label: &str) -> Vec<&'a FormField> {
     let mut radio_groups = std::collections::BTreeSet::new();
-    let representatives = fields
-        .iter()
-        .filter(|field| field.spec.page == page)
-        .filter(|field| {
-            if field.spec.kind != FieldKind::Radio {
-                return field_label(field) == label;
+    let mut representatives = Vec::new();
+    for field in fields.iter().filter(|field| field.spec.page == page) {
+        if field.spec.kind != FieldKind::Radio {
+            if field_label(field) == label {
+                representatives.push(field);
             }
-            if !radio_groups.insert(field.id.field) {
-                return false;
-            }
-            field_label(field) == label
-        })
-        .collect::<Vec<_>>();
-    if representatives
-        .iter()
-        .any(|field| field_label(field) == label)
-    {
+            continue;
+        }
+        if !radio_groups.insert(field.id.field) {
+            continue;
+        }
+        // Match the member that export would choose, even when an earlier
+        // locked sibling has a different label. Keep a blocked fallback when
+        // no member of the group can be exported.
+        let first_member = fields.iter().find(|candidate| {
+            candidate.spec.page == page
+                && candidate.spec.kind == FieldKind::Radio
+                && candidate.id.field == field.id.field
+        });
+        let representative = fields
+            .iter()
+            .find(|candidate| {
+                candidate.spec.page == page
+                    && candidate.spec.kind == FieldKind::Radio
+                    && candidate.id.field == field.id.field
+                    && exchangeable(candidate)
+            })
+            .or(first_member);
+        if representative.is_some_and(|candidate| field_label(candidate) == label) {
+            representatives.push(representative.unwrap());
+        }
+    }
+    if !representatives.is_empty() {
         return representatives;
     }
     // Older label-only files can name a non-representative option. Keep that
@@ -186,6 +202,7 @@ pub fn export(fields: &[FormField]) -> String {
             let selected = fields.iter().find(|other| {
                 other.spec.kind == FieldKind::Radio
                     && other.id.field == field.id.field
+                    && other.spec.page == field.spec.page
                     && !other.value.text().is_empty()
                     && !other.value.text().eq_ignore_ascii_case("off")
             });
@@ -195,6 +212,7 @@ pub fn export(fields: &[FormField]) -> String {
             if let Some(member) = fields.iter().find(|other| {
                 other.spec.kind == FieldKind::Radio
                     && other.id.field == field.id.field
+                    && other.spec.page == field.spec.page
                     && !other.export_value.is_empty()
                     && other.export_value == value
             }) {

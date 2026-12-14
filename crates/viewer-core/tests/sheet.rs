@@ -394,6 +394,46 @@ fn label_only_radio_rows_match_group_representatives_before_siblings() {
 }
 
 #[test]
+fn label_only_radio_matching_skips_a_locked_group_member() {
+    let mut locked_no = field(
+        0,
+        1,
+        "question",
+        "No",
+        FieldKind::Radio,
+        FormValue::Text("Off".into()),
+    );
+    locked_no.id.field = 10;
+    locked_no.editable = false;
+    locked_no.export_value = "No".into();
+    let mut editable_yes = field(
+        0,
+        2,
+        "question",
+        "Yes",
+        FieldKind::Radio,
+        FormValue::Text("Off".into()),
+    );
+    editable_yes.id.field = 10;
+    editable_yes.export_value = "Yes".into();
+    let same_label_text = field(
+        0,
+        3,
+        "yes_text",
+        "Yes",
+        FieldKind::Text,
+        FormValue::Text(String::new()),
+    );
+
+    let fields = [locked_no, editable_yes, same_label_text];
+    let plan = sheet::import(&fields, "Page,Field,Value\r\n1,Yes,Yes\r\n").unwrap();
+    assert!(plan.invalid.is_empty(), "{:?}", plan.invalid);
+    assert_eq!(plan.values.len(), 1);
+    assert_eq!(plan.values[0].id.field, 10);
+    assert_eq!(plan.values[0].id.widget, 2);
+}
+
+#[test]
 fn radio_export_and_import_keep_members_across_pages() {
     let mut first = field(
         0,
@@ -421,7 +461,7 @@ fn radio_export_and_import_keep_members_across_pages() {
     let csv = sheet::export(&fields);
     assert_eq!(sheet::export_rows(&fields), 1);
     assert!(
-        csv.contains("1,Second,choice,Radio button,Second\r\n"),
+        csv.contains("1,First,choice,Radio button,Second\r\n"),
         "{csv}"
     );
 
@@ -429,6 +469,12 @@ fn radio_export_and_import_keep_members_across_pages() {
     assert!(plan.invalid.is_empty(), "{:?}", plan.invalid);
     assert_eq!(plan.values.len(), 1);
     assert_eq!(plan.values[0].id.field, 42);
+    assert_eq!(plan.values[0].value, FormValue::Text("Second".into()));
+
+    let label_only = csv.replace("First,choice,", "First,,");
+    let plan = sheet::import(&fields, &label_only).unwrap();
+    assert!(plan.unmatched.is_empty(), "{:?}", plan.unmatched);
+    assert_eq!(plan.values.len(), 1);
     assert_eq!(plan.values[0].value, FormValue::Text("Second".into()));
 }
 
