@@ -1041,6 +1041,9 @@ export component AppWindow inherits Window {
                 if root.form-check-action != "" && event.text == Key.Escape { root.action("form-check-cancel"); return accept; }
                 // F6 moves between the page and the form panel without trapping Tab.
                 if event.text == Key.F6 {
+                    // F6 is a deliberate focus move. A delayed browser row
+                    // restore must not take focus back when a page read fails.
+                    root.form-browser-focus-left();
                     if (keys.has-focus || root.page-editor-focus) && root.form-mode>0 {
                         root.page-editor-focus = false;
                         root.form-panel-focus += 1;

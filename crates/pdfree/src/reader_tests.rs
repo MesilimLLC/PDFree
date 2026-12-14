@@ -7841,6 +7841,47 @@ fn browser_focus_does_not_return_after_tab_or_a_shortcut_and_a_failure() {
         "a failed page read must not take focus from the user"
     );
 
+    // F6 moves focus from the browser to the document. A page read failure
+    // must not move it back to the browser.
+    ui.invoke_focus_browser_row(target_row);
+    for _ in 0..20 {
+        settle();
+        if ui.get_form_browser_focus_row() == target_row {
+            break;
+        }
+    }
+    assert_eq!(ui.get_form_browser_focus_row(), target_row);
+    ui.invoke_form_browser_select(target.page, target.field, target.widget);
+    for _ in 0..5 {
+        settle();
+    }
+    press_key(&ui, Key::F6.into());
+    for _ in 0..20 {
+        settle();
+    }
+    assert_ne!(
+        ui.get_form_browser_focus_row(),
+        target_row,
+        "F6 must take focus out of the browser"
+    );
+    assert!(state.borrow_mut().form_event(&ui, &page_error));
+    for _ in 0..20 {
+        settle();
+    }
+    assert_ne!(
+        ui.get_form_browser_focus_row(),
+        target_row,
+        "a failed page read after F6 must not take focus from the document"
+    );
+    // Prove the document still owns the keyboard after the failure.
+    let page_before = ui.get_current_page_number();
+    press_key(&ui, Key::PageDown.into());
+    assert_eq!(
+        ui.get_current_page_number(),
+        page_before + 1,
+        "PageDown must still move the document after F6 and a failed page read"
+    );
+
     // Find moves focus to Search. A failed save must not put it back in the
     // browser after the user leaves.
     ui.invoke_focus_browser_row(target_row);
