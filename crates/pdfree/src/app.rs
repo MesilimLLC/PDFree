@@ -22,6 +22,8 @@ mod document_manager;
 mod editing;
 #[path = "forms.rs"]
 mod forms;
+#[path = "motion.rs"]
+mod motion;
 #[path = "navigation.rs"]
 mod navigation;
 #[path = "render_manager.rs"]
@@ -36,6 +38,7 @@ pub struct State {
     trace: Trace,
     pub(crate) document: DocumentManager,
     viewport: ViewportManager,
+    zoom_motion: Option<motion::ZoomMotion>,
     render: RenderManager,
     benchmark: BenchmarkManager,
     pub(crate) navigation: navigation::Navigation,
@@ -59,6 +62,7 @@ impl State {
             trace,
             document: DocumentManager::new(),
             viewport: ViewportManager::new(),
+            zoom_motion: None,
             render: RenderManager::new(),
             benchmark: BenchmarkManager::new(benchmark),
             navigation: Default::default(),
@@ -93,6 +97,7 @@ impl State {
     }
 
     fn reset_document_ui(&mut self, ui: &AppWindow) {
+        self.finish_zoom_motion(ui);
         self.reset_forms(ui);
         self.reset_editor(ui);
         self.tools.reset(ui);
@@ -135,7 +140,7 @@ impl State {
         self.reset_document_ui(ui);
         ui.set_document_name("Your documents. Your desktop.".into());
         ui.set_status("Open a PDF to get started".into());
-        ui.set_detail("An offline PDF viewer and editor for Windows".into());
+        ui.set_detail("".into());
         ui.invoke_focus_document();
     }
 
@@ -157,6 +162,9 @@ impl State {
     }
 
     pub fn reader_pointer(&mut self, ui: &AppWindow, x: f32, y: f32, phase: i32) {
+        if phase == 0 {
+            self.finish_zoom_motion(ui);
+        }
         if ui.get_form_mode() > 0 {
             self.form_pointer(ui, x, y, phase);
             return;
@@ -185,7 +193,7 @@ impl State {
     }
 
     pub fn reader_click(&mut self, ui: &AppWindow, x: f32, y: f32) {
-        if ui.get_form_mode() > 0 {
+        if ui.get_form_mode() > 0 || ui.get_note_visible() {
             return;
         }
         if let Some((page, x, y)) = self.viewport.reader_position(x, y, false) {
@@ -243,10 +251,18 @@ impl State {
     }
 
     pub fn navigate(&mut self, ui: &AppWindow, page: usize) {
+        self.finish_zoom_motion(ui);
+        ui.set_note_placement(false);
+        ui.set_note_anchor_visible(false);
         self.viewport.navigate(ui, page);
     }
 
     pub fn action(&mut self, ui: &AppWindow, action: &str) {
+        if ui.get_motion_settings_visible() {
+            return;
+        }
+        let gesture_active = self.viewport.pointer.is_some();
+        self.finish_zoom_motion(ui);
         self.viewport.pointer = None;
         if ui.get_pending_open() && !action.starts_with("pending-") {
             return;
@@ -319,6 +335,26 @@ impl State {
         let current = self.viewport.layout.page_at(-ui.get_scroll_y() + 30.0);
         if let Some(new_zoom) = self.viewport.compute_zoom(ui, action) {
             let fit_width = action == "fit-width";
+            let old_zoom = self.viewport.zoom;
+            let cx = ui.get_view_width() / 2.;
+            let cy = ui.get_view_height() / 2.;
+            let snapshot = (matches!(action, "zoom-in" | "zoom-out")
+                && ui.get_step_motion()
+                && !gesture_active
+                && !ui.get_file_busy()
+                && ui.get_form_mode() == 0
+                && !ui.get_note_placement()
+                // The old viewport snapshot cannot cover areas revealed by zooming out.
+                && viewer_core::clamp_zoom(new_zoom) > old_zoom)
+                .then(|| {
+                    let (page, _, _) = self.viewport.reader_position(
+                        cx - ui.get_scroll_x(),
+                        cy - ui.get_scroll_y(),
+                        true,
+                    )?;
+                    motion::ZoomSnapshot::capture(ui, &self.viewport.layout, page)
+                })
+                .flatten();
             if action == "fit-page" || action == "fit-width" {
                 ui.set_fit_page(action == "fit-page");
             }
@@ -327,15 +363,27 @@ impl State {
             if fit_width {
                 self.viewport.last_view_width = ui.get_view_width();
             }
-            self.viewport.apply_zoom(
-                ui,
-                new_zoom,
-                ui.get_view_width() / 2.,
-                ui.get_view_height() / 2.,
-            );
+            self.viewport.apply_zoom(ui, new_zoom, cx, cy);
             self.trace
                 .event("zoom_input", serde_json::json!({"zoom":self.viewport.zoom}));
+            if self.viewport.zoom != old_zoom {
+                let view = self.current_view(ui);
+                self.refresh_viewport(ui, view, false);
+                if let Some(snapshot) = snapshot {
+                    self.zoom_motion = Some(snapshot.start(
+                        ui,
+                        &self.viewport.layout,
+                        self.viewport.zoom / old_zoom,
+                    ));
+                    self.trace
+                        .event("zoom_motion_started", serde_json::json!({}));
+                }
+            }
         } else {
+            if matches!(action, "next" | "previous" | "first" | "last") {
+                ui.set_note_placement(false);
+                ui.set_note_anchor_visible(false);
+            }
             self.viewport.handle_navigation_action(ui, action, current);
         }
     }
@@ -348,6 +396,14 @@ impl State {
                 self.render.previews.clone_from(&self.render.images);
             }
             self.benchmark.reset_zoom_timer();
+        }
+    }
+
+    fn finish_zoom_motion(&mut self, ui: &AppWindow) {
+        if self.zoom_motion.take().is_some() {
+            ui.set_zoom_preview_active(false);
+            ui.set_zoom_preview_pages(ModelRc::default());
+            ui.set_zoom_preview_tiles(ModelRc::default());
         }
     }
 
@@ -576,18 +632,14 @@ impl State {
                 ui.set_fit_page(false);
             }
         }
-        let view = Viewport {
-            width: (ui.get_view_width() - 14.0).max(1.0),
-            height: ui.get_view_height().max(1.0),
-            scroll_x: (-ui.get_scroll_x()).max(0.0),
-            scroll_y: (-ui.get_scroll_y()).max(0.0),
-            zoom: self.viewport.zoom,
-            dpi: ui.window().scale_factor(),
-        };
-        let refresh_needed = self.viewport.refresh_layout(ui, &view);
-        if refresh_needed || changed {
-            self.trace.event("viewport_changed", serde_json::json!({"generation":self.viewport.generation,"scroll_y":view.scroll_y,"zoom":self.viewport.zoom}));
-            self.refresh(ui, view);
+        let view = self.current_view(ui);
+        self.refresh_viewport(ui, view, changed);
+        if self
+            .zoom_motion
+            .as_ref()
+            .is_some_and(|motion| !motion.update(ui))
+        {
+            self.finish_zoom_motion(ui);
         }
         if self.benchmark.enabled && self.render.first_tile {
             let elapsed = self.render.first_pixels_at.elapsed();
@@ -614,6 +666,25 @@ impl State {
             if let Some(data) = event_data {
                 self.trace.event("benchmark_progress", data);
             }
+        }
+    }
+
+    fn current_view(&self, ui: &AppWindow) -> Viewport {
+        Viewport {
+            width: (ui.get_view_width() - 14.0).max(1.0),
+            height: ui.get_view_height().max(1.0),
+            scroll_x: (-ui.get_scroll_x()).max(0.0),
+            scroll_y: (-ui.get_scroll_y()).max(0.0),
+            zoom: self.viewport.zoom,
+            dpi: ui.window().scale_factor(),
+        }
+    }
+
+    fn refresh_viewport(&mut self, ui: &AppWindow, view: Viewport, changed: bool) {
+        let refresh_needed = self.viewport.refresh_layout(ui, &view);
+        if refresh_needed || changed {
+            self.trace.event("viewport_changed", serde_json::json!({"generation":self.viewport.generation,"scroll_y":view.scroll_y,"zoom":self.viewport.zoom}));
+            self.refresh(ui, view);
         }
     }
 

@@ -1,7 +1,7 @@
 //! ViewportManager: zoom, layout, page geometry, scroll, and pointer state.
 
 use crate::AppWindow;
-use viewer_core::{Layout, PageSize, ReadingMode, clamp_zoom};
+use viewer_core::{Layout, PageSize, ReadingMode, Viewport, clamp_zoom};
 
 pub struct ViewportManager {
     pub zoom: f32,
@@ -14,6 +14,9 @@ pub struct ViewportManager {
     pub previous_view: Option<[f32; 6]>,
     pub generation: u64,
     pub dirty: bool,
+    layout_key: Option<[f32; 4]>,
+    layout_mode: ReadingMode,
+    layout_page: usize,
     pub auto_fit: bool,
     pub fit_width: bool,
     pub last_view_width: f32,
@@ -32,6 +35,9 @@ impl ViewportManager {
             previous_view: None,
             generation: 0,
             dirty: true,
+            layout_key: None,
+            layout_mode: ReadingMode::Continuous,
+            layout_page: 0,
             auto_fit: false,
             fit_width: false,
             last_view_width: 0.0,
@@ -48,6 +54,9 @@ impl ViewportManager {
         self.current_page = usize::MAX;
         self.layout = Layout::new(&[], 1.0, 1.0);
         self.dirty = true;
+        self.layout_key = None;
+        self.layout_mode = ReadingMode::Continuous;
+        self.layout_page = 0;
         self.auto_fit = true;
         self.fit_width = false;
         self.last_view_width = 0.0;
@@ -57,24 +66,12 @@ impl ViewportManager {
         if !x.is_finite() || !y.is_finite() {
             return None;
         }
-        let (page, rect) = self
-            .layout
-            .pages
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| r.width > 0.)
-            .min_by(|(_, a), (_, b)| {
-                let d = |r: &viewer_core::PageRect| {
-                    (r.x - x).max(0.).max(x - r.x - r.width).powi(2)
-                        + (r.y - y).max(0.).max(y - r.y - r.height).powi(2)
-                };
-                d(a).total_cmp(&d(b))
-            })?;
-        if !nearest
-            && (x < rect.x || x > rect.x + rect.width || y < rect.y || y > rect.y + rect.height)
-        {
-            return None;
-        }
+        let page = if nearest {
+            self.layout.nearest_page(x, y)?
+        } else {
+            self.layout.page_containing(x, y)?
+        };
+        let rect = self.layout.pages[page];
         Some((page, x - rect.x, y - rect.y))
     }
 
@@ -214,8 +211,17 @@ impl ViewportManager {
         }
     }
 
+    /// Layout depends on viewport size, zoom, DPI, reading mode, and page
+    /// geometry; scroll offsets only change which pages are visible.
+    fn needs_layout_rebuild(&self, view: &Viewport) -> bool {
+        self.dirty
+            || self.layout_key != Some([view.width, view.height, view.zoom, view.dpi])
+            || self.layout_mode != self.mode
+            || (self.mode != ReadingMode::Continuous && self.layout_page != self.reading_page)
+    }
+
     /// Update layout based on viewport changes. Returns whether a UI refresh is needed.
-    pub fn refresh_layout(&mut self, ui: &AppWindow, view: &viewer_core::Viewport) -> bool {
+    pub fn refresh_layout(&mut self, ui: &AppWindow, view: &Viewport) -> bool {
         let signature = [
             view.width,
             view.height,
@@ -225,17 +231,21 @@ impl ViewportManager {
             view.dpi,
         ];
         let moved = self.previous_view != Some(signature);
-        let changed = moved || self.dirty;
-        if !changed {
+        let layout_changed = self.needs_layout_rebuild(view);
+        if !moved && !layout_changed {
             return false;
         }
-        if moved || self.dirty {
+        if layout_changed {
             let anchor = self.layout.anchor(view.scroll_y);
             let old_anchor_y = self.layout.resolve_anchor(anchor);
             let refined = self.dirty && !self.layout.pages.is_empty();
-            if moved {
+            // Layout/UI refreshes do not invalidate in-flight tiles; only zoom does.
+            if self.layout_key.is_some_and(|key| key[2] != view.zoom) {
                 self.generation += 1;
             }
+            self.layout_key = Some([view.width, view.height, view.zoom, view.dpi]);
+            self.layout_mode = self.mode;
+            self.layout_page = self.reading_page;
             self.previous_view = Some(signature);
             self.layout = Layout::with_mode(
                 &self.sizes,
@@ -267,6 +277,9 @@ impl ViewportManager {
                 ]);
             }
             self.dirty = false;
+        } else {
+            // Scroll-only change: keep the layout and tile generation intact.
+            self.previous_view = Some(signature);
         }
         true
     }
@@ -276,6 +289,22 @@ impl ViewportManager {
 mod tests {
     use super::*;
 
+    fn reference_nearest(layout: &Layout, x: f32, y: f32) -> Option<usize> {
+        layout
+            .pages
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.width > 0.)
+            .min_by(|(_, a), (_, b)| {
+                let d = |r: &viewer_core::PageRect| {
+                    (r.x - x).max(0.).max(x - r.x - r.width).powi(2)
+                        + (r.y - y).max(0.).max(y - r.y - r.height).powi(2)
+                };
+                d(a).total_cmp(&d(b))
+            })
+            .map(|(page, _)| page)
+    }
+
     #[test]
     fn viewport_new_has_defaults() {
         let v = ViewportManager::new();
@@ -283,5 +312,80 @@ mod tests {
         assert_eq!(v.mode, ReadingMode::Continuous);
         assert!(v.pointer.is_none());
         assert!(v.dirty);
+    }
+
+    #[test]
+    fn scrolling_does_not_require_layout_rebuild() {
+        let mut v = ViewportManager::new();
+        v.sizes = vec![PageSize::new(612., 792.); 3];
+        v.layout = Layout::new(&v.sizes, 1.0, 1180.);
+        v.layout_key = Some([1180., 850., 1.0, 1.0]);
+        v.layout_mode = ReadingMode::Continuous;
+        v.layout_page = 0;
+        v.dirty = false;
+        let mut view = Viewport {
+            width: 1180.,
+            height: 850.,
+            scroll_x: 0.,
+            scroll_y: 0.,
+            zoom: 1.,
+            dpi: 1.,
+        };
+        assert!(!v.needs_layout_rebuild(&view));
+        view.scroll_y = 900.;
+        assert!(!v.needs_layout_rebuild(&view));
+        view.zoom = 1.25;
+        assert!(v.needs_layout_rebuild(&view));
+        view.zoom = 1.0;
+        view.width = 1200.;
+        assert!(v.needs_layout_rebuild(&view));
+        view.width = 1180.;
+        v.reading_page = 2;
+        assert!(!v.needs_layout_rebuild(&view));
+        v.mode = ReadingMode::Single;
+        v.layout_mode = ReadingMode::Single;
+        v.layout_page = 0;
+        assert!(v.needs_layout_rebuild(&view));
+    }
+
+    #[test]
+    fn reader_position_matches_the_full_scan_on_large_documents() {
+        let sizes = vec![PageSize::new(612., 792.); 10_000];
+        let mut v = ViewportManager::new();
+        v.sizes = sizes.clone();
+        v.layout = Layout::new(&sizes, 1.0, 1180.);
+        for page in [0usize, 1, 4_999, 9_999] {
+            let rect = v.layout.pages[page];
+            let x = rect.x + rect.width / 2.;
+            let y = rect.y + rect.height / 2.;
+            assert_eq!(
+                v.reader_position(x, y, false).map(|(page, _, _)| page),
+                Some(page)
+            );
+            assert_eq!(
+                v.reader_position(x, y, true).map(|(page, _, _)| page),
+                reference_nearest(&v.layout, x, y)
+            );
+        }
+        for page in [0usize, 5_000, 9_998] {
+            let a = v.layout.pages[page];
+            let b = v.layout.pages[page + 1];
+            let x = a.x + a.width / 2.;
+            let y = (a.y + a.height + b.y) / 2.;
+            assert_eq!(v.reader_position(x, y, false), None);
+            assert_eq!(
+                v.reader_position(x, y, true).map(|(page, _, _)| page),
+                reference_nearest(&v.layout, x, y)
+            );
+        }
+        let rect = v.layout.pages[7_000];
+        for dx in [-2_000., 0., 2_000.] {
+            let x = rect.x + rect.width / 2. + dx;
+            let y = rect.y + rect.height / 2.;
+            assert_eq!(
+                v.reader_position(x, y, true).map(|(page, _, _)| page),
+                reference_nearest(&v.layout, x, y)
+            );
+        }
     }
 }
