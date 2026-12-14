@@ -332,7 +332,7 @@ pub enum Event {
 struct Open {
     document: u64,
     generation: u64,
-    path: PathBuf,
+    path: Option<PathBuf>,
     password: Option<String>,
 }
 struct View {
@@ -354,6 +354,7 @@ struct Desired {
     open: Option<Open>,
     view: Option<View>,
     text: Option<(u64, Vec<usize>)>,
+    reading_text: Option<(u64, usize)>,
     thumbnails: Option<(u64, Vec<usize>)>,
     search: Option<(u64, u64, String)>,
     notes: Option<(u64, Vec<usize>)>,
@@ -366,6 +367,8 @@ struct Shared {
     content: AtomicU64,
     desired: Mutex<Desired>,
     document: AtomicU64,
+    // False during unload regardless of the caller's document and generation IDs.
+    active: AtomicBool,
     generation: AtomicU64,
     search: AtomicU64,
     stopping: AtomicBool,
@@ -377,12 +380,12 @@ impl Shared {
         self.current_document(document) && self.content.load(Ordering::Acquire) == content
     }
     fn current_document(&self, document: u64) -> bool {
-        !self.stopping.load(Ordering::Acquire) && self.document.load(Ordering::Acquire) == document
+        !self.stopping.load(Ordering::Acquire)
+            && self.active.load(Ordering::Acquire)
+            && self.document.load(Ordering::Acquire) == document
     }
     fn current(&self, document: u64, generation: u64) -> bool {
-        !self.stopping.load(Ordering::Acquire)
-            && self.document.load(Ordering::Acquire) == document
-            && self.generation.load(Ordering::Acquire) == generation
+        self.current_document(document) && self.generation.load(Ordering::Acquire) == generation
     }
 }
 
@@ -401,6 +404,7 @@ impl Engine {
             sign_cancel: AtomicBool::new(false),
             desired: Mutex::new(Desired::default()),
             document: AtomicU64::new(0),
+            active: AtomicBool::new(false),
             generation: AtomicU64::new(0),
             search: AtomicU64::new(0),
             stopping: AtomicBool::new(false),
@@ -421,10 +425,12 @@ impl Engine {
         }
     }
 
+    /// Open a document with a fresh document ID, also used to identify its asynchronous events.
     pub fn open(&self, document: u64, generation: u64, path: PathBuf) {
         self.open_with_password(document, generation, path, None);
     }
 
+    /// Like [`Self::open`], this requires a fresh document ID.
     pub fn open_with_password(
         &self,
         document: u64,
@@ -432,9 +438,29 @@ impl Engine {
         path: PathBuf,
         password: Option<String>,
     ) {
+        self.replace_document(document, generation, Some(path), password);
+    }
+
+    /// Drop the coordinator's native document and invalidate in-flight work,
+    /// even if `document` is the ID of the document being unloaded.
+    pub fn unload(&self, document: u64) {
+        self.replace_document(document, 0, None, None);
+    }
+
+    fn replace_document(
+        &self,
+        document: u64,
+        generation: u64,
+        path: Option<PathBuf>,
+        password: Option<String>,
+    ) {
+        let mut desired = self.shared.desired.lock().unwrap();
+        self.shared.active.store(false, Ordering::Release);
         self.shared.document.store(document, Ordering::Release);
         self.shared.generation.store(generation, Ordering::Release);
-        let mut desired = self.shared.desired.lock().unwrap();
+        if path.is_some() {
+            self.shared.active.store(true, Ordering::Release);
+        }
         desired.open = Some(Open {
             document,
             generation,
@@ -445,6 +471,7 @@ impl Engine {
         desired.outlines = None;
         desired.links = None;
         desired.text = None;
+        desired.reading_text = None;
         desired.thumbnails = None;
         desired.search = None;
         desired.notes = None;
@@ -498,6 +525,12 @@ impl Engine {
         ));
         let _ = self.wake.try_send(());
     }
+    /// Request a single page for the text reader without replacing the resident selection batch.
+    pub fn reading_text(&self, document: u64, page: usize) {
+        self.shared.desired.lock().unwrap().reading_text = Some((document, page));
+        let _ = self.wake.try_send(());
+    }
+
     pub fn text_pages(&self, document: u64, pages: Vec<usize>) {
         self.shared.desired.lock().unwrap().text = Some((
             document,
@@ -749,11 +782,10 @@ impl Drop for Engine {
 mod request_tests {
     use super::*;
 
-    #[test]
-    fn reader_requests_are_bounded_and_replace_pending_work() {
-        // Leave the coordinator absent so the latest-value slots can be examined deterministically.
-        let (wake, _) = bounded(1);
-        let (_, events) = bounded(1);
+    // Leave the coordinator absent so queued requests can be examined deterministically.
+    fn paused_engine() -> (Engine, Receiver<()>, Sender<Event>) {
+        let (wake, receive) = bounded(1);
+        let (send, events) = bounded(64);
         let engine = Engine {
             shared: Arc::new(Shared {
                 content: AtomicU64::new(0),
@@ -761,6 +793,7 @@ mod request_tests {
                 sign_cancel: AtomicBool::new(false),
                 desired: Mutex::new(Desired::default()),
                 document: AtomicU64::new(1),
+                active: AtomicBool::new(true),
                 generation: AtomicU64::new(1),
                 search: AtomicU64::new(0),
                 stopping: AtomicBool::new(false),
@@ -770,7 +803,38 @@ mod request_tests {
             events,
             thread: None,
         };
+        (engine, receive, send)
+    }
+
+    #[test]
+    fn same_id_unload_invalidates_generation_zero_and_releases_queued_save() {
+        let (mut engine, receive, send) = paused_engine();
+        engine.open(1, 0, PathBuf::from("unused.pdf"));
+        assert!(engine.shared.current(1, 0));
+        assert!(engine.save(1, 41));
+        engine.unload(1);
+        assert!(!engine.shared.current(1, 0));
+        assert!(!engine.shared.current_document(1));
+        let shared = engine.shared.clone();
+        engine.thread = Some(thread::spawn(move || {
+            coordinator::run(shared, receive, send, 1)
+        }));
+        assert!(matches!(
+            engine.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Event::FileError {
+                document: 1,
+                operation: 41,
+                ..
+            }
+        ));
+        assert!(engine.save(1, 42));
+    }
+
+    #[test]
+    fn reader_requests_are_bounded_and_replace_pending_work() {
+        let (engine, _, _) = paused_engine();
         engine.text_pages(1, (0..10_000).collect());
+        engine.reading_text(1, 900);
         engine.thumbnails(1, (0..10_000).collect());
         engine.note_pages(1, (0..10_000).collect());
         engine.links_pages(1, 0, (0..10_000).collect());
@@ -778,6 +842,7 @@ mod request_tests {
         {
             let desired = engine.shared.desired.lock().unwrap();
             assert_eq!(desired.text.as_ref().unwrap().1.len(), 16);
+            assert_eq!(desired.reading_text, Some((1, 900)));
             assert_eq!(desired.thumbnails.as_ref().unwrap().1.len(), 32);
             assert_eq!(desired.notes.as_ref().unwrap().1.len(), 16);
             assert_eq!(desired.links.as_ref().unwrap().2.len(), 16);

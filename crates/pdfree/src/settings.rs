@@ -3,7 +3,10 @@
 //! to the current directory when LOCALAPPDATA is unset). Failures to read or
 //! write are ignored so a read-only profile never blocks the viewer.
 
-use crate::AppWindow;
+use crate::{AppWindow, DeckRow};
+use slint::{Model, ModelRc, SharedString, VecModel};
+
+const RECENT_LIMIT: usize = 10;
 use std::path::PathBuf;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -16,6 +19,8 @@ pub struct UiSettings {
     pub dark_mode: bool,
     pub high_contrast: bool,
     pub locale: String,
+    pub recents_enabled: bool,
+    pub recent_paths: Vec<String>,
 }
 
 impl Default for UiSettings {
@@ -29,6 +34,8 @@ impl Default for UiSettings {
             dark_mode: false,
             high_contrast: false,
             locale: "en-US".into(),
+            recents_enabled: false,
+            recent_paths: Vec::new(),
         }
     }
 }
@@ -83,6 +90,20 @@ fn decode(text: &str) -> UiSettings {
                     .map(|candidate| candidate.code().to_string())
             })
             .unwrap_or(defaults.locale),
+        recents_enabled: flag("recents_enabled", false),
+        recent_paths: if flag("recents_enabled", false) {
+            value
+                .get("recent_paths")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str())
+                .take(RECENT_LIMIT)
+                .map(str::to_owned)
+                .collect()
+        } else {
+            Vec::new()
+        },
     }
 }
 
@@ -100,6 +121,8 @@ pub fn save(settings: &UiSettings) {
         "dark_mode": settings.dark_mode,
         "high_contrast": settings.high_contrast,
         "locale": settings.locale,
+        "recents_enabled": settings.recents_enabled,
+        "recent_paths": settings.recent_paths,
     });
     let _ = std::fs::write(&path, value.to_string());
 }
@@ -120,6 +143,15 @@ pub fn apply(ui: &AppWindow, settings: &UiSettings) {
             .unwrap_or(0) as i32,
     );
     crate::i18n::apply_defaults(ui, locale);
+    ui.set_recents_enabled(settings.recents_enabled);
+    set_recents(
+        ui,
+        settings
+            .recent_paths
+            .iter()
+            .map(|p| p.as_str().into())
+            .collect(),
+    );
 }
 
 pub fn snapshot(ui: &AppWindow) -> UiSettings {
@@ -134,6 +166,15 @@ pub fn snapshot(ui: &AppWindow) -> UiSettings {
         locale: crate::i18n::locale_for_index(ui.get_form_locale())
             .code()
             .into(),
+        recents_enabled: ui.get_recents_enabled(),
+        recent_paths: if ui.get_recents_enabled() {
+            ui.get_recent_paths()
+                .iter()
+                .map(|p| p.to_string())
+                .collect()
+        } else {
+            Vec::new()
+        },
     }
 }
 
@@ -163,4 +204,83 @@ mod tests {
     fn stored_locale_is_trimmed_and_case_normalized() {
         assert_eq!(decode(r#"{"locale":" ES-es "}"#).locale, "es-ES");
     }
+    #[cfg(windows)]
+    #[test]
+    fn recents_accept_drive_paths_but_not_unc_or_device_paths() {
+        assert!(is_local_recent(r"C:\docs\file.pdf"));
+        assert!(is_local_recent("C:/docs/file.pdf"));
+        for path in [
+            r"C:relative.pdf",
+            r"\\server\share\file.pdf",
+            "//server/share/file.pdf",
+            "//?/C:/file.pdf",
+            "//./C:/file.pdf",
+        ] {
+            assert!(!is_local_recent(path), "{path}");
+        }
+    }
+}
+
+pub fn set_recents(ui: &AppWindow, mut paths: Vec<SharedString>) {
+    if !ui.get_recents_enabled() {
+        paths.clear();
+    }
+    paths.retain(|path| is_local_recent(path.as_str()));
+    paths.truncate(RECENT_LIMIT);
+    let rows: Vec<_> = paths
+        .iter()
+        .map(|p| DeckRow {
+            label: std::path::Path::new(p.as_str())
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .as_ref()
+                .into(),
+            detail: p.clone(),
+            available: true,
+        })
+        .collect();
+    ui.set_recent_paths(ModelRc::new(VecModel::from(paths)));
+    ui.set_recent_rows(ModelRc::new(VecModel::from(rows)));
+}
+
+fn is_local_recent(path: &str) -> bool {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Path, Prefix};
+        // Normalize separators before classifying Windows UNC and device prefixes.
+        let normalized = path.replace('/', "\\");
+        let path = Path::new(&normalized);
+        path.is_absolute()
+            && matches!(path.components().next(), Some(Component::Prefix(prefix))
+                if matches!(prefix.kind(), Prefix::Disk(_)))
+    }
+    #[cfg(not(windows))]
+    {
+        std::path::Path::new(path).is_absolute()
+    }
+}
+
+pub fn remember(ui: &AppWindow, path: &std::path::Path) {
+    if !ui.get_recents_enabled() {
+        return;
+    }
+    let Ok(path) = std::path::absolute(path) else {
+        return;
+    };
+    let Some(path) = path.to_str() else {
+        return;
+    };
+    if !is_local_recent(path) {
+        return;
+    }
+    let paths = std::iter::once(SharedString::from(path))
+        .chain(
+            ui.get_recent_paths()
+                .iter()
+                .filter(|p| !p.as_str().eq_ignore_ascii_case(path)),
+        )
+        .take(RECENT_LIMIT)
+        .collect();
+    set_recents(ui, paths);
 }

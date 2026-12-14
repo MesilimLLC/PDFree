@@ -9,6 +9,7 @@ use viewer_core::{PageText, PixelTile, SearchHit, TextGlyph, TextRect, TileKey};
 #[derive(Default)]
 pub(crate) struct Reader {
     text: VecDeque<usize>,
+    reading_text: Option<usize>,
     text_cache: HashMap<usize, Arc<PageText>>,
     thumbnails: VecDeque<usize>,
     thumbnail_cache: HashMap<usize, (TileKey, Arc<PixelTile>)>,
@@ -24,6 +25,10 @@ struct Search {
 }
 
 impl Reader {
+    pub fn reading_text(&mut self, page: usize) {
+        self.reading_text = Some(page);
+    }
+
     pub fn text_pages(&mut self, pages: Vec<usize>, count: usize) {
         let pages: Vec<_> = pages
             .into_iter()
@@ -87,7 +92,8 @@ impl Reader {
         can_copy: bool,
         shared: &Shared,
     ) -> Option<Event> {
-        if let Some(page) = self.text.pop_front() {
+        let reading = self.reading_text.take();
+        if let Some(page) = reading.or_else(|| self.text.pop_front()) {
             if let Some(text) = self.text_cache.get(&page) {
                 return Some(Event::Text {
                     document,
@@ -103,7 +109,9 @@ impl Reader {
             return Some(match result {
                 Ok(text) => {
                     let text = Arc::new(text);
-                    self.text_cache.insert(page, text.clone());
+                    if reading.is_none() {
+                        self.text_cache.insert(page, text.clone());
+                    }
                     Event::Text {
                         document,
                         page,
