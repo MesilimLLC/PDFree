@@ -717,9 +717,6 @@ export component AppWindow inherits Window {
     // The field browser works from a whole-document catalog, so a search finds
     // fields on pages that are not loaded. Selecting a row loads and zooms to it.
     in property <[FormBrowserRow]> form-browser-rows;
-    // The field list position in window coordinates. Pointer tests click a row.
-    out property <length> form-browser-list-left: BrowserProbe.left;
-    out property <length> form-browser-list-top: BrowserProbe.top;
     in-out property <string> form-browser-query;
     in-out property <int> form-browser-filter: 0;
     in-out property <int> form-browser-kind: 0;
@@ -1508,17 +1505,7 @@ export component AppWindow inherits Window {
                                     selected(value) => { root.action("form-browser-refresh"); }
                                 }
                             }
-                            if root.form-browser-rows.length > 0: form-browser-list := ScrollView {
-                                property <length> probe-left: self.absolute-position.x;
-                                property <length> probe-top: self.absolute-position.y;
-                                // Read once before layout, so the first layout pass
-                                // reports its position as a change.
-                                init => {
-                                    BrowserProbe.left = self.probe-left;
-                                    BrowserProbe.top = self.probe-top;
-                                }
-                                changed probe-left => { BrowserProbe.left = self.probe-left; }
-                                changed probe-top => { BrowserProbe.top = self.probe-top; }
+                            if root.form-browser-rows.length > 0: ScrollView {
                                 width: 100%;
                                 opacity: root.file-busy ? 0.55 : 1.0;
                                 // Grow with short lists, then scroll. A fixed

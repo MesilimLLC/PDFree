@@ -299,8 +299,9 @@ fn browser_value(copy: &FormText, field: &FormField) -> (String, bool) {
 /// Merge a review scan into the catalog. A complete scan drops fields that it
 /// did not see. A partial scan keeps known fields from unreadable pages. The
 /// caller adds back fields from loaded pages after this merge. A kept known
-/// value can be newer than the scan in one revision, but the first scan after
-/// a new revision reads the document, so its values win.
+/// value can be newer than the scan in one revision. After a revision the
+/// known values are stale, so the first complete scan supplies fresh values;
+/// a partial scan supplies them for the pages it reads.
 fn merge_catalog(
     mut known: BTreeMap<FieldRef, FormField>,
     catalog: &[FormField],
@@ -406,8 +407,11 @@ struct PendingSelection {
     // group name stay distinct after their page loads.
     id: Option<FieldRef>,
     // True when the selection came from the user (click, draw, duplicate)
-    // and should take focus. False for edit restores.
+    // and should reveal its field. False for edit restores.
     reveal: bool,
+    // True when the editor may take keyboard focus. A browser row keeps
+    // focus on the row so the list stays in view.
+    focus: bool,
 }
 
 #[derive(Default)]
@@ -473,10 +477,13 @@ pub(crate) struct Forms {
     field_map_stale: bool,
     // Whole-document fields from the review scan, keyed by field identity.
     // The key keeps radio members apart, and each field keeps its last value.
+    // The catalog outlives one revision: a reload shows the known fields until
+    // the new review scan arrives, so an unloaded page does not drop them.
     browser: BTreeMap<FieldRef, FormField>,
     browser_loaded: bool,
     browser_partial: bool,
-    // The first review scan after a revision change supplies fresh values.
+    // The first complete review scan after a revision change supplies fresh
+    // values; a partial scan leaves the flag set for the pages it missed.
     browser_values_stale: bool,
     // A browser target chosen while a draft was being saved. The exact id
     // makes a name fallback unnecessary. Apply it after the new revision.
@@ -521,16 +528,6 @@ impl State {
         ui.set_has_form(false);
         ui.set_can_edit_forms(false);
     }
-    /// The catalog outlives one revision. A reload shows the known fields
-    /// until the new review scan arrives, so an unloaded page does not drop
-    /// them from the list.
-    fn browser_source(&self) -> Vec<FormField> {
-        if !self.forms.browser.is_empty() || self.forms.browser_loaded {
-            self.forms.browser.values().cloned().collect()
-        } else {
-            self.forms.records.values().flatten().cloned().collect()
-        }
-    }
     /// Copy loaded page records into the catalog. Inserting also keeps a field
     /// that a partial review scan has not listed yet.
     fn remember_values(&mut self) {
@@ -545,7 +542,11 @@ impl State {
         let known = std::mem::take(&mut self.forms.browser);
         let keep_known_values = !self.forms.browser_values_stale;
         self.forms.browser = merge_catalog(known, catalog, complete, keep_known_values);
-        self.forms.browser_values_stale = false;
+        // A partial scan does not read every page, so its values stay stale
+        // until a complete scan supplies the rest.
+        if complete {
+            self.forms.browser_values_stale = false;
+        }
         self.remember_values();
     }
     fn selected_form(&self) -> Option<FormField> {
@@ -641,7 +642,7 @@ impl State {
     fn rebuild_browser(&self, ui: &AppWindow) {
         let locale = crate::i18n::locale_for_index(ui.get_form_locale());
         let copy = crate::i18n::text(locale);
-        let all = self.browser_source();
+        let all: Vec<FormField> = self.forms.browser.values().cloned().collect();
         let total = all.len();
         let mut kind_counts = [0usize; FieldKind::ALL.len()];
         for field in &all {
@@ -827,20 +828,7 @@ impl State {
             widget,
             page: page as usize,
         };
-        let spec = self
-            .forms
-            .browser
-            .get(&id)
-            .map(|field| field.spec.clone())
-            .or_else(|| {
-                self.forms
-                    .records
-                    .values()
-                    .flatten()
-                    .find(|field| field.id == id)
-                    .map(|field| field.spec.clone())
-            });
-        let Some(spec) = spec else {
+        let Some(spec) = self.forms.browser.get(&id).map(|field| field.spec.clone()) else {
             return;
         };
         let loaded = self
@@ -851,7 +839,9 @@ impl State {
             .enumerate()
             .find(|(_, f)| f.id == id);
         if let Some((record_index, _)) = loaded {
-            self.form_select(ui, record_index as i32);
+            // The browser row keeps keyboard focus, so the panel does not
+            // scroll to the editor and the list stays in view.
+            self.form_select_inner(ui, record_index as i32, true, false);
         } else {
             if self.form_commit(ui) {
                 if ui.get_file_busy() {
@@ -866,6 +856,7 @@ impl State {
                 widget: None,
                 id: Some(id),
                 reveal: true,
+                focus: false,
             });
             let copy = crate::i18n::text(crate::i18n::locale_for_index(ui.get_form_locale()));
             self.form_error(
@@ -989,6 +980,7 @@ impl State {
             widget: None,
             id: Some(issue.id),
             reveal: true,
+            focus: true,
         });
         self.navigate(ui, issue.id.page);
         self.forms.wanted.clear();
@@ -1221,6 +1213,7 @@ impl State {
             widget,
             id: None,
             reveal,
+            focus: reveal,
         });
     }
     fn form_submit(&mut self, ui: &AppWindow, edit: FormEdit) {
@@ -1872,9 +1865,9 @@ impl State {
     pub fn form_select(&mut self, ui: &AppWindow, index: i32) {
         // A click or keyboard step reveals its field. Internal restoration
         // after an edit must not move the document or take focus back.
-        self.form_select_inner(ui, index, true);
+        self.form_select_inner(ui, index, true, true);
     }
-    fn form_select_inner(&mut self, ui: &AppWindow, index: i32, reveal: bool) {
+    fn form_select_inner(&mut self, ui: &AppWindow, index: i32, reveal: bool, focus: bool) {
         if ui.get_file_busy() {
             return;
         }
@@ -1908,11 +1901,12 @@ impl State {
             ui.set_form_selected(false);
         }
         self.forms.selected = Some(f.id);
-        // Only an explicit selection may take keyboard focus. If the editor
-        // is created during this update, `init` consumes this flag once.
-        let edit_focus = reveal && ui.get_form_mode() == 1 && f.editable && f.spec.kind.is_text();
+        // Only an explicit selection that wants the editor may take keyboard
+        // focus. A browser row keeps focus on the row. If the editor is
+        // created during this update, `init` consumes this flag once.
+        let edit_focus = focus && ui.get_form_mode() == 1 && f.editable && f.spec.kind.is_text();
         ui.set_form_edit_focus_pending(edit_focus);
-        let value_focus = reveal
+        let value_focus = focus
             && ui.get_form_mode() == 1
             && f.editable
             && matches!(
@@ -2669,8 +2663,8 @@ impl State {
                 ui.set_form_edit_focus_pending(false);
                 // Keep the catalog as the merge base. A partial scan keeps
                 // known fields from unloaded pages; a complete scan drops
-                // removed ones. Its values are stale, so the first new scan
-                // must supply them.
+                // removed ones. Its values are stale until a complete scan
+                // supplies them.
                 self.forms.browser_loaded = false;
                 self.forms.browser_partial = false;
                 self.forms.browser_values_stale = true;
@@ -2684,6 +2678,7 @@ impl State {
                         widget: None,
                         id: Some(id),
                         reveal: true,
+                        focus: false,
                     });
                     self.forms.wanted.clear();
                     self.form_zoom_to(ui, id.page, rect);
@@ -3004,7 +2999,7 @@ impl State {
                     // not keep a pending selection that blocks later actions.
                     self.forms.pending = None;
                     if let Some(index) = index {
-                        self.form_select_inner(ui, index as i32, pending.reveal);
+                        self.form_select_inner(ui, index as i32, pending.reveal, pending.focus);
                     }
                 }
                 self.form_overlays(ui);
@@ -3065,7 +3060,7 @@ impl State {
                     .flatten()
                     .position(|f| Some(f.id) == self.forms.selected && !f.spec.kind.is_text())
                 {
-                    self.form_select_inner(ui, index as i32, false);
+                    self.form_select_inner(ui, index as i32, false, false);
                 }
                 if self.forms.detection_scope.take().is_some() {
                     ui.set_detection_status(message.as_str().into());
@@ -3387,6 +3382,19 @@ mod field_map_tests {
         assert_eq!(complete.len(), 1, "a complete scan drops removed fields");
         assert!(!complete.contains_key(&evicted));
         assert_eq!(complete[&scanned].value.text(), "Old value");
+
+        let partial_fresh = merge_catalog(known.clone(), &scan, false, false);
+        assert_eq!(
+            partial_fresh.len(),
+            2,
+            "a partial scan keeps the missing field"
+        );
+        assert_eq!(partial_fresh[&evicted].value.text(), "Preserved");
+        assert_eq!(
+            partial_fresh[&scanned].value.text(),
+            "New scan value",
+            "a partial scan of a new revision supplies the value it reads"
+        );
 
         let fresh = merge_catalog(known, &scan, true, false);
         assert_eq!(

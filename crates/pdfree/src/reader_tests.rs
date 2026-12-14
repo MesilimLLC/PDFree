@@ -1,5 +1,6 @@
 use super::*;
 use crate::app::new_window;
+use i_slint_backend_testing::ElementHandle;
 use slint::Model;
 use slint::platform::{
     Clipboard, Key, Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent,
@@ -5246,7 +5247,7 @@ fn form_browser_radio_rows_use_field_identity() {
     );
 
     // A real pointer click on the second row must keep that row's identity.
-    // Lay the list out, so the row can be found in window coordinates.
+    // Lay the list out, so the row geometry is current.
     assert_eq!(
         ui.window().scale_factor(),
         1.0,
@@ -5257,26 +5258,22 @@ fn form_browser_radio_rows_use_field_identity() {
     window.draw_if_needed(|renderer| {
         renderer.render(&mut buffer, 1180);
     });
-    // Row heights and spacing match the field list in app.slint. Read the list
-    // position for each click: a selection can change the panel layout.
-    let row_center = |title: &str| {
-        let mut row_top = ui.get_form_browser_list_top();
-        assert!(row_top > 0.0, "the field list must be on screen");
-        for index in 0..ui.get_form_browser_rows().row_count() {
-            let row = ui.get_form_browser_rows().row_data(index).unwrap();
-            let height = if row.kind == 0 { 24.0 } else { 46.0 };
-            if row.kind == 1 && row.title == title {
-                return slint::LogicalPosition::new(
-                    ui.get_form_browser_list_left() + 24.0,
-                    row_top + height / 2.0,
-                );
-            }
-            row_top += height + 2.0;
-        }
-        panic!("the {title} row must be in the list");
+    // Read each row's real geometry from the UI element tree, so app.slint
+    // needs no test-only position properties.
+    let row_center = |title: &str| -> Option<slint::LogicalPosition> {
+        let row = radio_rows(&ui).into_iter().find(|row| row.title == title)?;
+        let label = format!("{}. {}. {}", row.title, row.value, row.detail);
+        let row = ElementHandle::find_by_accessible_label(&ui, &label).next()?;
+        let position = row.absolute_position();
+        let size = row.size();
+        Some(slint::LogicalPosition::new(
+            position.x + size.width / 2.0,
+            position.y + size.height / 2.0,
+        ))
     };
     let click_row = |title: &str| {
-        let click = row_center(title);
+        let click =
+            row_center(title).unwrap_or_else(|| panic!("the {title} row must be in the UI"));
         ui.window().dispatch_event(WindowEvent::PointerPressed {
             position: click,
             button: PointerEventButton::Left,
@@ -5321,24 +5318,7 @@ fn form_browser_radio_rows_use_field_identity() {
     );
 
     // A real pointer click must also switch away from the selected first row.
-    // A selection scrolls the panel to the field editor, so scroll back to the
-    // list, settle the layout, then click.
-    ui.window().dispatch_event(WindowEvent::PointerScrolled {
-        position: slint::LogicalPosition::new(200.0, 400.0),
-        delta_x: 0.0,
-        delta_y: 600.0,
-    });
-    for _ in 0..60 {
-        ui.window().request_redraw();
-        window.draw_if_needed(|renderer| {
-            renderer.render(&mut buffer, 1180);
-        });
-        slint::platform::update_timers_and_animations();
-        if ui.get_form_browser_list_top() > 0.0 {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    // The browser keeps the list in view, so the row is still on screen.
     click_row("Express");
     wait(&mut state.borrow_mut(), &ui, |_, u| {
         u.get_form_selected() && u.get_form_label() == "Express" && selected_rows(u).len() == 1
@@ -5700,11 +5680,15 @@ fn form_language_and_local_number_formats_are_wired() {
     assert_eq!(saved.locale, "es-ES");
 }
 
-#[test]
-fn field_browser_searches_filters_groups_and_zooms_to_a_field() {
+/// Open the office fixture in Prepare Form with the three text fields the
+/// browser tests share. `required_review` marks the fields for the filter
+/// test: Full name and Member 1 · Phone required, Account · Email for review.
+fn browser_three_field_form(
+    required_review: bool,
+) -> (Rc<MinimalSoftwareWindow>, AppWindow, Rc<RefCell<State>>) {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
-        window,
+        window: window.clone(),
         clipboard: Rc::new(RefCell::new(String::new())),
     }))
     .unwrap();
@@ -5729,6 +5713,44 @@ fn field_browser_searches_filters_groups_and_zooms_to_a_field() {
             .borrow_mut()
             .form_browser_select(&weak.upgrade().unwrap(), page, field, widget)
     });
+    state.borrow_mut().open(&ui, fixture("office.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |_, u| u.get_ready());
+    state.borrow_mut().action(&ui, "form-prepare");
+    let field = |page, name: &str, label: &str, top: f32| viewer_core::FieldSpec {
+        page,
+        name: name.into(),
+        label: label.into(),
+        kind: viewer_core::FieldKind::Text,
+        rect: viewer_core::TextRect {
+            left: 40.,
+            top,
+            right: 240.,
+            bottom: top + 26.,
+        },
+        required: required_review && name != "account_email",
+        read_only: false,
+        options: vec![],
+        group: String::new(),
+        review: required_review && name == "account_email",
+        date_format: "YYYY-MM-DD".into(),
+        number_format: "1,234.56".into(),
+        currency: String::new(),
+        decimals: 2,
+    };
+    state.borrow_mut().submit_edit(
+        &ui,
+        pdf_engine::EditCommand::Form(viewer_core::FormEdit::Create(vec![
+            field(0, "full_name", "Full name", 40.),
+            field(0, "account_email", "Account · Email", 90.),
+            field(1, "member_phone", "Member 1 · Phone", 40.),
+        ])),
+    );
+    (window, ui, state)
+}
+
+#[test]
+fn field_browser_searches_filters_groups_and_zooms_to_a_field() {
+    let (_, ui, state) = browser_three_field_form(true);
     let rows = || {
         let model = ui.get_form_browser_rows();
         (0..model.row_count())
@@ -5750,40 +5772,6 @@ fn field_browser_searches_filters_groups_and_zooms_to_a_field() {
     };
     let refresh = || state.borrow_mut().action(&ui, "form-browser-refresh");
 
-    state.borrow_mut().open(&ui, fixture("office.pdf"));
-    wait(&mut state.borrow_mut(), &ui, |_, u| u.get_ready());
-    state.borrow_mut().action(&ui, "form-prepare");
-    let field = |page, name: &str, label: &str, top: f32, required: bool, review: bool| {
-        viewer_core::FieldSpec {
-            page,
-            name: name.into(),
-            label: label.into(),
-            kind: viewer_core::FieldKind::Text,
-            rect: viewer_core::TextRect {
-                left: 40.,
-                top,
-                right: 240.,
-                bottom: top + 26.,
-            },
-            required,
-            read_only: false,
-            options: vec![],
-            group: String::new(),
-            review,
-            date_format: "YYYY-MM-DD".into(),
-            number_format: "1,234.56".into(),
-            currency: String::new(),
-            decimals: 2,
-        }
-    };
-    state.borrow_mut().submit_edit(
-        &ui,
-        pdf_engine::EditCommand::Form(viewer_core::FormEdit::Create(vec![
-            field(0, "full_name", "Full name", 40., true, false),
-            field(0, "account_email", "Account · Email", 90., false, true),
-            field(1, "member_phone", "Member 1 · Phone", 40., true, false),
-        ])),
-    );
     wait(&mut state.borrow_mut(), &ui, |s, u| {
         !u.get_file_busy() && s.forms.records.values().flatten().count() == 0
     });
@@ -6145,58 +6133,7 @@ fn field_browser_searches_filters_groups_and_zooms_to_a_field() {
 
 #[test]
 fn browser_keeps_catalog_fields_when_a_new_revision_starts() {
-    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(TestPlatform {
-        window,
-        clipboard: Rc::new(RefCell::new(String::new())),
-    }))
-    .unwrap();
-    let ui = new_window().unwrap();
-    ui.window().set_size(slint::LogicalSize::new(1180., 850.));
-    ui.show().unwrap();
-    let state = Rc::new(RefCell::new(State::new(
-        Trace::new(Instant::now(), None).unwrap(),
-        false,
-    )));
-    let callback = state.clone();
-    let weak = ui.as_weak();
-    ui.on_action(move |action| {
-        callback
-            .borrow_mut()
-            .action(&weak.upgrade().unwrap(), action.as_str())
-    });
-    state.borrow_mut().open(&ui, fixture("office.pdf"));
-    wait(&mut state.borrow_mut(), &ui, |_, u| u.get_ready());
-    state.borrow_mut().action(&ui, "form-prepare");
-    let field = |page, name: &str, label: &str, top: f32| viewer_core::FieldSpec {
-        page,
-        name: name.into(),
-        label: label.into(),
-        kind: viewer_core::FieldKind::Text,
-        rect: viewer_core::TextRect {
-            left: 40.,
-            top,
-            right: 240.,
-            bottom: top + 26.,
-        },
-        required: false,
-        read_only: false,
-        options: vec![],
-        group: String::new(),
-        review: false,
-        date_format: "YYYY-MM-DD".into(),
-        number_format: "1,234.56".into(),
-        currency: String::new(),
-        decimals: 2,
-    };
-    state.borrow_mut().submit_edit(
-        &ui,
-        pdf_engine::EditCommand::Form(viewer_core::FormEdit::Create(vec![
-            field(0, "full_name", "Full name", 40.),
-            field(0, "account_email", "Account · Email", 90.),
-            field(1, "member_phone", "Member 1 · Phone", 40.),
-        ])),
-    );
+    let (_, ui, state) = browser_three_field_form(false);
     wait(&mut state.borrow_mut(), &ui, |s, u| {
         !u.get_file_busy()
             && s.forms.records.values().flatten().count() == 3
@@ -6232,7 +6169,7 @@ fn browser_keeps_catalog_fields_when_a_new_revision_starts() {
             has_form: true,
             can_edit: true,
             signed: false,
-            pages: 1,
+            pages: 2,
             first_page: viewer_core::PageSize {
                 width: 612.,
                 height: 792.,
@@ -6263,6 +6200,106 @@ fn browser_keeps_catalog_fields_when_a_new_revision_starts() {
 }
 
 #[test]
+fn browser_selects_an_unloaded_field_after_saving_a_draft() {
+    let (window, ui, state) = browser_three_field_form(false);
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy()
+            && s.forms.records.values().flatten().count() == 3
+            && u.get_form_browser_summary() == "3 fields"
+    });
+    let rows = || {
+        let model = ui.get_form_browser_rows();
+        (0..model.row_count())
+            .filter_map(|i| model.row_data(i))
+            .filter(|row| row.kind == 1)
+            .collect::<Vec<_>>()
+    };
+
+    // Select the field that will hold the changed draft.
+    let phone = rows()
+        .into_iter()
+        .find(|row| row.name == "member_phone")
+        .expect("the page-1 field row");
+    ui.invoke_form_browser_select(phone.page, phone.field, phone.widget);
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_form_selected() && u.get_form_name() == "member_phone"
+    });
+    // The stored value is still blank, so the draft is a real change.
+    assert!(phone.blank, "the draft must differ from the stored value");
+    ui.set_form_value("Draft phone".into());
+
+    // The target field is on a page that is no longer loaded.
+    state.borrow_mut().form_refresh(&ui, &[1]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&0)
+    });
+    state.borrow_mut().action(&ui, "form-browser-refresh");
+    let target = rows()
+        .into_iter()
+        .find(|row| row.name == "full_name")
+        .expect("the unloaded target row");
+    assert_eq!(target.page, 0);
+
+    // The click starts the draft save and holds the target. The target row
+    // must be selected once its page arrives.
+    ui.invoke_form_browser_select(target.page, target.field, target.widget);
+    assert!(ui.get_file_busy(), "the changed draft must start a save");
+    // The target waits for its page and must not be selected before then.
+    assert!(
+        !rows()
+            .iter()
+            .any(|row| row.selected && row.name == "full_name"),
+        "the unloaded target must not be selected before its page arrives"
+    );
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        s.forms.records.contains_key(&0)
+            && u.get_form_selected()
+            && u.get_form_name() == "full_name"
+    });
+    assert_eq!(state.borrow().viewport.current_page, 0);
+    state.borrow_mut().action(&ui, "form-browser-refresh");
+    let selected = rows()
+        .into_iter()
+        .filter(|row| row.selected)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        selected.len(),
+        1,
+        "only the target row must be selected: {selected:#?}"
+    );
+    assert_eq!(selected[0].name, "full_name");
+
+    // The post-save selection must keep the list in view, not scroll the
+    // panel to the editor. Settle any focus scroll before the check.
+    let mut buffer = vec![slint::Rgb8Pixel::default(); 1180 * 850];
+    for _ in 0..20 {
+        ui.window().request_redraw();
+        window.draw_if_needed(|renderer| {
+            renderer.render(&mut buffer, 1180);
+        });
+        slint::platform::update_timers_and_animations();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let label = format!("{}. {}. {}", target.title, target.value, target.detail);
+    let row = ElementHandle::find_by_accessible_label(&ui, &label)
+        .next()
+        .expect("the target row must be in the UI");
+    let top = row.absolute_position().y;
+    let bottom = top + row.size().height;
+    assert!(
+        top >= 0.0 && bottom <= ui.window().size().height as f32,
+        "the target row must stay in view: {top}..{bottom}"
+    );
+
+    // The draft itself reached the document, so the save was not dropped.
+    wait(&mut state.borrow_mut(), &ui, |_, _| {
+        rows()
+            .iter()
+            .any(|row| row.name == "member_phone" && row.value == "Draft phone")
+    });
+}
+
+#[test]
 fn browser_shows_a_prefilled_field_after_its_page_is_unloaded() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -6286,22 +6323,19 @@ fn browser_shows_a_prefilled_field_after_its_page_is_unloaded() {
     // Prepare Form shows the existing prefilled field without detection.
     state.borrow_mut().action(&ui, "form-prepare");
     state.borrow_mut().form_refresh(&ui, &[0, 1]);
+    let value_row = |ui: &AppWindow| {
+        (0..ui.get_form_browser_rows().row_count())
+            .filter_map(|i| ui.get_form_browser_rows().row_data(i))
+            .find(|row| row.kind == 1 && row.name == "shared_name")
+    };
     wait(&mut state.borrow_mut(), &ui, |s, u| {
         u.get_form_mode() == 1
             && !u.get_file_busy()
             && !u.get_form_browser_summary().contains("Loading fields")
             && s.forms.records.contains_key(&0)
-            && (0..u.get_form_browser_rows().row_count())
-                .filter_map(|i| u.get_form_browser_rows().row_data(i))
-                .any(|row| row.kind == 1 && row.name == "shared_name")
+            && value_row(u).is_some()
     });
-    let value_row = |ui: &AppWindow| {
-        (0..ui.get_form_browser_rows().row_count())
-            .filter_map(|i| ui.get_form_browser_rows().row_data(i))
-            .find(|row| row.kind == 1 && row.name == "shared_name")
-            .expect("the prefilled field row")
-    };
-    let loaded = value_row(&ui);
+    let loaded = value_row(&ui).expect("the prefilled field row");
     assert!(!loaded.blank, "the PDF value must not start blank");
     assert_eq!(loaded.value, "Preserved café");
     assert_eq!(loaded.page, 0, "the fixture field is on page 0");
@@ -6313,8 +6347,7 @@ fn browser_shows_a_prefilled_field_after_its_page_is_unloaded() {
         !s.forms.records.contains_key(&0) && s.forms.records.contains_key(&1)
     });
     state.borrow_mut().action(&ui, "form-browser-refresh");
-    assert!(!state.borrow().forms.records.contains_key(&0));
-    let unloaded = value_row(&ui);
+    let unloaded = value_row(&ui).expect("the prefilled field row");
     assert!(
         !unloaded.blank,
         "an unloaded page must not turn a real value into Blank"
