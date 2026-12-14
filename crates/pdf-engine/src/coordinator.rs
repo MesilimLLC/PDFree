@@ -1,4 +1,5 @@
 use crate::backend::{DisplayListBackend, DocumentBackend};
+use crate::detection_cache::{DiskCache, PageResults};
 use crate::{DocumentInfo, EngineError, Event, FileAction, FileCommandAction, Shared, raster};
 use crossbeam_channel::{Receiver, Sender, bounded};
 use mupdf::{
@@ -7,6 +8,7 @@ use mupdf::{
 };
 use std::{
     collections::{HashMap, HashSet},
+    path::PathBuf,
     sync::{Arc, atomic::Ordering},
     thread,
     time::{Duration, Instant},
@@ -26,9 +28,14 @@ struct Completed {
     pixels: Option<Result<PixelTile, EngineError>>,
     elapsed: Duration,
 }
-type PageResults = HashMap<usize, Vec<viewer_core::DetectedField>>;
-type DetectionCache = HashMap<[u8; 32], PageResults>;
-type PendingDetectionCache = Option<(u64, [u8; 32], PageResults)>;
+// Results depend on the source bytes and the OCR model used to read them.
+type DetectionCacheKey = ([u8; 32], &'static str);
+type DetectionCache = HashMap<DetectionCacheKey, PageResults>;
+type PendingDetectionCache = Option<(u64, DetectionCacheKey, PageResults)>;
+
+fn cache_language(language: &str) -> &'static str {
+    if language == "spa" { "spa" } else { "eng" }
+}
 
 fn emit(shared: &Shared, events: &Sender<Event>, mut event: Event) -> bool {
     loop {
@@ -122,30 +129,92 @@ fn check_scan_event(
     None
 }
 
+const CACHE_PAGE_BYTES: usize = 48;
+const CACHE_FIELD_BYTES: usize = 128;
+
+/// A conservative estimate of the heap used by one cached page. Page pixels
+/// and OCR text are not stored, so field descriptions are the only large part.
+fn estimated_page_bytes(fields: &[viewer_core::DetectedField]) -> usize {
+    fields.iter().fold(CACHE_PAGE_BYTES, |total, field| {
+        let spec = &field.spec;
+        let options = spec
+            .options
+            .iter()
+            .map(|option| option.len() + std::mem::size_of::<String>())
+            .sum::<usize>();
+        total
+            + CACHE_FIELD_BYTES
+            + spec.name.len()
+            + spec.label.len()
+            + options
+            + spec.group.len()
+            + spec.date_format.len()
+            + spec.number_format.len()
+            + spec.currency.len()
+    })
+}
+
 fn remember_pages(
     cache: &mut DetectionCache,
-    order: &mut std::collections::VecDeque<[u8; 32]>,
-    digest: [u8; 32],
+    order: &mut std::collections::VecDeque<DetectionCacheKey>,
+    key: DetectionCacheKey,
     fresh: &PageResults,
 ) {
-    if !cache.contains_key(&digest) {
+    let limit = crate::constants::DETECTION_CACHE_FILE_BYTES as usize;
+    if !cache.contains_key(&key) {
         while cache.len() >= crate::constants::DETECTION_CACHE_FILES {
             let Some(old) = order.pop_front() else {
                 break;
             };
             cache.remove(&old);
         }
-        order.push_back(digest);
+        order.push_back(key);
     }
-    let pages = cache.entry(digest).or_default();
+    let pages = cache.entry(key).or_default();
     for (page, fields) in fresh {
         if !pages.contains_key(page)
             && pages.len() >= crate::constants::DETECTION_CACHE_PAGES
-            && let Some(old) = pages.keys().next().copied()
+            && let Some(old) = pages.keys().copied().min()
         {
             pages.remove(&old);
         }
         pages.insert(*page, fields.clone());
+    }
+    // Keep one source inside the memory budget. The lowest page numbers go
+    // first, so a later run still reuses the end of a very large document.
+    let mut bytes = pages
+        .values()
+        .map(|fields| estimated_page_bytes(fields))
+        .sum::<usize>();
+    if bytes > limit {
+        let mut by_page = pages.keys().copied().collect::<Vec<_>>();
+        by_page.sort_unstable();
+        for page in by_page {
+            if bytes <= limit {
+                break;
+            }
+            if let Some(fields) = pages.remove(&page) {
+                bytes = bytes.saturating_sub(estimated_page_bytes(&fields));
+            }
+        }
+    }
+}
+
+fn remember_and_store(
+    cache: &mut DetectionCache,
+    order: &mut std::collections::VecDeque<DetectionCacheKey>,
+    disk: Option<&DiskCache>,
+    key: DetectionCacheKey,
+    fresh: &PageResults,
+) {
+    if fresh.is_empty() {
+        return;
+    }
+    remember_pages(cache, order, key, fresh);
+    if let Some(disk) = disk
+        && let Some(pages) = cache.get(&key)
+    {
+        disk.store(&key.0, key.1, pages);
     }
 }
 
@@ -272,7 +341,13 @@ fn append_value_fields(scan: &mut ValuesScan, fields: Vec<viewer_core::FormField
     }
 }
 
-pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>, workers: usize) {
+pub(super) fn run(
+    shared: Arc<Shared>,
+    wake: Receiver<()>,
+    events: Sender<Event>,
+    workers: usize,
+    cache_dir: Option<PathBuf>,
+) {
     let (jobs, job_rx) = bounded::<Job>(workers);
     let (completed, results) = bounded::<Completed>(workers);
     let mut threads = Vec::new();
@@ -319,11 +394,13 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
     drop(completed);
     drop(job_rx);
     let mut document: Option<PdfDocument> = None;
-    let mut detection: Option<crate::detection::Detection> = None;
+    let mut detection: Option<crate::detection::DetectionRun> = None;
     let mut detection_done: Option<(u64, usize, Vec<usize>, usize)> = None;
     let mut detection_cache = DetectionCache::new();
     let mut detection_cache_order = std::collections::VecDeque::new();
     let mut pending_detection_cache: PendingDetectionCache = None;
+    let disk_cache = cache_dir.map(DiskCache::new);
+    let mut clear_detection_cache = false;
     let mut can_copy = false;
     let mut journal: Option<viewer_core::SnapshotHistory> = None;
     let mut content: u64 = 0;
@@ -369,6 +446,46 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
         }
         if desired.form_values.is_some() {
             pending_values = desired.form_values;
+        }
+        if desired.clear_detection_cache {
+            clear_detection_cache = true;
+        }
+        // Wait for an active detection and its field edit to finish, and do
+        // not clear ahead of a detection command that is already waiting. The
+        // clear flag stays set until the command runs, so its results are also
+        // removed.
+        let queued_detection = desired
+            .file
+            .as_ref()
+            .is_some_and(|command| matches!(&command.action, FileCommandAction::Detect { .. }));
+        if clear_detection_cache
+            && detection.is_none()
+            && detection_done.is_none()
+            && pending_detection_cache.is_none()
+            && !queued_detection
+        {
+            detection_cache.clear();
+            detection_cache_order.clear();
+            let (files, bytes, error) = match disk_cache.as_ref().map(DiskCache::clear) {
+                Some(Ok(report)) => (
+                    report.files,
+                    report.bytes,
+                    (report.failed > 0)
+                        .then(|| format!("Could not remove {} cached files.", report.failed)),
+                ),
+                Some(Err(error)) => (0, 0, Some(error)),
+                None => (0, 0, None),
+            };
+            clear_detection_cache = false;
+            emit(
+                &shared,
+                &events,
+                Event::DetectionCacheCleared {
+                    files,
+                    bytes,
+                    error,
+                },
+            );
         }
         if let Some(open) = desired.open {
             if detection.take().is_some() {
@@ -554,6 +671,7 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                 revision,
                 generation,
                 pages,
+                language,
             } = &command.action
             {
                 let result = (|| {
@@ -579,21 +697,42 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                     // Cached results describe the source bytes. An edited
                     // in-memory revision must always be scanned again.
                     let cached = if *revision == 0 {
-                        revision_zero_stamp
+                        let key = revision_zero_stamp
                             .as_ref()
-                            .and_then(|stamp| detection_cache.get(&stamp.digest()))
-                            .cloned()
-                            .unwrap_or_default()
+                            .map(|stamp| (stamp.digest(), cache_language(language)));
+                        match key {
+                            Some(key) => {
+                                if let Some(cached) = detection_cache.get(&key) {
+                                    cached.clone()
+                                } else {
+                                    let cached = disk_cache
+                                        .as_ref()
+                                        .map(|disk| disk.load(&key.0, key.1))
+                                        .unwrap_or_default();
+                                    if !cached.is_empty() {
+                                        remember_pages(
+                                            &mut detection_cache,
+                                            &mut detection_cache_order,
+                                            key,
+                                            &cached,
+                                        );
+                                    }
+                                    cached
+                                }
+                            }
+                            None => HashMap::new(),
+                        }
                     } else {
                         HashMap::new()
                     };
                     Ok::<_, String>(
-                        crate::detection::Detection::new(
+                        crate::detection::DetectionRun::new(
                             command.document,
                             *revision,
                             command.operation,
                             *generation,
                             pages.clone(),
+                            language.clone(),
                         )?
                         .with_cache(cached),
                     )
@@ -677,17 +816,18 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                         shared.file_busy.store(false, Ordering::Release);
                         let h = journal.as_ref().unwrap();
                         let detection_summary = detection_done.take();
-                        if let Some((operation, digest, fresh)) = pending_detection_cache.take()
+                        if let Some((operation, key, fresh)) = pending_detection_cache.take()
                             && detection_summary
                                 .as_ref()
                                 .is_some_and(|(summary_operation, ..)| {
                                     *summary_operation == operation
                                 })
                         {
-                            remember_pages(
+                            remember_and_store(
                                 &mut detection_cache,
                                 &mut detection_cache_order,
-                                digest,
+                                disk_cache.as_ref(),
+                                key,
                                 &fresh,
                             );
                         }
@@ -1091,7 +1231,7 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
             {
                 job.cancel();
             }
-            let previous = job.processed;
+            let previous = job.processed();
             match job.advance(doc) {
                 Ok(true) => {
                     let mut job = detection.take().unwrap();
@@ -1106,18 +1246,22 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                     let count = job.found.len();
                     let cached_pages = job.cached_pages;
                     let cache_pages = if job.revision == 0 {
-                        revision_zero_stamp
-                            .as_ref()
-                            .map(|stamp| (stamp.digest(), std::mem::take(&mut job.fresh)))
+                        revision_zero_stamp.as_ref().map(|stamp| {
+                            (
+                                (stamp.digest(), cache_language(&job.language)),
+                                std::mem::take(&mut job.fresh),
+                            )
+                        })
                     } else {
                         None
                     };
                     if count == 0 {
-                        if let Some((digest, fresh)) = cache_pages {
-                            remember_pages(
+                        if let Some((key, fresh)) = cache_pages {
+                            remember_and_store(
                                 &mut detection_cache,
                                 &mut detection_cache_order,
-                                digest,
+                                disk_cache.as_ref(),
+                                key,
                                 &fresh,
                             );
                         }
@@ -1134,8 +1278,8 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                             },
                         );
                     } else {
-                        if let Some((digest, fresh)) = cache_pages {
-                            pending_detection_cache = Some((job.operation, digest, fresh));
+                        if let Some((key, fresh)) = cache_pages {
+                            pending_detection_cache = Some((job.operation, key, fresh));
                         }
                         detection_done = Some((job.operation, count, review_pages, cached_pages));
                         shared.desired.lock().unwrap().file = Some(crate::FileCommand {
@@ -1154,14 +1298,14 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                     }
                 }
                 Ok(false) => {
-                    if job.processed != previous {
+                    if job.processed() != previous {
                         emit(
                             &shared,
                             &events,
                             Event::DetectionProgress {
                                 document: job.document,
                                 operation: job.operation,
-                                processed: job.processed,
+                                processed: job.processed(),
                                 total: job.total,
                             },
                         );
@@ -1174,10 +1318,11 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                     if job.revision == 0
                         && let Some(stamp) = revision_zero_stamp.as_ref()
                     {
-                        remember_pages(
+                        remember_and_store(
                             &mut detection_cache,
                             &mut detection_cache_order,
-                            stamp.digest(),
+                            disk_cache.as_ref(),
+                            (stamp.digest(), cache_language(&job.language)),
                             &job.fresh,
                         );
                     }
@@ -1754,6 +1899,85 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cached_field(page: usize) -> viewer_core::DetectedField {
+        let rect = viewer_core::TextRect {
+            left: 10.,
+            top: 20.,
+            right: 110.,
+            bottom: 40.,
+        };
+        viewer_core::DetectedField {
+            spec: viewer_core::FieldSpec {
+                page,
+                name: format!("field_{page}"),
+                label: "x".repeat(4096),
+                kind: viewer_core::FieldKind::Text,
+                rect,
+                required: false,
+                read_only: false,
+                options: vec!["One".into()],
+                group: String::new(),
+                review: false,
+                date_format: "YYYY-MM-DD".into(),
+                number_format: "1,234.56".into(),
+                currency: "USD".into(),
+                decimals: 2,
+            },
+            confidence: viewer_core::DetectionConfidence {
+                score: 0.5,
+                origin: rect,
+            },
+        }
+    }
+
+    #[test]
+    fn large_source_keeps_all_pages_and_the_memory_limit_evicts_old_pages() {
+        let key = ([2u8; 32], "eng");
+        let mut cache = DetectionCache::new();
+        let mut order = std::collections::VecDeque::new();
+        let large = (0..1_000).map(|page| (page, Vec::new())).collect();
+        remember_pages(&mut cache, &mut order, key, &large);
+        let pages = cache.get(&key).expect("cached source");
+        assert_eq!(pages.len(), 1_000, "a 1,000-page source must stay cached");
+        assert!(pages.contains_key(&999));
+
+        // The byte budget, not the page cap, must bound a source that cannot
+        // fit. The newest pages stay, so a later run scans the least data.
+        let mut cache = DetectionCache::new();
+        let mut order = std::collections::VecDeque::new();
+        let dense = (0..1_000)
+            .map(|page| (page, vec![cached_field(page), cached_field(page)]))
+            .collect::<PageResults>();
+        let limit = crate::constants::DETECTION_CACHE_FILE_BYTES as usize;
+        let before = dense
+            .values()
+            .map(|fields| estimated_page_bytes(fields))
+            .sum::<usize>();
+        assert!(before > limit, "the test source must exceed the limit");
+        remember_pages(&mut cache, &mut order, key, &dense);
+        let pages = cache.get(&key).expect("cached source");
+        assert!(pages.len() < 1_000, "the memory limit must remove pages");
+        assert!(!pages.contains_key(&0), "the oldest pages must go first");
+        assert!(pages.contains_key(&999), "the newest pages must stay");
+        assert!(
+            pages
+                .values()
+                .map(|fields| estimated_page_bytes(fields))
+                .sum::<usize>()
+                <= limit
+        );
+    }
+
+    #[test]
+    fn an_empty_scan_does_not_create_a_cache_entry() {
+        let key = ([3u8; 32], "eng");
+        let mut cache = DetectionCache::new();
+        let mut order = std::collections::VecDeque::new();
+        remember_and_store(&mut cache, &mut order, None, key, &PageResults::new());
+        assert!(!cache.contains_key(&key));
+        assert!(order.is_empty());
+    }
 
     #[test]
     fn a_scan_at_an_old_revision_reports_stale_progress_without_reading_more_pages() {

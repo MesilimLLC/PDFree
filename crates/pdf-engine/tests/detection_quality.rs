@@ -39,21 +39,57 @@ fn fixture_parameters(index: usize) -> (usize, u32) {
     };
     (category, shift)
 }
-fn fixture(index: usize) -> (PathBuf, Vec<(TextRect, FieldKind)>) {
-    if index == 144 {
-        let (path, truth, _) = weak_caption_scan_case();
-        return (path, truth);
-    }
-    if index == 145 {
-        let (path, truth, _) = weak_caption_radio_scan_case();
-        return (path, truth);
-    }
-    let (category, shift) = fixture_parameters(index);
-    // Keep the authored layout on the page for every index. The reserved
-    // indices use a separate shift range from the development fixtures.
-    let shift = shift as f32;
-    let height = 620.;
-    let width = 440.;
+const FORM_WIDTH: f32 = 440.;
+const FORM_HEIGHT: f32 = 620.;
+const CROP_MARGIN: f32 = 50.;
+const SHIFTED_OPTION_LEFT: f32 = 240.;
+const SHIFTED_OPTION_TOP: f32 = 195.;
+const SHIFTED_OPTION_SIZE: f32 = 14.;
+const SHIFTED_OPTION_GAP: f32 = 40.;
+const SHIFTED_SCAN_OFFSET: (f32, f32) = (4., 3.);
+/// Geometry for one scanned side-by-side square Yes/No form.
+#[derive(Clone, Copy)]
+struct HorizontalScanCase {
+    left: f32,
+    top: f32,
+    size: f32,
+    // Distance between the left edges of the two options.
+    stride: f32,
+    heading_left: f32,
+    heading_top: f32,
+    scan_offset: (f32, f32),
+    stem: &'static str,
+    context: &'static str,
+}
+const HORIZONTAL_SCAN_CASES: [HorizontalScanCase; 2] = [
+    HorizontalScanCase {
+        left: 60.,
+        top: 120.,
+        size: 12.,
+        stride: 120.,
+        heading_left: 20.,
+        heading_top: 82.,
+        scan_offset: (0., 0.),
+        stem: "option-group-horizontal",
+        context: "horizontal scan",
+    },
+    HorizontalScanCase {
+        left: 90.,
+        top: 150.,
+        size: 16.,
+        stride: 100.,
+        heading_left: 100.,
+        heading_top: 125.,
+        scan_offset: (6., 5.),
+        stem: "option-group-horizontal-wide",
+        context: "shifted wide scan",
+    },
+];
+
+/// The authored seven-field layout at one of four vertical shifts.
+fn standard_form(shift: f32) -> (PdfDocument, Vec<(TextRect, FieldKind)>) {
+    let height = FORM_HEIGHT;
+    let width = FORM_WIDTH;
     let mut pdf = text_page(width, height);
     let mut text = "0.8 w ".to_string();
     let mut truth = vec![];
@@ -156,6 +192,385 @@ fn fixture(index: usize) -> (PathBuf, Vec<(TextRect, FieldKind)>) {
         }
     }
     set_content(&mut pdf, &text);
+    (pdf, truth)
+}
+
+/// A native held-out form with square Yes/No controls under a select-one
+/// heading and a signature line. The heading must group the squares, while the
+/// signature caption must make the line a visual slot.
+fn option_group_signature_form() -> (PdfDocument, Vec<(TextRect, FieldKind)>) {
+    let (width, height) = (FORM_WIDTH, FORM_HEIGHT);
+    let mut pdf = text_page(width, height);
+    let mut text = "0.8 w ".to_string();
+    let mut truth = vec![];
+    let name = TextRect {
+        left: 150.,
+        top: 50.,
+        right: 390.,
+        bottom: 74.,
+    };
+    truth.push((name, FieldKind::Text));
+    text.push_str(&format!(
+        "BT /F1 11 Tf 20 {} Td (Name:) Tj ET 150 {} 240 24 re S ",
+        height - 64.,
+        height - name.bottom
+    ));
+    let notes = TextRect {
+        left: 150.,
+        top: 105.,
+        right: 390.,
+        bottom: 175.,
+    };
+    truth.push((notes, FieldKind::Multiline));
+    text.push_str(&format!(
+        "BT /F1 11 Tf 20 {} Td (Notes:) Tj ET 150 {} 240 70 re S ",
+        height - 121.,
+        height - notes.bottom
+    ));
+    text.push_str(&format!(
+        "BT /F1 11 Tf 20 {} Td (Select one:) Tj ET ",
+        height - 222.
+    ));
+    for (top, label) in [(240., "Yes"), (275., "No")] {
+        let box_rect = TextRect {
+            left: 150.,
+            top,
+            right: 162.,
+            bottom: top + 12.,
+        };
+        truth.push((box_rect, FieldKind::Radio));
+        text.push_str(&format!(
+            "150 {} 12 12 re S BT /F1 11 Tf 170 {} Td ({label}) Tj ET ",
+            height - top - 12.,
+            height - top - 10.
+        ));
+    }
+    let line = 340.;
+    truth.push((
+        TextRect {
+            left: 150.,
+            top: line - 18.,
+            right: 390.,
+            bottom: line - 1.,
+        },
+        FieldKind::VisualSignature,
+    ));
+    text.push_str(&format!(
+        "150 {} m 390 {} l S BT /F1 11 Tf 20 {} Td (Signature:) Tj ET ",
+        height - line,
+        height - line,
+        height - line + 1.
+    ));
+    set_content(&mut pdf, &text);
+    (pdf, truth)
+}
+
+/// A scanned copy of the square Yes/No option form. The scan must preserve
+/// both controls and their select-one heading.
+fn option_group_scan_case() -> (PathBuf, Vec<(TextRect, FieldKind)>) {
+    let (pdf, truth) = option_group_signature_form();
+    (
+        save_scanned(pdf, FORM_WIDTH, FORM_HEIGHT, "option-group"),
+        truth,
+    )
+}
+
+/// A second scanned square Yes/No form. The options sit in a right-hand
+/// column, use larger squares, and have a wider gap than the native layout.
+/// The scan image also has a small horizontal and vertical offset. Grouping
+/// and box positions must not depend on the native layout or place.
+fn option_group_scan_shift_case() -> (PathBuf, Vec<(TextRect, FieldKind)>) {
+    let (width, height) = (FORM_WIDTH, FORM_HEIGHT);
+    let mut pdf = text_page(width, height);
+    let mut text = "0.8 w ".to_string();
+    let mut truth = vec![];
+    let name = TextRect {
+        left: 120.,
+        top: 60.,
+        right: 360.,
+        bottom: 84.,
+    };
+    truth.push((name, FieldKind::Text));
+    text.push_str(&format!(
+        "BT /F1 11 Tf 20 {} Td (Name:) Tj ET 120 {} 240 24 re S ",
+        height - 74.,
+        height - name.bottom
+    ));
+    let notes = TextRect {
+        left: 120.,
+        top: 90.,
+        right: 360.,
+        bottom: 160.,
+    };
+    truth.push((notes, FieldKind::Multiline));
+    text.push_str(&format!(
+        "BT /F1 11 Tf 20 {} Td (Notes:) Tj ET 120 {} 240 70 re S ",
+        height - 106.,
+        height - notes.bottom
+    ));
+    text.push_str(&format!(
+        "BT /F1 11 Tf 210 {} Td (Select one:) Tj ET ",
+        height - 180.
+    ));
+    for (index, label) in ["Yes", "No"].into_iter().enumerate() {
+        let top = SHIFTED_OPTION_TOP + index as f32 * SHIFTED_OPTION_GAP;
+        let box_rect = TextRect {
+            left: SHIFTED_OPTION_LEFT,
+            top,
+            right: SHIFTED_OPTION_LEFT + SHIFTED_OPTION_SIZE,
+            bottom: top + SHIFTED_OPTION_SIZE,
+        };
+        truth.push((box_rect, FieldKind::Radio));
+        text.push_str(&format!(
+            "{left} {bottom} {size} {size} re S BT /F1 11 Tf {label_left} {label_top} Td ({label}) Tj ET ",
+            left = SHIFTED_OPTION_LEFT,
+            bottom = height - box_rect.bottom,
+            size = SHIFTED_OPTION_SIZE,
+            label_left = SHIFTED_OPTION_LEFT + 20.,
+            label_top = height - top - 12.
+        ));
+    }
+    set_content(&mut pdf, &text);
+    let (shift_x, shift_y) = SHIFTED_SCAN_OFFSET;
+    let path = save_scanned_at(pdf, width, height, shift_x, shift_y, "option-group-shift");
+    for (rect, _) in &mut truth {
+        rect.left += shift_x;
+        rect.right += shift_x;
+        rect.top -= shift_y;
+        rect.bottom -= shift_y;
+    }
+    (path, truth)
+}
+
+impl HorizontalScanCase {
+    /// Build the scanned form. The same select-one heading must group the
+    /// options horizontally, and OCR must keep the two short labels apart.
+    fn fixture(self) -> (PathBuf, Vec<(TextRect, FieldKind)>) {
+        let (width, height) = (FORM_WIDTH, FORM_HEIGHT);
+        let mut pdf = text_page(width, height);
+        let mut text = "0.8 w ".to_string();
+        let mut truth = vec![];
+        text.push_str(&format!(
+            "BT /F1 11 Tf {} {} Td (Select one:) Tj ET ",
+            self.heading_left,
+            height - self.heading_top
+        ));
+        for (index, label) in ["Yes", "No"].into_iter().enumerate() {
+            let left = self.left + index as f32 * self.stride;
+            let box_rect = TextRect {
+                left,
+                top: self.top,
+                right: left + self.size,
+                bottom: self.top + self.size,
+            };
+            truth.push((box_rect, FieldKind::Radio));
+            text.push_str(&format!(
+                "{left} {bottom} {size} {size} re S BT /F1 11 Tf {label_left} {label_top} Td ({label}) Tj ET ",
+                bottom = height - box_rect.bottom,
+                size = self.size,
+                label_left = left + self.size + 6.,
+                label_top = height - self.top - 10.
+            ));
+        }
+        let notes = TextRect {
+            left: self.left,
+            top: 500.,
+            right: 380.,
+            bottom: 570.,
+        };
+        truth.push((notes, FieldKind::Multiline));
+        text.push_str(&format!(
+            "BT /F1 11 Tf 20 {} Td (Notes) Tj ET {} {} {} {} re S ",
+            height - 512.,
+            notes.left,
+            height - notes.bottom,
+            notes.right - notes.left,
+            notes.bottom - notes.top
+        ));
+        set_content(&mut pdf, &text);
+        let path = save_scanned_at(
+            pdf,
+            width,
+            height,
+            self.scan_offset.0,
+            self.scan_offset.1,
+            self.stem,
+        );
+        for (rect, _) in &mut truth {
+            rect.left += self.scan_offset.0;
+            rect.right += self.scan_offset.0;
+            rect.top -= self.scan_offset.1;
+            rect.bottom -= self.scan_offset.1;
+        }
+        (path, truth)
+    }
+
+    /// Check grouping, separate labels, row alignment, box size, gap, and the
+    /// authored place after the scan offset.
+    fn check(self, fields: &[viewer_core::FormField], truth: &[(TextRect, FieldKind)]) {
+        assert_eq!(fields.len(), truth.len(), "{}: {fields:#?}", self.context);
+        assert_yes_no_square_group(fields, self.context);
+        assert_option_boxes_match(fields, truth, self.context);
+        let mut radios = fields
+            .iter()
+            .filter(|field| field.spec.kind == FieldKind::Radio)
+            .collect::<Vec<_>>();
+        radios.sort_by(|a, b| a.spec.rect.left.total_cmp(&b.spec.rect.left));
+        assert!(
+            (radios[0].spec.rect.top - radios[1].spec.rect.top).abs() <= 1.5,
+            "{}: the side-by-side options must share one row: {radios:#?}",
+            self.context
+        );
+        assert!(
+            radios[1].spec.rect.left - radios[0].spec.rect.right >= 8.,
+            "{}: the side-by-side options must keep a horizontal gap: {radios:#?}",
+            self.context
+        );
+        assert!(
+            radios[0].spec.rect.right - radios[0].spec.rect.left >= self.size - 2.,
+            "{}: the squares must keep the authored size: {radios:#?}",
+            self.context
+        );
+        let expected_left = self.left + self.scan_offset.0;
+        let expected_top = self.top - self.scan_offset.1;
+        assert!(
+            (radios[0].spec.rect.left - expected_left).abs() <= 1.5
+                && (radios[0].spec.rect.top - expected_top).abs() <= 1.5,
+            "{}: the first option must keep the authored place plus the scan offset: {radios:#?}",
+            self.context
+        );
+        assert_eq!(radios[0].spec.label, "Yes", "{radios:#?}");
+        assert_eq!(radios[1].spec.label, "No", "{radios:#?}");
+    }
+}
+
+/// A scanned page that stores the form sideways and uses `/Rotate`, pads it
+/// and uses `/CropBox`, or does both, so the visible page is still the standard
+/// layout.
+fn scan_transform_case(index: usize) -> (PathBuf, Vec<(TextRect, FieldKind)>) {
+    let (source, truth) = standard_form(0.);
+    let pix = source
+        .load_page(0)
+        .unwrap()
+        .to_pixmap(
+            &Matrix::new_scale(3., 3.),
+            &Colorspace::device_rgb(),
+            false,
+            false,
+        )
+        .unwrap();
+    let image = Image::from_pixmap(&pix).unwrap();
+    let (size, content, rotate, crop, stem) = match index {
+        146 => (
+            (FORM_HEIGHT, FORM_WIDTH),
+            format!("q 0 {FORM_WIDTH} -{FORM_HEIGHT} 0 {FORM_HEIGHT} 0 cm /Scan Do Q"),
+            90,
+            None,
+            "rotated-clockwise",
+        ),
+        147 => (
+            (FORM_HEIGHT, FORM_WIDTH),
+            format!("q 0 -{FORM_WIDTH} {FORM_HEIGHT} 0 0 {FORM_WIDTH} cm /Scan Do Q"),
+            270,
+            None,
+            "rotated-counterclockwise",
+        ),
+        148 => (
+            (
+                FORM_WIDTH + CROP_MARGIN * 2.,
+                FORM_HEIGHT + CROP_MARGIN * 2.,
+            ),
+            format!("q {FORM_WIDTH} 0 0 {FORM_HEIGHT} {CROP_MARGIN} {CROP_MARGIN} cm /Scan Do Q"),
+            0,
+            Some(format!(
+                "[{CROP_MARGIN} {CROP_MARGIN} {} {}]",
+                CROP_MARGIN + FORM_WIDTH,
+                CROP_MARGIN + FORM_HEIGHT
+            )),
+            "crop-box",
+        ),
+        150 => (
+            (
+                FORM_HEIGHT + CROP_MARGIN * 2.,
+                FORM_WIDTH + CROP_MARGIN * 2.,
+            ),
+            format!(
+                "q 0 {FORM_WIDTH} -{FORM_HEIGHT} 0 {} {CROP_MARGIN} cm /Scan Do Q",
+                FORM_HEIGHT + CROP_MARGIN
+            ),
+            90,
+            Some(format!(
+                "[{CROP_MARGIN} {CROP_MARGIN} {} {}]",
+                CROP_MARGIN + FORM_HEIGHT,
+                CROP_MARGIN + FORM_WIDTH
+            )),
+            "rotated-crop-box",
+        ),
+        _ => unreachable!("only the rotated and cropped held-out cases"),
+    };
+    let mut scan = PdfDocument::new();
+    scan.new_page(size).unwrap();
+    let image = scan.add_image(&image).unwrap();
+    let mut x = scan.new_dict().unwrap();
+    x.dict_put("Scan", image).unwrap();
+    let mut resources = scan.new_dict().unwrap();
+    resources.dict_put("XObject", x).unwrap();
+    let stream = scan
+        .add_stream(
+            &Buffer::from_bytes(content.as_bytes()).unwrap(),
+            None,
+            false,
+        )
+        .unwrap();
+    let rotated = scan.new_int(rotate).unwrap();
+    let cropped = crop.map(|crop| scan.new_object_from_str(&crop).unwrap());
+    let mut page = scan.find_page(0).unwrap();
+    page.dict_put("Resources", resources).unwrap();
+    page.dict_put("Contents", stream).unwrap();
+    if rotate != 0 {
+        page.dict_put("Rotate", rotated).unwrap();
+    }
+    if let Some(cropped) = cropped {
+        page.dict_put("CropBox", cropped).unwrap();
+    }
+    let path = temp_pdf(&format!("held-out-{stem}"));
+    scan.save(path.to_str().unwrap()).unwrap();
+    (path, truth)
+}
+
+fn fixture(index: usize) -> (PathBuf, Vec<(TextRect, FieldKind)>) {
+    if index == 144 {
+        let (path, truth, _) = weak_caption_scan_case();
+        return (path, truth);
+    }
+    if index == 145 {
+        let (path, truth, _) = weak_caption_radio_scan_case();
+        return (path, truth);
+    }
+    if (146..=148).contains(&index) || index == 150 {
+        return scan_transform_case(index);
+    }
+    if index == 149 {
+        let (pdf, truth) = option_group_signature_form();
+        let path = temp_pdf("held-out-option-group-signature");
+        pdf.save(path.to_str().unwrap()).unwrap();
+        return (path, truth);
+    }
+    if index == 151 {
+        return option_group_scan_case();
+    }
+    if index == 152 {
+        return option_group_scan_shift_case();
+    }
+    if index == 153 {
+        return HORIZONTAL_SCAN_CASES[0].fixture();
+    }
+    if index == 154 {
+        return HORIZONTAL_SCAN_CASES[1].fixture();
+    }
+
+    let (category, shift) = fixture_parameters(index);
+    let (mut pdf, mut truth) = standard_form(shift as f32);
     if category != 0 {
         let pix = pdf
             .load_page(0)
@@ -205,13 +620,13 @@ fn fixture(index: usize) -> (PathBuf, Vec<(TextRect, FieldKind)>) {
         }
         let image = Image::from_bytes(&encoded).unwrap();
         let mut scan = PdfDocument::new();
-        scan.new_page((width, height)).unwrap();
+        scan.new_page((FORM_WIDTH, FORM_HEIGHT)).unwrap();
         let image = scan.add_image(&image).unwrap();
         let mut x = scan.new_dict().unwrap();
         x.dict_put("Scan", image).unwrap();
         let mut resources = scan.new_dict().unwrap();
         resources.dict_put("XObject", x).unwrap();
-        let mut content = format!("q {width} 0 0 {height} 0 0 cm /Scan Do Q ");
+        let mut content = format!("q {FORM_WIDTH} 0 0 {FORM_HEIGHT} 0 0 cm /Scan Do Q ");
         if category == 5 {
             let font = scan
                 .new_object_from_str("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
@@ -234,7 +649,7 @@ fn fixture(index: usize) -> (PathBuf, Vec<(TextRect, FieldKind)>) {
         p.dict_put("Contents", stream).unwrap();
         pdf = scan;
         for (r, _) in &mut truth {
-            *r = transform(*r, angle, width / 2., height / 2.);
+            *r = transform(*r, angle, FORM_WIDTH / 2., FORM_HEIGHT / 2.);
         }
     }
     // Rust tests run in parallel in one process, so a pid and case index
@@ -286,6 +701,18 @@ fn write_circle(text: &mut String, r: TextRect, height: f32) {
 
 /// Render one authored page into a scanned image on a new PDF page.
 fn save_scanned(pdf: PdfDocument, width: f32, height: f32, stem: &str) -> PathBuf {
+    save_scanned_at(pdf, width, height, 0., 0., stem)
+}
+
+/// Render a scanned page with the image shifted by `x` and `y` points.
+fn save_scanned_at(
+    pdf: PdfDocument,
+    width: f32,
+    height: f32,
+    offset_x: f32,
+    offset_y: f32,
+    stem: &str,
+) -> PathBuf {
     let pix = pdf
         .load_page(0)
         .unwrap()
@@ -300,11 +727,11 @@ fn save_scanned(pdf: PdfDocument, width: f32, height: f32, stem: &str) -> PathBu
     let mut scan = PdfDocument::new();
     scan.new_page((width, height)).unwrap();
     let image = scan.add_image(&image).unwrap();
-    let mut x = scan.new_dict().unwrap();
-    x.dict_put("Scan", image).unwrap();
+    let mut xobjects = scan.new_dict().unwrap();
+    xobjects.dict_put("Scan", image).unwrap();
     let mut scan_resources = scan.new_dict().unwrap();
-    scan_resources.dict_put("XObject", x).unwrap();
-    let content = format!("q {width} 0 0 {height} 0 0 cm /Scan Do Q ");
+    scan_resources.dict_put("XObject", xobjects).unwrap();
+    let content = format!("q {width} 0 0 {height} {offset_x} {offset_y} cm /Scan Do Q ");
     let stream = scan
         .add_stream(
             &Buffer::from_bytes(content.as_bytes()).unwrap(),
@@ -589,6 +1016,53 @@ fn two_row_variant() -> PathBuf {
     let path = temp_pdf("two-row");
     pdf.save(path.to_str().unwrap()).unwrap();
     path
+}
+
+fn assert_yes_no_square_group(fields: &[viewer_core::FormField], context: &str) {
+    let radios = fields
+        .iter()
+        .filter(|field| field.spec.kind == FieldKind::Radio)
+        .collect::<Vec<_>>();
+    assert_eq!(radios.len(), 2, "{context}: {fields:#?}");
+    assert_eq!(radios[0].spec.group, radios[1].spec.group);
+    assert!(!radios[0].spec.group.is_empty());
+    assert!(
+        radios.iter().all(|field| field.spec.review),
+        "{context}: square option members must stay in review: {fields:#?}"
+    );
+    for label in ["Yes", "No"] {
+        assert!(
+            radios.iter().any(|field| field.spec.label == label),
+            "{context}: missing square option {label}: {fields:#?}"
+        );
+    }
+}
+
+/// Every expected radio box must keep its place within 1.5 points.
+#[track_caller]
+fn assert_option_boxes_match(
+    fields: &[viewer_core::FormField],
+    truth: &[(TextRect, FieldKind)],
+    context: &str,
+) {
+    for (rect, kind) in truth.iter().filter(|(_, kind)| *kind == FieldKind::Radio) {
+        let field = fields
+            .iter()
+            .find(|field| field.spec.kind == *kind && iou(field.spec.rect, *rect) >= 0.85)
+            .unwrap_or_else(|| panic!("{context} option box moved: {rect:?}: {fields:#?}"));
+        for (edge, got, want) in [
+            ("left", field.spec.rect.left, rect.left),
+            ("top", field.spec.rect.top, rect.top),
+            ("right", field.spec.rect.right, rect.right),
+            ("bottom", field.spec.rect.bottom, rect.bottom),
+        ] {
+            assert!(
+                (got - want).abs() <= 1.5,
+                "{context} option {edge} moved by {:.2} pt: {field:#?}",
+                (got - want).abs()
+            );
+        }
+    }
 }
 
 fn iou(a: TextRect, b: TextRect) -> f32 {
@@ -943,6 +1417,180 @@ fn held_out_scan_keeps_radio_circles_under_a_weak_caption() {
 }
 
 #[test]
+fn held_out_scan_keeps_square_yes_no_option_group() {
+    let (path, truth) = fixture(151);
+    let fields = detect_page(&path, 0);
+    assert_eq!(fields.len(), truth.len(), "{fields:#?}");
+    assert_yes_no_square_group(&fields, "scanned");
+    assert_option_boxes_match(&fields, &truth, "scanned");
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn held_out_shifted_scan_keeps_new_square_option_layout() {
+    let (path, truth) = fixture(152);
+    let fields = detect_page(&path, 0);
+    assert_eq!(fields.len(), truth.len(), "{fields:#?}");
+    assert_yes_no_square_group(&fields, "shifted scan");
+    let mut radios = fields
+        .iter()
+        .filter(|field| field.spec.kind == FieldKind::Radio)
+        .collect::<Vec<_>>();
+    radios.sort_by(|a, b| a.spec.rect.top.total_cmp(&b.spec.rect.top));
+    assert!(
+        (radios[0].spec.rect.left - radios[1].spec.rect.left).abs() <= 1.5,
+        "the shifted options must stay in one column: {radios:#?}"
+    );
+    assert!(
+        radios[1].spec.rect.top - radios[0].spec.rect.top >= 24.,
+        "the shifted options must keep their wider gap: {radios:#?}"
+    );
+    let expected_left = SHIFTED_OPTION_LEFT + SHIFTED_SCAN_OFFSET.0;
+    let expected_top = SHIFTED_OPTION_TOP - SHIFTED_SCAN_OFFSET.1;
+    assert!(
+        (radios[0].spec.rect.left - expected_left).abs() <= 1.5
+            && (radios[0].spec.rect.top - expected_top).abs() <= 1.5,
+        "the first option must keep the authored place plus the scan offset: {radios:#?}"
+    );
+    assert_eq!(radios[0].spec.label, "Yes", "{radios:#?}");
+    assert_eq!(radios[1].spec.label, "No", "{radios:#?}");
+    assert!(
+        (radios[0].spec.rect.left - radios[1].spec.rect.left).abs() <= 1.5,
+        "the shifted options must stay in one column: {radios:#?}"
+    );
+    assert!(
+        radios[1].spec.rect.top - radios[0].spec.rect.top >= 24.,
+        "the shifted options must keep their wider gap: {radios:#?}"
+    );
+    assert_option_boxes_match(&fields, &truth, "shifted");
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn held_out_horizontal_scan_keeps_side_by_side_option_group() {
+    let (path, truth) = fixture(153);
+    let fields = detect_page(&path, 0);
+    HORIZONTAL_SCAN_CASES[0].check(&fields, &truth);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn held_out_shifted_wide_scan_keeps_side_by_side_option_group() {
+    let (path, truth) = fixture(154);
+    let fields = detect_page(&path, 0);
+    HORIZONTAL_SCAN_CASES[1].check(&fields, &truth);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn held_out_square_option_group_and_signature_are_marked() {
+    let (path, truth) = fixture(149);
+    let fields = detect_page(&path, 0);
+    assert_eq!(fields.len(), truth.len(), "{fields:#?}");
+    assert_yes_no_square_group(&fields, "native");
+    let signature = fields
+        .iter()
+        .find(|field| field.spec.kind == FieldKind::VisualSignature)
+        .unwrap_or_else(|| panic!("the signature line is missing: {fields:#?}"));
+    assert_eq!(signature.spec.label, "Signature");
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn held_out_rotated_and_cropped_scans_keep_every_box_in_place() {
+    for index in [146, 147, 148, 150] {
+        let (path, truth) = fixture(index);
+        let native = PdfDocument::open(path.to_str().unwrap()).unwrap();
+        let page = native.load_pdf_page(0).unwrap();
+        let bounds = page.bounds().unwrap();
+        let rotation = page.rotation().unwrap();
+        let expected_rotation = match index {
+            146 | 150 => 90,
+            147 => 270,
+            _ => 0,
+        };
+        assert_eq!(rotation, expected_rotation, "case {index}: page rotation");
+        assert!(
+            (bounds.width() - FORM_WIDTH).abs() < 0.01
+                && (bounds.height() - FORM_HEIGHT).abs() < 0.01,
+            "case {index}: the visible page must be the standard form size: {}x{}",
+            bounds.width(),
+            bounds.height()
+        );
+        if matches!(index, 148 | 150) {
+            let (media_width, media_height) = if index == 150 {
+                (FORM_HEIGHT, FORM_WIDTH)
+            } else {
+                (FORM_WIDTH, FORM_HEIGHT)
+            };
+            let media = page.media_box().unwrap();
+            assert!(
+                (media.width() - (media_width + CROP_MARGIN * 2.)).abs() < 0.01
+                    && (media.height() - (media_height + CROP_MARGIN * 2.)).abs() < 0.01,
+                "case {index}: the MediaBox must hold the margins: {}x{}",
+                media.width(),
+                media.height()
+            );
+            let crop = page.crop_box().unwrap();
+            if index == 148 {
+                assert!(
+                    (crop.x0 - CROP_MARGIN).abs() < 0.01
+                        && (crop.y0 - CROP_MARGIN).abs() < 0.01
+                        && (crop.x1 - (CROP_MARGIN + FORM_WIDTH)).abs() < 0.01
+                        && (crop.y1 - (CROP_MARGIN + FORM_HEIGHT)).abs() < 0.01,
+                    "case {index}: the CropBox must trim the margins: ({}, {}, {}, {})",
+                    crop.x0,
+                    crop.y0,
+                    crop.x1,
+                    crop.y1
+                );
+            } else {
+                assert!(
+                    (crop.x0 - CROP_MARGIN).abs() < 0.01
+                        && (crop.y1 - (media.height() - CROP_MARGIN)).abs() < 0.01
+                        && (crop.width() - FORM_WIDTH).abs() < 0.01
+                        && (crop.height() - FORM_HEIGHT).abs() < 0.01,
+                    "case {index}: the rotated CropBox must keep its 50-point offset and form size: ({}, {}, {}, {})",
+                    crop.x0,
+                    crop.y0,
+                    crop.x1,
+                    crop.y1
+                );
+            }
+        }
+        drop(page);
+        drop(native);
+
+        let fields = detect_page(&path, 0);
+        assert_eq!(fields.len(), truth.len(), "case {index}: {fields:#?}");
+        for (rect, kind) in &truth {
+            let best = fields
+                .iter()
+                .max_by(|a, b| iou(a.spec.rect, *rect).total_cmp(&iou(b.spec.rect, *rect)))
+                .expect("a detected field");
+            assert!(
+                iou(best.spec.rect, *rect) >= 0.85,
+                "case {index}: the box for {rect:?} moved: {best:#?}"
+            );
+            for (edge, got, want) in [
+                ("left", best.spec.rect.left, rect.left),
+                ("top", best.spec.rect.top, rect.top),
+                ("right", best.spec.rect.right, rect.right),
+                ("bottom", best.spec.rect.bottom, rect.bottom),
+            ] {
+                assert!(
+                    (got - want).abs() <= 1.5,
+                    "case {index}: the {edge} edge moved by {:.2} pt: {best:#?}",
+                    (got - want).abs()
+                );
+            }
+            assert_eq!(best.spec.kind, *kind, "case {index}: {best:#?}");
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
 fn held_out_english_forms_meet_detection_precision_and_recall_gate() {
     let mut true_positive = 0;
     let mut predicted = 0;
@@ -965,7 +1613,7 @@ fn held_out_english_forms_meet_detection_precision_and_recall_gate() {
                 .map(|v| v.parse::<usize>().unwrap())
                 .collect::<Vec<_>>()
         })
-        .unwrap_or_else(|| (120..146).collect());
+        .unwrap_or_else(|| (120..155).collect());
     for index in indices.iter().copied() {
         let (path, truth) = fixture(index);
         let e = Engine::spawn(1);
@@ -1069,6 +1717,15 @@ fn held_out_english_forms_meet_detection_precision_and_recall_gate() {
         let category = match index {
             144 => "weak_caption_checkbox_scan",
             145 => "weak_caption_radio_scan",
+            146 => "rotated_clockwise_scan",
+            147 => "rotated_counterclockwise_scan",
+            148 => "crop_box_scan",
+            149 => "square_option_group_signature",
+            150 => "rotated_crop_box_scan",
+            151 => "square_option_group_scan",
+            152 => "shifted_square_option_group_scan",
+            153 => "horizontal_square_option_group_scan",
+            154 => "shifted_wide_square_option_group_scan",
             _ => [
                 "native",
                 "scan",

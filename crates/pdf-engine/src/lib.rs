@@ -3,6 +3,7 @@ mod backend;
 mod constants;
 mod coordinator;
 mod detection;
+mod detection_cache;
 mod digital_signatures;
 mod editing;
 mod files;
@@ -115,6 +116,7 @@ enum FileCommandAction {
         revision: u64,
         generation: u64,
         pages: Vec<usize>,
+        language: String,
     },
     Edit {
         revision: u64,
@@ -197,6 +199,13 @@ pub enum Event {
         review_pages: Vec<usize>,
         /// Pages answered from unchanged-file cache instead of a new scan.
         cached_pages: usize,
+    },
+    /// The session and disk detection caches were cleared.
+    DetectionCacheCleared {
+        files: usize,
+        bytes: u64,
+        /// Why some files could not be removed, if any.
+        error: Option<String>,
     },
     Forms {
         document: u64,
@@ -373,6 +382,7 @@ struct Desired {
     search: Option<(u64, u64, String)>,
     notes: Option<(u64, Vec<usize>)>,
     file: Option<FileCommand>,
+    clear_detection_cache: bool,
 }
 
 struct Shared {
@@ -411,7 +421,15 @@ pub struct Engine {
 }
 
 impl Engine {
+    /// Start the engine without a disk detection cache. Used by tests and by
+    /// callers that only want the session cache.
     pub fn spawn(workers: usize) -> Self {
+        Self::spawn_with_detection_cache(workers, None)
+    }
+
+    /// Start the engine with page results cached under `cache_dir`. The
+    /// directory is dedicated to this cache; other files there are ignored.
+    pub fn spawn_with_detection_cache(workers: usize, cache_dir: Option<PathBuf>) -> Self {
         let shared = Arc::new(Shared {
             content: AtomicU64::new(0),
             detect_cancel: AtomicBool::new(false),
@@ -429,7 +447,7 @@ impl Engine {
         let owner = shared.clone();
         let thread = thread::Builder::new()
             .name("pdf-coordinator".into())
-            .spawn(move || coordinator::run(owner, receive, send, workers.clamp(1, 4)))
+            .spawn(move || coordinator::run(owner, receive, send, workers.clamp(1, 4), cache_dir))
             .expect("create PDF coordinator");
         Self {
             shared,
@@ -474,6 +492,10 @@ impl Engine {
         self.shared.generation.store(generation, Ordering::Release);
         if path.is_some() {
             self.shared.active.store(true, Ordering::Release);
+            // A new document starts without a cancelled detection from the
+            // previous document. The cancel flag only guards the run that
+            // was active when the user requested it.
+            self.shared.detect_cancel.store(false, Ordering::Release);
         }
         desired.open = Some(Open {
             document,
@@ -598,6 +620,18 @@ impl Engine {
         generation: u64,
         pages: Vec<usize>,
     ) -> bool {
+        self.detect_fields_in(document, revision, operation, generation, pages, "eng")
+    }
+    /// Detect fields with the OCR model for `language` ("eng" or "spa").
+    pub fn detect_fields_in(
+        &self,
+        document: u64,
+        revision: u64,
+        operation: u64,
+        generation: u64,
+        pages: Vec<usize>,
+        language: &str,
+    ) -> bool {
         self.file(FileCommand {
             document,
             operation,
@@ -605,11 +639,18 @@ impl Engine {
                 revision,
                 generation,
                 pages,
+                language: language.into(),
             },
         })
     }
     pub fn cancel_detection(&self) {
         self.shared.detect_cancel.store(true, Ordering::Release);
+        let _ = self.wake.try_send(());
+    }
+    /// Remove cached detection pages from memory and disk. The result arrives
+    /// as `Event::DetectionCacheCleared`. A running detection finishes first.
+    pub fn clear_detection_cache(&self) {
+        self.shared.desired.lock().unwrap().clear_detection_cache = true;
         let _ = self.wake.try_send(());
     }
     pub fn sign(
@@ -836,7 +877,7 @@ mod request_tests {
         assert!(!engine.shared.current_document(1));
         let shared = engine.shared.clone();
         engine.thread = Some(thread::spawn(move || {
-            coordinator::run(shared, receive, send, 1)
+            coordinator::run(shared, receive, send, 1, None)
         }));
         assert!(matches!(
             engine.events.recv_timeout(Duration::from_secs(5)).unwrap(),

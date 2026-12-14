@@ -3,7 +3,7 @@ use mupdf::{
     Buffer, Rect,
     pdf::{PdfDocument, PdfObject, Permission, WidgetType},
 };
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use viewer_core::{FieldKind, FieldRef, FieldSpec, FormEdit, FormField, FormValue, TextRect};
 type Result<T> = std::result::Result<T, String>;
 fn err(e: impl std::fmt::Display) -> String {
@@ -1153,6 +1153,15 @@ fn refresh_widgets(doc: &mut PdfDocument, fields: &[(i32, FieldKind)]) -> Result
     }
     Ok(())
 }
+fn clear_review(doc: &mut PdfDocument, id: FieldRef) -> Result<usize> {
+    let f = locate(doc, id)?;
+    if !f.authorable {
+        return Err("This field cannot be changed.".into());
+    }
+    let mut o = doc.new_indirect(id.widget, 0).map_err(err)?;
+    put_int(doc, &mut o, "PDFreeReview", 0)?;
+    Ok(f.spec.page)
+}
 pub(crate) fn apply(doc: &mut PdfDocument, edit: &FormEdit) -> Result<usize> {
     ensure_writable(doc)?;
     match edit {
@@ -1270,14 +1279,27 @@ pub(crate) fn apply(doc: &mut PdfDocument, edit: &FormEdit) -> Result<usize> {
             refresh_widgets(doc, &touched)?;
             Ok(page)
         }
-        FormEdit::Confirm(id) => {
-            let f = locate(doc, *id)?;
-            if !f.authorable {
-                return Err("This field cannot be changed.".into());
+        FormEdit::Confirm(id) => clear_review(doc, *id),
+        FormEdit::ConfirmAll(ids) => {
+            let ids = ids
+                .iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>();
+            if ids.is_empty() {
+                return Err("There are no fields to confirm.".into());
             }
-            let mut o = doc.new_indirect(id.widget, 0).map_err(err)?;
-            put_int(doc, &mut o, "PDFreeReview", 0)?;
-            Ok(f.spec.page)
+            if ids.len() > crate::constants::MAX_SHEET_FIELDS {
+                return Err(format!(
+                    "Confirm at most {} fields at a time.",
+                    crate::constants::MAX_SHEET_FIELDS
+                ));
+            }
+            // One command clears every mark, so the batch is one undo step.
+            let mut page = 0;
+            for id in ids {
+                page = clear_review(doc, id)?;
+            }
+            Ok(page)
         }
         FormEdit::Update { id, spec } => {
             let f = locate(doc, *id)?;
@@ -1454,93 +1476,117 @@ pub(crate) fn apply(doc: &mut PdfDocument, edit: &FormEdit) -> Result<usize> {
             Ok(spec.page)
         }
         FormEdit::Delete(id) => {
-            let f = locate(doc, *id)?;
-            if !f.authorable {
-                return Err("Only simple editable fields can be deleted.".into());
-            }
-            suppress(doc, &f)?;
-            if f.spec.kind == FieldKind::Radio {
-                let mut parent = doc.new_indirect(id.field, 0).map_err(err)?;
-                let mut kids = parent
-                    .get_dict("Kids")
-                    .map_err(err)?
-                    .ok_or("Invalid radio group")?;
-                for i in (0..kids.len().map_err(err)?).rev() {
-                    if kids
-                        .get_array(i as i32)
-                        .map_err(err)?
-                        .ok_or("Invalid radio member")?
-                        .as_indirect()
-                        .map_err(err)?
-                        == id.widget
-                    {
-                        kids.array_delete(i as i32).map_err(err)?;
-                    }
-                }
-                if f.value.text() == f.export_value {
-                    put_name(doc, &mut parent, "V", "Off")?;
-                    for i in 0..kids.len().map_err(err)? {
-                        let mut k = kids
-                            .get_array(i as i32)
-                            .map_err(err)?
-                            .ok_or("Invalid radio member")?;
-                        put_name(doc, &mut k, "AS", "Off")?;
-                    }
-                }
-                parent
-                    .dict_put("Kids", kids.try_clone().map_err(err)?)
-                    .map_err(err)?;
-                if kids.len().map_err(err)? == 0 {
-                    remove_root_field(doc, id.field)?;
-                }
-                crate::visual_signatures::delete(doc, &f)?;
-                regenerate(doc)?;
-                return Ok(f.spec.page);
-            }
-            if f.spec.kind == FieldKind::VisualSignature {
-                crate::visual_signatures::delete(doc, &f)?;
-                return Ok(f.spec.page);
-            }
-            let mut form = font_resources(doc)?;
-            let mut fields = form
-                .get_dict("Fields")
-                .map_err(err)?
-                .ok_or("Missing fields")?;
-            for i in (0..fields.len().map_err(err)?).rev() {
-                if fields
-                    .get_array(i as i32)
-                    .map_err(err)?
-                    .ok_or("Invalid field")?
-                    .as_indirect()
-                    .map_err(err)?
-                    == id.field
-                {
-                    fields.array_delete(i as i32).map_err(err)?;
-                }
-            }
-            form.dict_put("Fields", fields).map_err(err)?;
-            let mut p = doc.find_page(f.spec.page as i32).map_err(err)?;
-            let mut annots = p
-                .get_dict("Annots")
-                .map_err(err)?
-                .ok_or("Missing page annotations")?;
-            for i in (0..annots.len().map_err(err)?).rev() {
-                if annots
-                    .get_array(i as i32)
-                    .map_err(err)?
-                    .ok_or("Invalid annotation")?
-                    .as_indirect()
-                    .map_err(err)?
-                    == id.widget
-                {
-                    annots.array_delete(i as i32).map_err(err)?;
-                }
-            }
-            p.dict_put("Annots", annots).map_err(err)?;
+            let page = delete_field(doc, *id)?;
             regenerate(doc)?;
-            Ok(f.spec.page)
+            Ok(page)
+        }
+        FormEdit::DeleteMany(ids) => {
+            let ids = ids.iter().copied().collect::<BTreeSet<_>>();
+            if ids.is_empty() {
+                return Err("Select one or more fields to delete.".into());
+            }
+            if ids.len() > crate::constants::MAX_SHEET_FIELDS {
+                return Err(format!(
+                    "Delete at most {} fields at a time.",
+                    crate::constants::MAX_SHEET_FIELDS
+                ));
+            }
+            // One command deletes the whole selection, so it is one undo step.
+            let mut page = 0;
+            for id in ids {
+                page = delete_field(doc, id)?;
+            }
+            // One regeneration for the whole batch, not one per field.
+            regenerate(doc)?;
+            Ok(page)
         }
     }
+}
+
+fn delete_field(doc: &mut PdfDocument, id: FieldRef) -> Result<usize> {
+    let f = locate(doc, id)?;
+    if !f.authorable {
+        return Err("Only simple editable fields can be deleted.".into());
+    }
+    suppress(doc, &f)?;
+    if f.spec.kind == FieldKind::Radio {
+        let mut parent = doc.new_indirect(id.field, 0).map_err(err)?;
+        let mut kids = parent
+            .get_dict("Kids")
+            .map_err(err)?
+            .ok_or("Invalid radio group")?;
+        for i in (0..kids.len().map_err(err)?).rev() {
+            if kids
+                .get_array(i as i32)
+                .map_err(err)?
+                .ok_or("Invalid radio member")?
+                .as_indirect()
+                .map_err(err)?
+                == id.widget
+            {
+                kids.array_delete(i as i32).map_err(err)?;
+            }
+        }
+        if f.value.text() == f.export_value {
+            put_name(doc, &mut parent, "V", "Off")?;
+            for i in 0..kids.len().map_err(err)? {
+                let mut k = kids
+                    .get_array(i as i32)
+                    .map_err(err)?
+                    .ok_or("Invalid radio member")?;
+                put_name(doc, &mut k, "AS", "Off")?;
+            }
+        }
+        parent
+            .dict_put("Kids", kids.try_clone().map_err(err)?)
+            .map_err(err)?;
+        if kids.len().map_err(err)? == 0 {
+            remove_root_field(doc, id.field)?;
+        }
+        crate::visual_signatures::delete(doc, &f)?;
+        return Ok(f.spec.page);
+    }
+    if f.spec.kind == FieldKind::VisualSignature {
+        crate::visual_signatures::delete(doc, &f)?;
+        return Ok(f.spec.page);
+    }
+    let mut form = font_resources(doc)?;
+    let mut fields = form
+        .get_dict("Fields")
+        .map_err(err)?
+        .ok_or("Missing fields")?;
+    for i in (0..fields.len().map_err(err)?).rev() {
+        if fields
+            .get_array(i as i32)
+            .map_err(err)?
+            .ok_or("Invalid field")?
+            .as_indirect()
+            .map_err(err)?
+            == id.field
+        {
+            fields.array_delete(i as i32).map_err(err)?;
+        }
+    }
+    form.dict_put("Fields", fields).map_err(err)?;
+    let mut p = doc.find_page(f.spec.page as i32).map_err(err)?;
+    let mut annots = p
+        .get_dict("Annots")
+        .map_err(err)?
+        .ok_or("Missing page annotations")?;
+    for i in (0..annots.len().map_err(err)?).rev() {
+        if annots
+            .get_array(i as i32)
+            .map_err(err)?
+            .ok_or("Invalid annotation")?
+            .as_indirect()
+            .map_err(err)?
+            == id.widget
+        {
+            annots.array_delete(i as i32).map_err(err)?;
+        }
+    }
+    p.dict_put("Annots", annots).map_err(err)?;
+    Ok(f.spec.page)
 }
 fn appearances(doc: &PdfDocument, id: FieldRef) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
     let widget = doc.new_indirect(id.widget, 0).map_err(err)?;
