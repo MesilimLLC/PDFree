@@ -112,7 +112,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // anything so dropping multiple files cannot replace the active document.
     let drops = Rc::new(RefCell::new(Vec::<PathBuf>::new()));
     let drop_paths = drops.clone();
-    ui.window().on_winit_window_event(move |_, event| {
+    let input_ui = ui.as_weak();
+    ui.window().on_winit_window_event(move |window, event| {
+        use slint::winit_030::winit::event::ElementState;
+        if matches!(event, WindowEvent::Resized(_))
+            && let Some(ui) = input_ui.upgrade()
+            && let Some(maximized) = window.with_winit_window(|window| window.is_maximized())
+        {
+            ui.set_window_maximized(maximized);
+        }
+        if matches!(
+            event,
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                ..
+            } | WindowEvent::MouseWheel { .. }
+                | WindowEvent::Touch(_)
+                | WindowEvent::Resized(_)
+                | WindowEvent::ScaleFactorChanged { .. }
+                | WindowEvent::DroppedFile(_)
+        ) && let Some(ui) = input_ui.upgrade()
+            && ui.get_zoom_preview_active()
+        {
+            ui.set_zoom_preview_active(false);
+        }
         if let WindowEvent::DroppedFile(path) = event {
             let mut batch = drop_paths.borrow_mut();
             if batch.len() < 2 {
@@ -122,6 +145,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         EventResult::Propagate
     });
+    let caption_ui = ui.as_weak();
+    let caption_state = state.clone();
+    let caption_trace = trace.clone();
+    ui.on_caption_action(move |action| {
+        caption_trace.event(
+            "caption_action",
+            serde_json::json!({"action": action.as_str()}),
+        );
+        let Some(ui) = caption_ui.upgrade() else {
+            return;
+        };
+        if action == "close" {
+            if caption_state.borrow_mut().request_close(&ui) {
+                let _ = ui.hide();
+                let _ = slint::quit_event_loop();
+            }
+            return;
+        }
+        ui.window()
+            .with_winit_window(|window| match action.as_str() {
+                "minimize" => window.set_minimized(true),
+                "maximize" => {
+                    let maximized = !window.is_maximized();
+                    window.set_maximized(maximized);
+                    ui.set_window_maximized(maximized);
+                }
+                "drag" => {
+                    let _ = window.drag_window();
+                }
+                _ => {}
+            });
+    });
     let (dialog_send, dialog_receive) = std::sync::mpsc::sync_channel(1);
     let timer_dialog_send = dialog_send.clone();
     let action_state = state.clone();
@@ -130,6 +185,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let Some(ui) = action_ui.upgrade() else {
             return;
         };
+        if ui.get_motion_settings_visible() {
+            return;
+        }
         if action == "certificate-select" {
             if action_state.borrow().dialog_open
                 || !action_state.borrow().certificate_can_import(&ui)

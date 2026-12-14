@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-11-22T00:00:00Z",
+  "generatedAt": "2026-12-12T12:09:46Z",
   "title": "Design System: PDFree",
   "extensions": {
     "colorMeta": {
@@ -15,14 +15,22 @@
       "display": { "displayName": "Display", "purpose": "Empty-state heading when no document is open." },
       "title": { "displayName": "Title", "purpose": "Panel headings such as Form, Bookmarks and Pages." },
       "dialog-title": { "displayName": "Dialog title", "purpose": "Modal headings." },
-      "wordmark": { "displayName": "Wordmark", "purpose": "The PDFree name in the first toolbar row." },
+      "wordmark": { "displayName": "Wordmark", "purpose": "Custom vector lettering in the frameless caption row, with Workbench Blue PDF capitals and softer lowercase in the primary text colour." },
       "body": { "displayName": "Body", "purpose": "Buttons, labels and field values." },
       "label": { "displayName": "Label", "purpose": "Status text, zoom readout, hints and small notices." }
     },
     "shadows": [],
-    "motion": [],
+    "motion": [
+      { "name": "quick-motion", "value": "120ms ease-out", "purpose": "Menu and floating Find entrances; disabled by Windows reduced motion or Motion settings Off." },
+      { "name": "calm-motion", "value": "150ms ease-out", "purpose": "Dock and dialog entrances and first page reveal; disabled by Windows reduced motion or Motion settings Off." },
+      { "name": "stepped-zoom", "value": "140ms cubic ease-out", "purpose": "Interruptible cached preview for discrete keyboard and button zoom in Follow Windows mode, when Windows allows motion." }
+    ],
     "breakpoints": [
-      { "name": "fit-toggle", "value": "900px", "purpose": "Fit width / Fit page toggle appears at this window width and above." }
+      { "name": "caption-labels", "value": "780px", "purpose": "Caption file actions become labeled; below this width they use compact icons." },
+      { "name": "document-map", "value": "900px", "purpose": "Show the document map rail." },
+      { "name": "thumbnail-dock", "value": "1080px", "purpose": "Pages can open the thumbnail dock instead of the page picker." },
+      { "name": "wide-toolbar", "value": "1140px", "purpose": "Show Manage pages and Annotations directly in the editing toolbar." },
+      { "name": "toolbar-labels", "value": "1280px", "purpose": "Show labels for the editing toolbar actions." }
     ]
   },
   "components": [
@@ -30,9 +38,9 @@
       "name": "Toolbar button",
       "kind": "button",
       "refersTo": "toolbar-bar",
-      "description": "Slint standard button in the toolbar rows; takes the platform palette, no custom fill.",
+      "description": "Custom Slint ToolButton with a quiet rest state and explicit hover, pressed, checked and keyboard focus treatments.",
       "html": "<button class=\"ds-toolbar-btn\">Save</button>",
-      "css": ".ds-toolbar-btn { background: #ffffff; color: #223b54; border: 1px solid #dbe3ec; border-radius: 4px; padding: 4px 12px; font-size: 14px; font-family: inherit; } .ds-toolbar-btn:hover { background: #f4f6f9; } .ds-toolbar-btn:focus-visible { outline: 2px solid #146bca; outline-offset: 1px; } .ds-toolbar-btn:disabled { color: #9db0c3; }"
+      "css": ".ds-toolbar-btn { background: transparent; color: #223b54; border: 1px solid transparent; border-radius: 4px; min-height: 26px; padding: 0 10px; font-size: 14px; font-family: inherit; } .ds-toolbar-btn:hover:not(:disabled) { background: #e8eef6; } .ds-toolbar-btn:active:not(:disabled) { background: #d8e3f0; } .ds-toolbar-btn[aria-pressed='true'] { background: #dbe9f8; color: #146bca; border-color: #146bca; } .ds-toolbar-btn:focus-visible { outline: 1px solid #146bca; outline-offset: -1px; } .ds-toolbar-btn:disabled { color: rgba(82,97,113,0.55); }"
     },
     {
       "name": "Floating search",
