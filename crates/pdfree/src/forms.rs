@@ -28,6 +28,15 @@ const MAX_BATCH_FIELDS: usize = pdf_engine::MAX_FORM_BATCH_FIELDS;
 // review page in one batch. The engine budget has room for all three.
 const MAX_ACTIVE_FORM_PAGES: usize = pdf_engine::MAX_ACTIVE_FORM_PAGES;
 
+/// Actions that continue review navigation. They must wait for the target
+/// page records, or they can skip the page and advance the queue.
+fn waits_for_navigation_page(action: &str) -> bool {
+    matches!(
+        action,
+        "form-enter-next" | "form-enter-previous" | "form-review-next" | "form-review-previous"
+    )
+}
+
 /// Pick the next or previous review page. When the current page is not in the
 /// queue, choose by document order and wrap at the ends.
 fn adjacent_review_page(pages: &[usize], current: usize, previous: bool) -> Option<usize> {
@@ -844,6 +853,10 @@ impl Forms {
     #[cfg(test)]
     pub(super) fn test_pending_action(&self) -> Option<&str> {
         self.pending_action.as_deref()
+    }
+    #[cfg(test)]
+    pub(super) fn test_set_pending_action(&mut self, action: &str) {
+        self.pending_action = Some(action.into());
     }
     #[cfg(test)]
     pub(super) fn test_navigation(&self) -> Option<(bool, usize, usize, bool)> {
@@ -2076,7 +2089,7 @@ impl State {
         };
         // A navigation action needs the target page records. Another page
         // event must not make it skip the target and advance the queue.
-        if matches!(action.as_str(), "form-enter-next" | "form-enter-previous")
+        if waits_for_navigation_page(&action)
             && self
                 .forms
                 .navigation
@@ -4404,10 +4417,12 @@ impl State {
                     .is_some_and(|(_, target, _, _)| Some(target) == *page)
                 {
                     self.forms.navigation = None;
-                    if matches!(
-                        self.forms.pending_action.as_deref(),
-                        Some("form-enter-next" | "form-enter-previous")
-                    ) {
+                    if self
+                        .forms
+                        .pending_action
+                        .as_deref()
+                        .is_some_and(waits_for_navigation_page)
+                    {
                         self.forms.pending_action = None;
                     }
                 }

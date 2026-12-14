@@ -5814,8 +5814,8 @@ fn form_refresh_keeps_sixteen_active_pages_beside_the_review_page() {
             id,
             spec: viewer_core::FieldSpec {
                 page,
-                name: format!("page_{page}_field").into(),
-                label: format!("Page {} field", page + 1).into(),
+                name: format!("page_{page}_field"),
+                label: format!("Page {} field", page + 1),
                 kind: viewer_core::FieldKind::Text,
                 rect: viewer_core::TextRect {
                     left: 40.,
@@ -7875,6 +7875,163 @@ fn file_done_does_not_replay_navigation_before_the_page_loads() {
     assert!(!state.borrow_mut().form_event(&ui, &done));
     assert_eq!(state.borrow().forms.test_navigation(), None);
     assert_eq!(state.borrow().forms.test_pending_action(), None);
+}
+
+/// A form with review fields on pages 0, 1, and 2. The middle page lets a
+/// review step wait on a page that is not the queue front.
+fn browser_review_form_on_three_pages() -> (Rc<MinimalSoftwareWindow>, AppWindow, Rc<RefCell<State>>)
+{
+    let (window, ui, state) = browser_three_field_form(true);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    let phone = browser_field_row(&browser_field_rows(&ui), "member_phone").clone();
+    let phone_field = state
+        .borrow()
+        .forms
+        .browser
+        .get(&viewer_core::FieldRef {
+            field: phone.field,
+            widget: phone.widget,
+            page: phone.page as usize,
+        })
+        .expect("the phone field")
+        .clone();
+    let mut phone_spec = phone_field.spec.clone();
+    phone_spec.review = true;
+    state.borrow_mut().submit_edit(
+        &ui,
+        pdf_engine::EditCommand::Form(viewer_core::FormEdit::Update {
+            id: phone_field.id,
+            spec: phone_spec,
+        }),
+    );
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        !u.get_file_busy() && u.get_form_review_count() == 2 && browser_field_rows(u).len() == 3
+    });
+    let mut third = phone_field.spec;
+    third.page = 2;
+    third.name = "third_page_field".into();
+    third.label = "Third page field".into();
+    third.review = true;
+    state.borrow_mut().submit_edit(
+        &ui,
+        pdf_engine::EditCommand::Form(viewer_core::FormEdit::Create(vec![third])),
+    );
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        !u.get_file_busy() && u.get_form_review_count() == 3 && browser_field_rows(u).len() == 4
+    });
+    (window, ui, state)
+}
+
+#[test]
+fn file_done_does_not_replay_review_next_before_the_page_loads() {
+    let (_window, ui, state) = browser_review_form_on_three_pages();
+    select_browser_row(&state, &ui, "account_email");
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&1) && !s.forms.records.contains_key(&2)
+    });
+    ui.invoke_action("form-review-next".into());
+    assert_eq!(
+        state
+            .borrow()
+            .forms
+            .test_navigation()
+            .map(|(_, page, _, _)| page),
+        Some(1),
+        "review Next waits for the page 2 fields"
+    );
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        Some("form-enter-next")
+    );
+
+    // A draft save holds the review step in pending_action. FileDone can
+    // arrive before the target page read.
+    state
+        .borrow_mut()
+        .forms
+        .test_set_pending_action("form-review-next");
+    let (document, operation) = {
+        let state = state.borrow();
+        (state.document.document, state.editor.operation)
+    };
+    let done = Event::FileDone {
+        document,
+        operation,
+        path: "out.pdf".into(),
+        kind: pdf_engine::FileAction::Save,
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &done));
+    assert_eq!(
+        state
+            .borrow()
+            .forms
+            .test_navigation()
+            .map(|(_, page, _, _)| page),
+        Some(1),
+        "FileDone must not skip the unloaded review page"
+    );
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        Some("form-review-next"),
+        "the review action must stay pending"
+    );
+}
+
+#[test]
+fn file_done_does_not_replay_review_previous_before_the_page_loads() {
+    let (_window, ui, state) = browser_review_form_on_three_pages();
+    select_browser_row(&state, &ui, "third_page_field");
+    state.borrow_mut().form_refresh(&ui, &[0, 2]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&1)
+    });
+    ui.invoke_action("form-review-previous".into());
+    assert_eq!(
+        state
+            .borrow()
+            .forms
+            .test_navigation()
+            .map(|(_, page, _, _)| page),
+        Some(1),
+        "review Previous waits for the page 2 fields"
+    );
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        Some("form-enter-previous")
+    );
+
+    // A draft save holds the review step in pending_action. FileDone can
+    // arrive before the target page read.
+    state
+        .borrow_mut()
+        .forms
+        .test_set_pending_action("form-review-previous");
+    let (document, operation) = {
+        let state = state.borrow();
+        (state.document.document, state.editor.operation)
+    };
+    let done = Event::FileDone {
+        document,
+        operation,
+        path: "out.pdf".into(),
+        kind: pdf_engine::FileAction::Save,
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &done));
+    assert_eq!(
+        state
+            .borrow()
+            .forms
+            .test_navigation()
+            .map(|(_, page, _, _)| page),
+        Some(1),
+        "FileDone must not skip the unloaded review page"
+    );
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        Some("form-review-previous"),
+        "the review action must stay pending"
+    );
 }
 
 #[test]
