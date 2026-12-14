@@ -1,4 +1,4 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
 
 mod app;
 #[cfg(test)]
@@ -47,9 +47,19 @@ fn reduced_motion() -> bool {
     ok == 0 || enabled == 0
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn reduced_motion() -> bool {
-    true
+    std::process::Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.interface", "enable-animations"])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .is_some_and(|output| String::from_utf8_lossy(&output.stdout).trim() == "false")
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn reduced_motion() -> bool {
+    false
 }
 
 fn sync_motion(ui: &AppWindow, trace: &trace::Trace, initial: bool) {

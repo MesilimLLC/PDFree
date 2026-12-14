@@ -3,6 +3,7 @@ name = "pdf-engine"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+build = "build.rs"
 
 [dependencies]
 viewer-core = { path = "../viewer-core" }
@@ -13,5 +14,13 @@ png = "0.18"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "=0.61.2", features = ["Win32_Storage_FileSystem", "Win32_Security_Cryptography", "Win32_Foundation"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+openssl = "0.10"
+openssl-sys = "0.9"
+libc = "0.2"
+
 [dev-dependencies]
 serde_json = "1"
+
+[build-dependencies]
+cc = "1"

@@ -476,7 +476,7 @@ export component AppWindow inherits Window {
     in property <float> note-anchor-x;
     in property <float> note-anchor-y;
     in-out property <bool> deck-from-toolbar;
-    property <bool> motion-return-toolbar;
+    in-out property <bool> motion-return-toolbar;
     property <bool> keyboard-help-visible: root.help-title == "Keyboard shortcuts";
     in-out property <bool> note-visible: false;
     in-out property <bool> note-placement: false;
@@ -1653,8 +1653,8 @@ export component AppWindow inherits Window {
                     motion-choice := WorkbenchChoice {
                         visible: root.motion-settings-visible;
                         height: self.visible ? 34px : 0px; border-color: self.focused ? Theme.accent : Theme.action-border;
-                        input-label: root.reduced-motion ? "Motion mode. Windows reduced motion is active" : "Motion mode";
-                        model: ["Follow Windows", "Interface only", "Off"];
+                        input-label: root.reduced-motion ? "Motion mode. System reduced motion is active" : "Motion mode";
+                        model: ["Follow system", "Interface only", "Off"];
                         current-index <=> root.motion-mode;
                     }
                     if root.motion-settings-visible: Text {
@@ -1664,7 +1664,7 @@ export component AppWindow inherits Window {
                         wrap: word-wrap; color: Theme.text-secondary;
                     }
                     if root.motion-settings-visible: Text { text: "Changes apply immediately."; color: Theme.text-secondary; font-size: Theme.font-s; }
-                    if root.motion-settings-visible && root.reduced-motion: Text { text: "Windows reduced motion is active. Animations are off."; wrap: word-wrap; color: Theme.warning; font-size: Theme.font-s; }
+                    if root.motion-settings-visible && root.reduced-motion: Text { text: "System reduced motion is active. Animations are off."; wrap: word-wrap; color: Theme.warning; font-size: Theme.font-s; }
                     if root.keyboard-help-visible: ScrollView {
                         vertical-stretch: 1;
                         VerticalLayout {

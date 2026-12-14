@@ -5,11 +5,23 @@ use mupdf::{
     pdf::{Encryption, PdfAnnotationType, PdfDocument, PdfWriteOptions, Permission},
 };
 use std::{
-    fs::{self, OpenOptions},
+    fs::{self, File, OpenOptions},
+    io,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
 use viewer_core::{Annotation, validate_pdf_name};
+
+fn create_private_file(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
 
 pub(crate) fn open(path: &Path, password: Option<&str>) -> Result<PdfDocument, String> {
     let path = path.to_str().ok_or("Path is not valid Unicode")?;
@@ -233,7 +245,7 @@ impl PreparedRename {
                 std::process::id(),
                 TEMP_ID.fetch_add(1, Ordering::Relaxed)
             ));
-            match OpenOptions::new().write(true).create_new(true).open(&path) {
+            match create_private_file(&path) {
                 Ok(file) => {
                     drop(file);
                     break path;
@@ -255,6 +267,7 @@ impl PreparedRename {
         match replace_file(&target, &staged.0, &backup) {
             Ok(()) => {
                 let _ = fs::remove_file(&backup);
+                sync_parent(&target);
                 (baseline, Ok(target))
             }
             Err(e) => {
@@ -349,8 +362,40 @@ fn replace_file(target: &Path, replacement: &Path, backup: &Path) -> std::io::Re
     }
 }
 #[cfg(not(windows))]
-fn replace_file(target: &Path, replacement: &Path, _backup: &Path) -> std::io::Result<()> {
-    fs::rename(replacement, target)
+fn replace_file(target: &Path, replacement: &Path, backup: &Path) -> std::io::Result<()> {
+    let original = fs::metadata(target)?;
+    copy_recovery_file(target, backup, &original)?;
+    let replacement_file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(replacement)?;
+    replacement_file.sync_all()?;
+    fs::set_permissions(replacement, original.permissions())?;
+    replacement_file.sync_all()?;
+    fs::rename(replacement, target)?;
+    sync_parent(target);
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn copy_recovery_file(
+    target: &Path,
+    backup: &Path,
+    original: &std::fs::Metadata,
+) -> std::io::Result<()> {
+    use std::io;
+
+    let result = (|| {
+        let mut source = fs::File::open(target)?;
+        let mut recovery = OpenOptions::new().write(true).truncate(true).open(backup)?;
+        io::copy(&mut source, &mut recovery)?;
+        recovery.set_permissions(original.permissions())?;
+        recovery.sync_all()
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(backup);
+    }
+    result
 }
 
 pub(crate) fn save(
@@ -397,6 +442,32 @@ pub(crate) fn publish(
     target: &Path,
     current: impl Fn() -> bool,
 ) -> Result<PathBuf, String> {
+    publish_with_options(doc, copy, source, password, target, current, options())
+}
+
+/// Publish an unencrypted print-only copy after the caller has checked print
+/// permission. Encrypted source PDFs can otherwise be rejected by CUPS filters.
+pub(crate) fn publish_unencrypted(
+    doc: &PdfDocument,
+    copy: &mut PdfDocument,
+    source: &Path,
+    target: &Path,
+    current: impl Fn() -> bool,
+) -> Result<PathBuf, String> {
+    let mut write_options = PdfWriteOptions::default();
+    write_options.set_encryption(Encryption::None);
+    publish_with_options(doc, copy, source, None, target, current, write_options)
+}
+
+fn publish_with_options(
+    doc: &PdfDocument,
+    copy: &mut PdfDocument,
+    source: &Path,
+    password: Option<&str>,
+    target: &Path,
+    current: impl Fn() -> bool,
+    write_options: PdfWriteOptions,
+) -> Result<PathBuf, String> {
     let name = target
         .file_name()
         .and_then(|s| s.to_str())
@@ -419,13 +490,13 @@ pub(crate) fn publish(
             std::process::id(),
             TEMP_ID.fetch_add(1, Ordering::Relaxed)
         ));
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
+        match create_private_file(&path) {
             Ok(file) => break (Temporary(path), file),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e.to_string()),
         }
     };
-    copy.write_to_with_options(&mut file, options())
+    copy.write_to_with_options(&mut file, write_options)
         .map_err(|e| e.to_string())?;
     file.sync_all().map_err(|e| e.to_string())?;
     drop(file);
@@ -448,6 +519,7 @@ pub(crate) fn publish(
     }
     move_no_replace(&temporary.0, &target)
         .map_err(|e| format!("Could not publish saved copy: {e}"))?;
+    sync_parent(&target);
     Ok(target)
 }
 
@@ -482,11 +554,93 @@ pub(crate) fn move_no_replace(source: &Path, target: &Path) -> std::io::Result<(
         std::thread::sleep(std::time::Duration::from_millis(10 * attempts as u64));
     }
 }
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub(crate) fn move_no_replace(source: &Path, target: &Path) -> std::io::Result<()> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+
+    const AT_FDCWD: i32 = -100;
+    const RENAME_NOREPLACE: u32 = 1;
+
+    #[link(name = "c")]
+    unsafe extern "C" {
+        fn renameat2(
+            olddirfd: i32,
+            oldpath: *const std::ffi::c_char,
+            newdirfd: i32,
+            newpath: *const std::ffi::c_char,
+            flags: u32,
+        ) -> i32;
+    }
+
+    let source_c = CString::new(source.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "Path contains NUL"))?;
+    let target_c = CString::new(target.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "Path contains NUL"))?;
+    let result = unsafe {
+        renameat2(
+            AT_FDCWD,
+            source_c.as_ptr(),
+            AT_FDCWD,
+            target_c.as_ptr(),
+            RENAME_NOREPLACE,
+        )
+    };
+    if result != 0 {
+        let error = std::io::Error::last_os_error();
+        if matches!(
+            error.raw_os_error(),
+            Some(libc::EINVAL) | Some(libc::ENOSYS) | Some(libc::EOPNOTSUPP)
+        ) {
+            // Some filesystems (including WSL DrvFs) reject RENAME_NOREPLACE.
+            // Linking creates the destination exclusively; unlinking the source
+            // afterward preserves the no-overwrite guarantee on those filesystems.
+            move_no_replace_with_links(source, target)?;
+        } else {
+            return Err(error);
+        }
+    }
+    sync_parent(target);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn move_no_replace_with_links(source: &Path, target: &Path) -> std::io::Result<()> {
+    fs::hard_link(source, target)?;
+    if let Err(unlink_error) = fs::remove_file(source) {
+        if let Err(cleanup_error) = fs::remove_file(target) {
+            return Err(std::io::Error::other(format!(
+                "could not remove the original after linking ({unlink_error}); the destination link remains at {} ({cleanup_error})",
+                target.display()
+            )));
+        }
+        return Err(unlink_error);
+    }
+    Ok(())
+}
+
+#[cfg(all(not(windows), not(target_os = "linux")))]
 pub(crate) fn move_no_replace(source: &Path, target: &Path) -> std::io::Result<()> {
     fs::hard_link(source, target)?;
     fs::remove_file(source)
 }
+
+#[cfg(unix)]
+fn sync_parent(path: &Path) {
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    if let Ok(directory) = fs::File::open(parent) {
+        let _ = directory.sync_all();
+    }
+}
+
+#[cfg(not(unix))]
+fn sync_parent(_path: &Path) {}
 
 pub(crate) fn notes(doc: &PdfDocument, page: usize) -> Result<(Vec<Annotation>, bool), String> {
     let native = doc.load_pdf_page(page as i32).map_err(|e| e.to_string())?;
@@ -522,4 +676,144 @@ pub(crate) fn notes(doc: &PdfDocument, page: usize) -> Result<(Vec<Annotation>, 
         });
     }
     Ok((notes, truncated))
+}
+
+#[cfg(test)]
+mod transaction_tests {
+    use super::*;
+
+    fn temp_dir() -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "pdfree-file-transactions-{}-{}",
+            std::process::id(),
+            TEMP_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn staging_files_are_private_at_creation() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = temp_dir();
+        let path = dir.join("private.pdf");
+        let file = create_private_file(&path).unwrap();
+
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o077, 0);
+        drop(file);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn replacement_keeps_a_recovery_copy_of_the_original() {
+        let dir = temp_dir();
+        let target = dir.join("document.pdf");
+        let replacement = dir.join("replacement.pdf");
+        let backup = dir.join("backup.pdf");
+        fs::write(&target, b"original PDF").unwrap();
+        fs::write(&replacement, b"updated PDF").unwrap();
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&backup)
+            .unwrap();
+
+        replace_file(&target, &replacement, &backup).unwrap();
+
+        assert_eq!(fs::read(&target).unwrap(), b"updated PDF");
+        assert_eq!(fs::read(&backup).unwrap(), b"original PDF");
+        assert!(!replacement.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn replacement_failure_keeps_original_and_usable_recovery_copy() {
+        let dir = temp_dir();
+        let target = dir.join("document.pdf");
+        let replacement = dir.join("missing-replacement.pdf");
+        let backup = dir.join("backup.pdf");
+        fs::write(&target, b"original PDF").unwrap();
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&backup)
+            .unwrap();
+
+        assert!(replace_file(&target, &replacement, &backup).is_err());
+
+        assert_eq!(fs::read(&target).unwrap(), b"original PDF");
+        assert_eq!(fs::read(&backup).unwrap(), b"original PDF");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacement_preserves_the_original_permissions() {
+        use std::{fs::Permissions, os::unix::fs::PermissionsExt};
+
+        let dir = temp_dir();
+        let target = dir.join("document.pdf");
+        let replacement = dir.join("replacement.pdf");
+        let backup = dir.join("backup.pdf");
+        fs::write(&target, b"original PDF").unwrap();
+        fs::set_permissions(&target, Permissions::from_mode(0o640)).unwrap();
+        fs::write(&replacement, b"updated PDF").unwrap();
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&backup)
+            .unwrap();
+
+        replace_file(&target, &replacement, &backup).unwrap();
+
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        assert_eq!(
+            fs::metadata(&backup).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn no_replace_move_keeps_both_files_when_destination_exists() {
+        let dir = temp_dir();
+        let source = dir.join("source.pdf");
+        let target = dir.join("target.pdf");
+        fs::write(&source, b"source").unwrap();
+        fs::write(&target, b"existing target").unwrap();
+
+        let error = move_no_replace(&source, &target).unwrap_err();
+
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&source).unwrap(), b"source");
+        assert_eq!(fs::read(&target).unwrap(), b"existing target");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn hard_link_move_fallback_preserves_no_overwrite_and_source_data() {
+        let dir = temp_dir();
+        let source = dir.join("source.pdf");
+        let target = dir.join("target.pdf");
+        let occupied = dir.join("occupied.pdf");
+        fs::write(&source, b"original").unwrap();
+        fs::write(&occupied, b"keep").unwrap();
+
+        assert!(move_no_replace_with_links(&source, &occupied).is_err());
+        assert_eq!(fs::read(&source).unwrap(), b"original");
+        assert_eq!(fs::read(&occupied).unwrap(), b"keep");
+
+        move_no_replace_with_links(&source, &target).unwrap();
+        assert!(!source.exists());
+        assert_eq!(fs::read(target).unwrap(), b"original");
+        fs::remove_dir_all(dir).unwrap();
+    }
 }
