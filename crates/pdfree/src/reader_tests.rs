@@ -8008,6 +8008,22 @@ fn file_done_does_not_replay_review_next_before_the_page_loads() {
         Some("form-enter-next")
     );
 
+    // A second press before the page arrives must not skip it.
+    ui.invoke_action("form-review-next".into());
+    assert_eq!(
+        state
+            .borrow()
+            .forms
+            .test_navigation()
+            .map(|(_, page, _, _)| page),
+        Some(1),
+        "a second review Next must not skip the unloaded page"
+    );
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        Some("form-enter-next")
+    );
+
     // A draft save holds the review step in pending_action. FileDone can
     // arrive before the target page read.
     state

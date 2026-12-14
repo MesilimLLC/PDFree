@@ -2681,6 +2681,16 @@ impl State {
                     return true;
                 }
                 self.fill_review_pages();
+                // A review step that already waits for a page must not advance
+                // from that unloaded page. A second press would skip it.
+                if action != "form-review"
+                    && self
+                        .forms
+                        .navigation
+                        .is_some_and(|(_, page, _, _)| !self.forms.records.contains_key(&page))
+                {
+                    return true;
+                }
                 if action == "form-review" {
                     while let Some(page) = self.forms.review_pages.front().copied() {
                         if let Some(records) = self.forms.records.get(&page) {
