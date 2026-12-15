@@ -8344,6 +8344,64 @@ fn review_next_replaces_a_target_changed_left_unrequested() {
 }
 
 #[test]
+fn form_focus_left_cancels_a_delayed_focus_restore() {
+    let (_window, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        s.forms.records.contains_key(&0)
+    });
+    let callback = state.clone();
+    ui.on_form_focus_left(move || callback.borrow_mut().form_focus_left());
+
+    // A checkbox edit and a keyboard handle move both wait for FileDone.
+    state
+        .borrow_mut()
+        .forms
+        .test_set_pending_focus(0, "account_email", true, Some(false));
+    let before_handle = ui.get_form_handle_focus_request();
+    ui.invoke_form_focus_left();
+    assert_eq!(
+        state.borrow().forms.test_pending_focus(),
+        Some((false, None)),
+        "leaving the control must drop both delayed focus requests"
+    );
+
+    let (document, operation) = {
+        let state = state.borrow();
+        (state.document.document, state.editor.operation)
+    };
+    let done = Event::FileDone {
+        document,
+        operation,
+        path: "out.pdf".into(),
+        kind: pdf_engine::FileAction::Save,
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &done));
+    assert!(!ui.get_form_edit_focus_pending());
+    assert!(!ui.get_form_value_focus_pending());
+    assert_eq!(
+        ui.get_form_handle_focus_request(),
+        before_handle,
+        "FileDone must not focus a handle the reader left"
+    );
+    assert_eq!(ui.get_form_name().as_str(), "account_email");
+
+    // Without leaving the control, the handle focus restore still runs.
+    state
+        .borrow_mut()
+        .forms
+        .test_set_pending_focus(0, "account_email", false, Some(false));
+    let before_handle = ui.get_form_handle_focus_request();
+    assert!(!state.borrow_mut().form_event(&ui, &done));
+    assert_eq!(
+        ui.get_form_handle_focus_request(),
+        before_handle + 1,
+        "a handle that kept focus must receive its restore request"
+    );
+}
+
+#[test]
 fn partial_review_scan_blocks_the_high_confidence_batch() {
     let (_window, ui, state) = browser_review_form_on_three_pages();
     {

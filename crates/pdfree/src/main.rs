@@ -320,6 +320,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.on_form_browser_focus_left(move || {
         focus_left_state.borrow_mut().form_browser_focus_left();
     });
+    let form_focus_left_state = state.clone();
+    ui.on_form_focus_left(move || {
+        form_focus_left_state.borrow_mut().form_focus_left();
+    });
     let form_state = state.clone();
     let form_ui = ui.as_weak();
     ui.on_form_option(move |index, selected| {

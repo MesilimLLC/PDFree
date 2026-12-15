@@ -995,6 +995,30 @@ impl Forms {
         });
     }
     #[cfg(test)]
+    pub(super) fn test_set_pending_focus(
+        &mut self,
+        page: usize,
+        name: &str,
+        focus: bool,
+        handle_focus: Option<bool>,
+    ) {
+        self.pending = Some(PendingSelection {
+            page,
+            name: name.into(),
+            widget: None,
+            id: None,
+            reveal: false,
+            focus,
+            handle_focus,
+        });
+    }
+    #[cfg(test)]
+    pub(super) fn test_pending_focus(&self) -> Option<(bool, Option<bool>)> {
+        self.pending
+            .as_ref()
+            .map(|pending| (pending.focus, pending.handle_focus))
+    }
+    #[cfg(test)]
     pub(super) fn test_set_held_check(&mut self, action: &str) {
         self.check_action = Some(action.into());
         self.check_busy = true;
@@ -1673,6 +1697,14 @@ impl State {
     /// request so a later page event cannot take focus back.
     pub fn form_browser_focus_left(&mut self) {
         self.forms.browser_focus_pending = None;
+    }
+    /// A user moved focus out of a form editor, value control, or page handle.
+    /// Drop the delayed focus restore so FileDone cannot take focus back.
+    pub fn form_focus_left(&mut self) {
+        if let Some(pending) = self.forms.pending.as_mut() {
+            pending.focus = false;
+            pending.handle_focus = None;
+        }
     }
 
     /// Put keyboard focus back in the browser after a save or page read

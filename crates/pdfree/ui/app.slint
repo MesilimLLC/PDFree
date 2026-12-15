@@ -711,6 +711,9 @@ export component AppWindow inherits Window {
     // A user moved focus out of the browser. A delayed focus restore must not
     // take it back from the new control.
     callback form-browser-focus-left();
+    // A user moved focus out of a form editor, value control, or page handle.
+    // A delayed focus restore must not take it back from the new control.
+    callback form-focus-left();
     callback form-issue-select(int);
     in-out property <int> form-choice: -1;
     in-out property <[string]> form-choice-labels;
@@ -1052,6 +1055,7 @@ export component AppWindow inherits Window {
                     // F6 is a deliberate focus move. A delayed browser row
                     // restore must not take focus back when a page read fails.
                     root.form-browser-focus-left();
+                    root.form-focus-left();
                     if (keys.has-focus || root.page-editor-focus) && root.form-mode>0 {
                         root.page-editor-focus = false;
                         root.form-panel-focus += 1;
@@ -1556,6 +1560,7 @@ export component AppWindow inherits Window {
                                     if event.text == Key.F6 {
                                         root.form-list-focus = false;
                                         root.form-value-focus-pending = false;
+                                        root.form-focus-left();
                                         root.focus-document();
                                         return accept;
                                     }
@@ -1569,6 +1574,7 @@ export component AppWindow inherits Window {
                                         }
                                         root.form-list-focus = false;
                                         root.form-value-focus-pending = false;
+                                        root.form-focus-left();
                                         return reject;
                                     }
                                     // Arrows wrap, so every option is reachable from
@@ -1731,13 +1737,13 @@ export component AppWindow inherits Window {
                                 input-type: root.form-password ? InputType.password : InputType.text;
                                 text <=> root.form-value; enabled: root.form-editable && !root.file-busy;
                                 accepted => { root.action("form-commit"); }
-                                changed has-focus => { if !self.has-focus { root.form-blur += 1; } }
+                                changed has-focus => { if !self.has-focus { root.form-blur += 1; root.form-focus-left(); } }
                                 key-pressed(event) => { if event.text==Key.Tab {root.action(event.modifiers.shift ? "form-previous" : "form-next");return accept;}return reject; }
                             }
                             if root.form-value-kind==1 && !root.form-password: TextEdit {
                                 accessible-label: root.form-text.value_for + (root.form-label == "" ? root.form-text.selected_field : root.form-label);
                                 height: 110px; text <=> root.form-value; enabled: root.form-editable && !root.file-busy;
-                                changed has-focus => { if !self.has-focus { root.form-blur += 1; } }
+                                changed has-focus => { if !self.has-focus { root.form-blur += 1; root.form-focus-left(); } }
                                 key-pressed(event) => { if event.text==Key.Tab { root.form-value = self.text; root.action(event.modifiers.shift ? "form-previous" : "form-next"); return accept; } return reject; }
                             }
                             if root.form-value-kind==4 || root.form-value-kind==5: selected-check := FormCheckBox {
@@ -1745,7 +1751,7 @@ export component AppWindow inherits Window {
                                 focus-pending: root.form-value-focus-pending || root.form-list-focus;
                                 focus-taken => { root.form-value-focus-pending = false; }
                                 focus-enter => { root.form-list-focus = true; }
-                                focus-leave => { root.form-list-focus = false; }
+                                focus-leave => { root.form-list-focus = false; root.form-focus-left(); }
                                 label: root.form-text.selected + " " + (root.form-label == "" ? root.form-text.selected_field : root.form-label);
                                 checked <=> root.form-checked;
                                 enabled: root.form-editable && !root.file-busy;
@@ -1758,7 +1764,7 @@ export component AppWindow inherits Window {
                                 changed value-focus => { if value-focus { self.focus(); root.form-value-focus-pending = false; } }
                                 changed request => { if value-focus { self.focus(); root.form-value-focus-pending = false; } }
                                 model: root.form-choice-labels; accessible-label: root.form-text.value_for + (root.form-label == "" ? root.form-text.selected_field : root.form-label); current-index <=> root.form-choice; enabled: root.form-editable && !root.file-busy; selected(value) => { root.action("form-choice"); }
-                                changed has-focus => { root.form-list-focus = self.has-focus; }
+                                changed has-focus => { root.form-list-focus = self.has-focus; if !self.has-focus { root.form-focus-left(); } }
                             }
 
                             if root.form-value-kind==8: VerticalLayout {
@@ -1941,7 +1947,7 @@ export component AppWindow inherits Window {
                         enabled: !root.file-busy;
                         edited => { root.form-value = self.text; }
                         accepted => { root.form-value = self.text; root.action("form-commit"); }
-                        changed has-focus => { if self.has-focus { root.page-editor-focus = true; } else { root.page-editor-focus = false; root.form-value = self.text; root.form-blur += 1; } }
+                        changed has-focus => { if self.has-focus { root.page-editor-focus = true; } else { root.page-editor-focus = false; root.form-value = self.text; root.form-blur += 1; root.form-focus-left(); } }
                         key-pressed(event) => { if event.text==Key.Tab { root.form-value = self.text; root.action(event.modifiers.shift ? "form-previous" : "form-next"); return accept; } return reject; }
                     }
                     if root.form-mode>0 && root.form-selected && root.form-edit-index>=0 && root.form-editable && root.high-contrast && root.form-value-kind==1: FormPageEditorOutline {
@@ -1964,7 +1970,7 @@ export component AppWindow inherits Window {
                         text: root.form-value;
                         enabled: !root.file-busy;
                         edited => { root.form-value = self.text; }
-                        changed has-focus => { if self.has-focus { root.page-editor-focus = true; } else { root.page-editor-focus = false; root.form-value = self.text; root.form-blur += 1; } }
+                        changed has-focus => { if self.has-focus { root.page-editor-focus = true; } else { root.page-editor-focus = false; root.form-value = self.text; root.form-blur += 1; root.form-focus-left(); } }
                         key-pressed(event) => { if event.text==Key.Tab { root.form-value = self.text; root.action(event.modifiers.shift ? "form-previous" : "form-next"); return accept; } return reject; }
                     }
                     if root.form-mode>0 && root.form-selected && root.form-edit-index>=0 && root.form-editable && root.high-contrast && root.form-value-kind==6: FormPageEditorOutline {
@@ -2003,6 +2009,7 @@ export component AppWindow inherits Window {
                                     root.form-handle-focus-kind = 0;
                                 }
                             }
+                            changed has-focus => { if !self.has-focus { root.form-focus-left(); } }
                             focus-on-click: false;
                             accessible-role: AccessibleRole.button;
                             accessible-label: root.form-text.move_field + (root.form-label == "" ? root.form-text.selected_field : root.form-label);
@@ -2046,6 +2053,7 @@ export component AppWindow inherits Window {
                                     root.form-handle-focus-kind = 0;
                                 }
                             }
+                            changed has-focus => { if !self.has-focus { root.form-focus-left(); } }
                             focus-on-click: false;
                             accessible-role: AccessibleRole.button;
                             accessible-label: root.form-text.resize_field + (root.form-label == "" ? root.form-text.selected_field : root.form-label);
