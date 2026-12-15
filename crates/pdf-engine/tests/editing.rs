@@ -469,13 +469,36 @@ fn print_copy_needs_only_print_permission() {
     assert!(target.exists());
     #[cfg(target_os = "linux")]
     {
+        let source_doc = mupdf::pdf::PdfDocument::try_from(
+            mupdf::Document::open(source.to_str().unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            source_doc
+                .trailer()
+                .unwrap()
+                .get_dict("Encrypt")
+                .unwrap()
+                .is_some(),
+            "fixture should be encrypted"
+        );
+        drop(source_doc);
         let printed = mupdf::pdf::PdfDocument::try_from(
             mupdf::Document::open(target.to_str().unwrap()).unwrap(),
         )
         .unwrap();
         assert!(
-            !printed.needs_password().unwrap(),
+            printed
+                .trailer()
+                .unwrap()
+                .get_dict("Encrypt")
+                .unwrap()
+                .is_none(),
             "CUPS print copy should not retain PDF encryption"
+        );
+        assert!(
+            !printed.needs_password().unwrap(),
+            "CUPS print copy should not need a password"
         );
     }
     let extract_target = dir.join("extract.pdf");

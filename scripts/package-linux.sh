@@ -24,6 +24,14 @@ install -D -m 0644 "$root/assets/pdfree.desktop" \
     "$package_root/usr/share/applications/pdfree.desktop"
 install -D -m 0644 "$root/assets/pdfree-logo.svg" \
     "$package_root/usr/share/icons/hicolor/scalable/apps/pdfree.svg"
+# Ship the project license, third-party notices, and the embedded Caveat font
+# license alongside the binary so redistributed copies carry their notices.
+install -D -m 0644 "$root/LICENSE" \
+    "$package_root/usr/share/doc/pdfree/LICENSE"
+install -D -m 0644 "$root/THIRD_PARTY_NOTICES.md" \
+    "$package_root/usr/share/doc/pdfree/THIRD_PARTY_NOTICES.md"
+install -D -m 0644 "$root/assets/signatures/OFL.txt" \
+    "$package_root/usr/share/doc/pdfree/Caveat-OFL.txt"
 
 mkdir -p "$package_root/DEBIAN"
 cat > "$package_root/DEBIAN/control" <<EOF

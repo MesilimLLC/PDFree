@@ -299,11 +299,13 @@ pub(crate) fn sign(
         bytes[begin + 2 + i * 2] = hex[(b & 15) as usize];
     }
     {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .truncate(true)
-            .open(&stage.0)
-            .map_err(err)?;
+        // Reject a symlink swapped in for the reserved stage name between
+        // creation and this write-back.
+        let mut reopen = OpenOptions::new();
+        reopen.write(true).truncate(true);
+        #[cfg(target_os = "linux")]
+        reopen.custom_flags(libc::O_NOFOLLOW);
+        let mut file = reopen.open(&stage.0).map_err(err)?;
         file.write_all(&bytes).map_err(err)?;
         file.sync_all().map_err(err)?;
     }

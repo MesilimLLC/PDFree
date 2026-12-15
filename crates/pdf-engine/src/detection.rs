@@ -732,20 +732,6 @@ fn has_useful_label(label: &str) -> bool {
     .any(|term| lower.contains(term))
 }
 
-fn nearby_useful_word(words: &[Word], r: TextRect, checkbox: bool) -> Option<(String, f32)> {
-    words
-        .iter()
-        .filter(|word| has_useful_label(&word.text))
-        .filter_map(|word| label_distance(word, r, checkbox).map(|distance| (distance, word)))
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(_, word)| {
-            (
-                word.text.trim().trim_end_matches(':').to_string(),
-                word.confidence,
-            )
-        })
-}
-
 fn label(words: &[Word], r: TextRect, checkbox: bool) -> Option<(String, f32)> {
     let mut near = words
         .iter()
@@ -1094,17 +1080,11 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
         }) {
             continue;
         }
-        let nearest_label = label(words, r, check);
-        let nearby = if !shape.closed
-            && !shape.blank
-            && nearest_label
-                .as_ref()
-                .is_none_or(|(label, _)| !has_useful_label(label))
-        {
-            nearby_useful_word(words, r, check).or(nearest_label)
-        } else {
-            nearest_label
-        };
+        // Only the contiguous label segment ending at this field may name it.
+        // Reaching across a wide gap would steal a neighboring field's label,
+        // and the segment's joined text already covers multi-word terms such as
+        // "number of" and "signed by".
+        let nearby = label(words, r, check);
         let (label, ocr_conf) = nearby.clone().unwrap_or(("Field".into(), 0.4));
         if !check
             && !shape.blank

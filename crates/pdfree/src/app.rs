@@ -682,6 +682,7 @@ impl State {
 
     fn refresh_viewport(&mut self, ui: &AppWindow, view: Viewport, changed: bool) {
         let refresh_needed = self.viewport.refresh_layout(ui, &view);
+        self.refresh_note_anchor(ui);
         if refresh_needed || changed {
             self.trace.event("viewport_changed", serde_json::json!({"generation":self.viewport.generation,"scroll_y":view.scroll_y,"zoom":self.viewport.zoom}));
             self.refresh(ui, view);

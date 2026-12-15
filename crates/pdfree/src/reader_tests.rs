@@ -122,11 +122,21 @@ fn first_field_starts_at_page_one_and_scan_result_keeps_its_scope() {
         .flatten()
         .position(|field| field.editable && field.spec.kind.is_text())
         .expect("fixture has an editable text field") as i32;
-    ui.invoke_form_select(text_field);
+    state.form_select(&ui, text_field);
     let changed_text = "Saved before first-field navigation";
     ui.set_form_value(changed_text.into());
     state.navigate(&ui, 1);
     state.action(&ui, "form-first");
+    // The dirty field must commit before the traversal starts: the window is
+    // busy and the viewport has not jumped to page one yet.
+    assert!(
+        ui.get_file_busy(),
+        "dirty field commit should start before first-field navigation"
+    );
+    assert_eq!(
+        state.viewport.reading_page, 1,
+        "viewport must not move until the commit completes"
+    );
     wait(&mut state, &ui, |state, ui| {
         !ui.get_file_busy()
             && ui.get_current_page_number() == 1
@@ -200,6 +210,12 @@ fn form_first_selects_a_field_from_an_uncached_page() {
             state.forms.records.contains_key(&page)
         });
     }
+    // The uncached traversal must move the viewport to the page holding the
+    // next field before that page's records arrive.
+    assert_eq!(
+        state.viewport.reading_page, 5,
+        "first-field traversal should navigate to page six"
+    );
     state.form_refresh(&ui, &[5]);
     let last_page_forms = Event::Forms {
         document: state.document.document,
@@ -210,6 +226,10 @@ fn form_first_selects_a_field_from_an_uncached_page() {
     assert!(state.form_event(&ui, &last_page_forms));
 
     assert!(ui.get_form_selected());
+    assert_eq!(
+        state.viewport.reading_page, 5,
+        "first field should be selected on page six"
+    );
     assert_eq!(ui.get_form_name().as_str(), later_field.spec.name.as_str());
 }
 

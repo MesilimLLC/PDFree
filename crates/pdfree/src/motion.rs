@@ -36,6 +36,18 @@ impl ZoomSnapshot {
         let [sx, sy, width, height, _] = view(ui);
         let width = (width - 14.).max(0.);
         let clip = [0., 0., width, height];
+        // The preview paints one opaque rectangle over the whole viewport and
+        // applies a single scale/offset. Capturing only the anchor page would
+        // hide any other visible page, and the scale cannot keep inter-page
+        // gaps aligned. Only animate the preview when one page is visible.
+        let visible_pages = ui
+            .get_pages()
+            .iter()
+            .filter(|page| intersect_area([page.x + sx, page.y + sy, page.w, page.h], clip) > 0.)
+            .count();
+        if visible_pages > 1 {
+            return None;
+        }
         let PageRect {
             x,
             y,

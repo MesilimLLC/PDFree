@@ -272,6 +272,23 @@ impl PreparedRename {
                 if fs::metadata(&backup).is_ok_and(|m| m.len() == 0) {
                     let _ = fs::remove_file(&backup);
                 }
+                // On Unix a failed replacement leaves the original at `target`:
+                // the final rename is the only step that changes it. Roll the
+                // original back to its source name even though the recovery copy
+                // exists, and keep that copy only if the rollback itself fails.
+                #[cfg(not(windows))]
+                if backup.exists() && target.exists() {
+                    let result = rollback_rename(
+                        source,
+                        target.clone(),
+                        moved,
+                        format!("Saving annotations failed: {e}"),
+                    );
+                    if !moved || !target.exists() {
+                        let _ = fs::remove_file(&backup);
+                    }
+                    return (baseline, result);
+                }
                 // ReplaceFile can leave the original at its backup name on rare failures.
                 // Never delete or overwrite that recovery copy when recovery is uncertain.
                 if backup.exists() {
@@ -391,6 +408,36 @@ fn replace_file(
     Ok(())
 }
 
+/// Match the recovery file's owner and group to the original before copying its
+/// mode. A fresh inode would otherwise take the process's effective group, so
+/// copying a group-readable mode could expose the backup to a group that could
+/// not read the original. Fails rather than widening access when the original
+/// group cannot be reproduced.
+#[cfg(target_os = "linux")]
+fn match_original_ownership(recovery: &File, original: &std::fs::Metadata) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::io::AsRawFd;
+
+    let fd = recovery.as_raw_fd();
+    let uid = original.uid();
+    let gid = original.gid();
+    if unsafe { libc::fchown(fd, uid, gid) } == 0 {
+        return Ok(());
+    }
+    // Changing the owner may be unprivileged; matching the group alone is
+    // enough to keep group permissions scoped to the original's group.
+    if unsafe { libc::fchown(fd, libc::uid_t::MAX, gid) } == 0 {
+        return Ok(());
+    }
+    if original.mode() & 0o070 != 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "cannot preserve the original file group for the recovery copy",
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(not(windows))]
 fn copy_recovery_file(
     target: &Path,
@@ -406,6 +453,8 @@ fn copy_recovery_file(
         recovery.set_len(0)?;
         recovery.seek(SeekFrom::Start(0))?;
         io::copy(&mut source, &mut recovery)?;
+        #[cfg(target_os = "linux")]
+        match_original_ownership(&recovery, original)?;
         recovery.set_permissions(original.permissions())?;
         recovery.sync_all()
     })();

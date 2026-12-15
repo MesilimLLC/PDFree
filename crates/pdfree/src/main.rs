@@ -82,6 +82,24 @@ fn read_portal_reduced_motion() -> Option<bool> {
     match value {
         "0" => Some(false),
         "1" => Some(true),
+        // 2 = prefer no reduced motion (animations allowed).
+        "2" => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn read_gnome_reduced_motion() -> Option<bool> {
+    // GNOME 46 and older do not expose the standardized portal key. Fall back
+    // to the GNOME interface setting and invert its "animations enabled" flag.
+    let output = std::process::Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.interface", "enable-animations"])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    match String::from_utf8_lossy(&output.stdout).trim() {
+        "true" => Some(false),
+        "false" => Some(true),
         _ => None,
     }
 }
@@ -93,10 +111,10 @@ fn start_motion_preference_monitor() {
         .name("pdfree-motion-preference".into())
         .spawn(|| {
             loop {
-                REDUCED_MOTION.store(
-                    read_portal_reduced_motion().unwrap_or(true),
-                    Ordering::Relaxed,
-                );
+                let reduced = read_portal_reduced_motion()
+                    .or_else(read_gnome_reduced_motion)
+                    .unwrap_or(true);
+                REDUCED_MOTION.store(reduced, Ordering::Relaxed);
                 std::thread::sleep(Duration::from_secs(1));
             }
         });

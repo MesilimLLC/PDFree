@@ -724,6 +724,22 @@ impl State {
             ui.invoke_focus_note();
         }
     }
+    /// Keep the note marker on its PDF point when the page layout moves under
+    /// it (window resize or zoom). `note_target` stores page-local points; the
+    /// marker is projected through the current page rectangle and zoom.
+    pub(super) fn refresh_note_anchor(&self, ui: &AppWindow) {
+        if !ui.get_note_anchor_visible() {
+            return;
+        }
+        let Some((page, x, y, _)) = self.editor.note_target else {
+            return;
+        };
+        let scale = self.viewport.zoom * 96.0 / 72.0;
+        if let Some(rect) = self.viewport.layout.pages.get(page) {
+            ui.set_note_anchor_x(rect.x + x * scale);
+            ui.set_note_anchor_y(rect.y + y * scale);
+        }
+    }
     pub fn annotation_click(&mut self, ui: &AppWindow, index: i32) {
         if ui.get_pending_open() || self.edit_blocked(ui) || index < 0 {
             return;
@@ -1109,9 +1125,9 @@ fn submit_print_to_cups(
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = worker_ui.upgrade() {
                     ui.set_file_busy(false);
-                    if ui.get_file_message() == "Submitting PDF to CUPS…" {
-                        ui.set_file_message(message.into());
-                    }
+                    // Report the print result even if a reader warning replaced
+                    // the transient "Submitting…" text while lp was running.
+                    ui.set_file_message(message.into());
                 }
             });
         });
@@ -1127,24 +1143,59 @@ fn submit_print_to_cups(
 
 #[cfg(target_os = "linux")]
 fn submit_to_cups(executable: &std::ffi::OsStr, path: &std::path::Path) -> Result<(), String> {
+    use std::io::Read;
     use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+
+    // A hung CUPS client or scheduler must not keep the window unclosable or
+    // block saves forever while `file_busy` is held for this handoff.
+    const TIMEOUT: Duration = Duration::from_secs(30);
 
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
         .map_err(|error| format!("Could not protect the temporary print copy: {error}"))?;
-    match std::process::Command::new(executable).arg(path).output() {
-        Ok(output) if output.status.success() => Ok(()),
-        Ok(output) => {
-            let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-            if detail.is_empty() {
-                Err(format!("CUPS rejected the print job ({}).", output.status))
-            } else {
-                Err(format!("CUPS rejected the print job: {detail}"))
+    let mut child = match std::process::Command::new(executable)
+        .arg(path)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(
+                "CUPS printing is unavailable. Install cups-client and configure a printer.".into(),
+            );
+        }
+        Err(error) => return Err(format!("Could not submit the PDF to CUPS: {error}")),
+    };
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() < TIMEOUT => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("CUPS did not respond in time; the print job was cancelled.".into());
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("Could not submit the PDF to CUPS: {error}"));
             }
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            Err("CUPS printing is unavailable. Install cups-client and configure a printer.".into())
-        }
-        Err(error) => Err(format!("Could not submit the PDF to CUPS: {error}")),
+    };
+    let mut detail = String::new();
+    if let Some(mut stderr) = child.stderr.take() {
+        let _ = stderr.read_to_string(&mut detail);
+    }
+    if status.success() {
+        Ok(())
+    } else if detail.trim().is_empty() {
+        Err(format!("CUPS rejected the print job ({status})."))
+    } else {
+        Err(format!("CUPS rejected the print job: {}", detail.trim()))
     }
 }
 
