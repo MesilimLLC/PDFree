@@ -33,8 +33,15 @@ pub(super) struct ZoomSnapshot {
 
 impl ZoomSnapshot {
     pub(super) fn capture(ui: &AppWindow, layout: &Layout, anchor: usize) -> Option<Self> {
-        let [sx, sy, width, height, _] = view(ui);
-        let width = (width - 14.).max(0.);
+        let [sx, sy, view_width, view_height, _] = view(ui);
+        let width = (view_width - 14.).max(0.);
+        // Match the preview rectangle, which reserves 14px for the horizontal
+        // scrollbar only when the document is wider than the viewport.
+        let height = if ui.get_document_width() > width {
+            (view_height - 14.).max(0.)
+        } else {
+            view_height
+        };
         let clip = [0., 0., width, height];
         // The preview paints one opaque rectangle over the whole viewport and
         // applies a single scale/offset. Capturing only the anchor page would

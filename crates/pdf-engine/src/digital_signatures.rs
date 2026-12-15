@@ -819,13 +819,17 @@ mod platform {
     pub(super) fn verify(cms_der: &[u8], data: &[&[u8]]) -> Result<String> {
         let content = join(data)?;
         let mut cms = CmsContentInfo::from_der(cms_der).map_err(err)?;
+        // NO_SIGNER_CERT_VERIFY keeps certificate-chain trust unevaluated (the
+        // caller reports certificate_trust_evaluated: false). The signature is
+        // still checked against the signer certificate embedded in the CMS, and
+        // the structural lookup below fails unless exactly one signer and its
+        // matching certificate are present, so a CMS without a signer cert is
+        // rejected before this returns success.
         cms.verify(
             None,
             None,
             Some(&content),
             None,
-            // Keep the existing trust boundary: verify signature integrity while
-            // leaving certificate-chain trust unevaluated.
             CMSOptions::BINARY | CMSOptions::NO_SIGNER_CERT_VERIFY,
         )
         .map_err(|_| {

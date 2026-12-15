@@ -1177,7 +1177,9 @@ fn submit_to_cups(executable: &std::ffi::OsStr, path: &std::path::Path) -> Resul
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err("CUPS did not respond in time; the print job was cancelled.".into());
+                // Only the local lp process was killed; the job may already be
+                // queued, so do not claim it was cancelled.
+                return Err("CUPS did not respond in time; the print job state is unknown.".into());
             }
             Err(error) => {
                 let _ = child.kill();
