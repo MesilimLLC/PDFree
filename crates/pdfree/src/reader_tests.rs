@@ -10178,6 +10178,31 @@ fn navigation_waits_for_target_forms_and_abandons_failed_targets() {
     wait(&mut state.borrow_mut(), &ui, |_, u| {
         u.get_form_selected() && u.get_form_name() == "member_phone"
     });
+    let revision_error = Event::ReaderError {
+        document,
+        operation: "forms",
+        page: Some(target.page as usize),
+        message: "Could not read the page.".into(),
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &revision_error));
+    assert!(
+        state
+            .borrow()
+            .forms
+            .failed_pages
+            .contains(&(target.page as usize))
+    );
+    ui.set_form_value("555-0101".into());
+    state.borrow_mut().action(&ui, "form-commit");
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy()
+            && s.forms
+                .records
+                .values()
+                .flatten()
+                .any(|field| field.spec.name == "member_phone" && field.value.text() == "555-0101")
+            && !s.forms.failed_pages.contains(&(target.page as usize))
+    });
 }
 
 #[test]
@@ -10221,13 +10246,21 @@ fn failed_browser_page_restores_review_hint_and_can_be_retried() {
         "Suggested type: Date",
         "clearing the failed pending selection must refresh review controls"
     );
+    let wanted = state.borrow().forms.wanted.clone();
+    assert!(wanted.contains(&(target.page as usize)));
     assert!(
-        !state
+        state
             .borrow()
             .forms
-            .wanted
+            .failed_pages
             .contains(&(target.page as usize)),
-        "a failed page must leave the wanted set so a retry is requested"
+        "the failure must be tracked separately from the wanted pages"
+    );
+    state.borrow_mut().form_refresh(&ui, &[0, 1]);
+    assert_eq!(
+        state.borrow().forms.wanted,
+        wanted,
+        "an unchanged refresh must not restart the failed page batch"
     );
 
     ui.invoke_form_browser_select(target.page, target.field, target.widget);
@@ -10238,6 +10271,12 @@ fn failed_browser_page_restores_review_hint_and_can_be_retried() {
             .forms
             .wanted
             .contains(&(target.page as usize))
+            && !state
+                .borrow()
+                .forms
+                .failed_pages
+                .contains(&(target.page as usize)),
+        "an explicit selection clears the failed state and retries the page"
     );
     wait(&mut state.borrow_mut(), &ui, |_, u| {
         u.get_form_selected() && u.get_form_name() == "member_phone"

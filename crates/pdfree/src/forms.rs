@@ -861,7 +861,12 @@ enum Confirmation {
 #[derive(Default)]
 pub(crate) struct Forms {
     pub(super) records: BTreeMap<usize, Vec<FormField>>,
+    // Pages still desired by the viewport or a continuation, including
+    // failed pages that are temporarily suppressed from rereads.
     pub(super) wanted: Vec<usize>,
+    // Failed pages remain in `wanted` until an explicit retry or revision
+    // change, but are not sent to the engine while present here.
+    pub(super) failed_pages: BTreeSet<usize>,
     selected: Option<FieldRef>,
     // Fields checked for one batch delete. This is separate from the row
     // that is open in the editor, so reviewing can continue while the
@@ -1054,6 +1059,14 @@ impl Forms {
     }
 }
 impl State {
+    fn retry_form_page(&mut self, page: usize) {
+        if self.forms.failed_pages.remove(&page) {
+            // Force form_refresh to send a new request for this explicitly
+            // retried page; unchanged viewport refreshes keep it suppressed.
+            self.forms.wanted.retain(|wanted| *wanted != page);
+        }
+    }
+
     pub(super) fn reset_forms(&mut self, ui: &AppWindow) {
         self.forms = Default::default();
         ui.set_form_draw(false);
@@ -1847,6 +1860,7 @@ impl State {
             // scroll to the editor and the list stays in view.
             self.form_select_inner(ui, record_index as i32, true, false);
         } else {
+            self.retry_form_page(spec.page);
             if self.form_commit(ui) {
                 if ui.get_file_busy() {
                     self.forms.browser_pending = Some((id, spec.rect));
@@ -1998,6 +2012,7 @@ impl State {
             self.form_select(ui, index as i32);
             return;
         }
+        self.retry_form_page(issue.id.page);
         // The page is not loaded yet. Keep the exact field as the next
         // selection and go to its page; radio members share a name.
         self.forms.pending = Some(PendingSelection {
@@ -3110,6 +3125,7 @@ impl State {
                             }
                             self.forms.review_pages.pop_front();
                         } else {
+                            self.retry_form_page(page);
                             self.navigate(ui, page);
                             // Request the queue front again. Its response may
                             // have been dropped. form_refresh puts this page
@@ -3780,6 +3796,7 @@ impl State {
         if self.forms.records.contains_key(&next) {
             self.form_navigate(ui, previous, true, review);
         } else {
+            self.retry_form_page(next);
             self.navigate(ui, next);
             self.forms.wanted.clear();
             // The page load is asynchronous even when the file is not busy.
@@ -4351,6 +4368,7 @@ impl State {
                     .into(),
                 );
                 if let Some(page) = review_pages.first() {
+                    self.retry_form_page(*page);
                     self.navigate(ui, *page);
                     self.forms.wanted.clear();
                     // A review continuation that arrived during the scan
@@ -4444,6 +4462,7 @@ impl State {
                 }
                 self.forms.records.clear();
                 self.forms.wanted.clear();
+                self.forms.failed_pages.clear();
                 self.forms.selected = None;
                 ui.set_form_selected(false);
                 ui.set_form_value_preview("".into());
@@ -4813,7 +4832,8 @@ impl State {
                 fields,
             } if *document == self.document.document
                 && *revision == self.editor.revision
-                && self.forms.wanted.contains(page) =>
+                && self.forms.wanted.contains(page)
+                && !self.forms.failed_pages.contains(page) =>
             {
                 self.forms.records.insert(*page, fields.clone());
                 self.remember_values();
@@ -5004,6 +5024,9 @@ impl State {
                 if page_action_failed {
                     self.forms.pending_action = None;
                 }
+                if let Some(failed_page) = *page {
+                    self.forms.failed_pages.insert(failed_page);
+                }
                 if ui.get_file_busy() {
                     if focus.is_some() {
                         self.forms.browser_focus_pending = focus;
@@ -5080,8 +5103,16 @@ impl State {
                 .records
                 .retain(|p, _| wanted.contains(p) || Some(*p) == selected_page);
             self.forms.wanted = wanted.clone();
-            self.engine
-                .form_pages(self.document.document, self.editor.revision, wanted);
+            // `wanted` tracks intent, while persistent read failures are
+            // retried only after retry_form_page clears their marker.
+            let request = wanted
+                .into_iter()
+                .filter(|page| !self.forms.failed_pages.contains(page))
+                .collect::<Vec<_>>();
+            if !request.is_empty() {
+                self.engine
+                    .form_pages(self.document.document, self.editor.revision, request);
+            }
         }
         self.form_overlays(ui);
     }
