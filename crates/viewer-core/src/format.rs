@@ -254,6 +254,7 @@ pub fn normalize_number(input: &str, format: &str, decimals: u8) -> Result<Strin
         if !(1..=3).contains(&first.len())
             || groups.any(|group| group.len() != 3 || !group.bytes().all(|b| b.is_ascii_digit()))
             || first.is_empty()
+            || first.starts_with('0')
             || !first.bytes().all(|b| b.is_ascii_digit())
         {
             return Err(error());
@@ -299,17 +300,13 @@ pub fn normalize_number(input: &str, format: &str, decimals: u8) -> Result<Strin
     if fraction.len() > decimals as usize {
         return Err(error());
     }
-    while whole.len() > 1 && whole.starts_with('0') {
-        whole.remove(0);
-    }
-    if whole.is_empty() {
-        whole.push('0');
-    }
+    let whole = whole.trim_start_matches('0');
+    let whole = if whole.is_empty() { "0" } else { whole };
     let mut out = String::new();
     if negative {
         out.push('-');
     }
-    out.push_str(&whole);
+    out.push_str(whole);
     if !fraction.is_empty() {
         out.push('.');
         out.push_str(&fraction);
@@ -324,13 +321,17 @@ pub fn format_number(value: &str, format: &str, currency: &str, locale: Locale) 
     if text.is_empty() {
         return String::new();
     }
-    // Preserve a malformed stored value exactly; formatting it could silently
-    // turn "12.3.4" into "12.3" and rewrite the field on the next blur.
-    if normalize_number(text, format, 12).is_err() {
+    // Stored values are canonical. If this is an older locally formatted
+    // value, normalize it once and format that accepted result.
+    let Ok(canonical) =
+        normalize_canonical_number(text, 12).or_else(|_| normalize_number(text, format, 12))
+    else {
+        // Preserve malformed values exactly; displaying a shortened guess
+        // could turn an untouched draft into a destructive edit.
         return value.into();
-    }
-    let negative = text.starts_with('-');
-    let unsigned = text.trim_start_matches(['-', '+']);
+    };
+    let negative = canonical.starts_with('-');
+    let unsigned = canonical.trim_start_matches(['-', '+']);
     let mut parts = unsigned.split('.');
     let whole = parts.next().unwrap_or("").trim_start_matches('0');
     let whole = if whole.is_empty() { "0" } else { whole };
@@ -396,9 +397,12 @@ pub fn format_currency_in_with_decimals(
     let mut parts = canonical.split('.');
     let whole = parts.next().unwrap_or("0");
     let fraction = parts.next().unwrap_or("");
-    let fraction = format!("{fraction:0<width$}", width = decimals as usize);
-    let fraction = &fraction[..decimals as usize];
-    let value = if decimals == 0 {
+    let fraction = if fraction.len() < decimals as usize {
+        format!("{fraction:0<width$}", width = decimals as usize)
+    } else {
+        fraction.to_string()
+    };
+    let value = if fraction.is_empty() {
         whole.to_string()
     } else {
         format!("{whole}.{fraction}")
@@ -412,6 +416,7 @@ fn valid_grouping(text: &str, separator: char) -> bool {
     let mut groups = text.split(separator);
     let first = groups.next().unwrap_or("");
     (1..=3).contains(&first.len())
+        && !first.starts_with('0')
         && first.bytes().all(|b| b.is_ascii_digit())
         && groups.all(|group| group.len() == 3 && group.bytes().all(|b| b.is_ascii_digit()))
 }
@@ -633,8 +638,11 @@ mod tests {
         );
         assert_eq!(normalize_number("1234,5", "1,234.56", 2).unwrap(), "1234.5");
         assert_eq!(normalize_number("1,234", "1,234.56", 2).unwrap(), "1234");
+        assert!(normalize_number("0,123", "1,234.56", 2).is_err());
         assert_eq!(normalize_number("-12", "1.234,56", 2).unwrap(), "-12");
         assert!(normalize_number("1.2345", "1,234.56", 2).is_err());
+        let long_zero = format!("{}{},5", "0".repeat(1_000_000), "0");
+        assert_eq!(normalize_number(&long_zero, "1.234,56", 2).unwrap(), "0.5");
         assert!(normalize_number("twelve", "1,234.56", 2).is_err());
         assert!(normalize_number("--12", "1,234.56", 2).is_err());
         assert!(normalize_number("12-", "1,234.56", 2).is_err());
@@ -658,6 +666,14 @@ mod tests {
         assert_eq!(
             format_number("1234.5", "1,234.56", "USD", Locale::EnUs),
             "$1,234.5"
+        );
+        assert_eq!(
+            format_number("12.345.678", "1.234,56", "", Locale::DeDe),
+            "12.345.678"
+        );
+        assert_eq!(
+            format_currency_in_with_decimals("1.239", "EUR", "1.234,56", Locale::DeDe, 2),
+            "1,239\u{a0}€"
         );
         assert_eq!(format_currency("1234.5", "USD", Locale::EnUs), "$1,234.50");
         assert_eq!(

@@ -4,7 +4,7 @@ use pdf_engine::FormValuesMode;
 use pdf_engine::{EditCommand, Event};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use viewer_core::{
     FieldKind, FieldRef, FieldSpec, FormEdit, FormField, FormIssue, FormProblem, FormValue, Layout,
@@ -244,7 +244,7 @@ const MAX_ISSUE_ROWS: usize = 50;
 
 // A values file is a small data file. Reading a larger one on the UI thread
 // would freeze the window.
-const MAX_VALUES_FILE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_VALUES_FILE_BYTES: u64 = viewer_core::sheet::MAX_SHEET_BYTES as u64;
 
 fn issue_detail(locale: viewer_core::Locale, issue: &FormIssue) -> String {
     match issue.problem {
@@ -296,6 +296,105 @@ pub enum FieldMapDialog {
 // A field list is a small layout file. Reading a larger one on the UI thread
 // would freeze the window.
 const MAX_FIELD_MAP_BYTES: u64 = 2 * 1024 * 1024;
+
+fn canonical_export_target(path: &Path) -> Result<PathBuf, String> {
+    if let Ok(path) = std::fs::canonicalize(path) {
+        return Ok(path);
+    }
+    if std::fs::symlink_metadata(path).is_ok() {
+        return Err("Could not verify the output destination.".into());
+    }
+    let name = path.file_name().ok_or("Choose a valid output filename.")?;
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    Ok(std::fs::canonicalize(parent)
+        .map_err(|_| "Could not verify the output destination.")?
+        .join(name))
+}
+
+fn same_canonical_path(left: &Path, right: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        left.to_string_lossy()
+            .eq_ignore_ascii_case(&right.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        left == right
+    }
+}
+
+fn same_file_identity(source: &Path, target: &Path) -> Option<bool> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let source = std::fs::metadata(source).ok()?;
+        let target = std::fs::metadata(target).ok()?;
+        Some(source.dev() == target.dev() && source.ino() == target.ino())
+    }
+    #[cfg(windows)]
+    {
+        use std::{fs::File, os::windows::io::AsRawHandle};
+        use windows_sys::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+        };
+
+        let source = File::open(source).ok()?;
+        let target = File::open(target).ok()?;
+        let mut source_info = BY_HANDLE_FILE_INFORMATION::default();
+        let mut target_info = BY_HANDLE_FILE_INFORMATION::default();
+        let source_read =
+            unsafe { GetFileInformationByHandle(source.as_raw_handle(), &mut source_info) };
+        let target_read =
+            unsafe { GetFileInformationByHandle(target.as_raw_handle(), &mut target_info) };
+        if source_read == 0 || target_read == 0 {
+            return None;
+        }
+        Some(
+            source_info.dwVolumeSerialNumber == target_info.dwVolumeSerialNumber
+                && source_info.nFileIndexHigh == target_info.nFileIndexHigh
+                && source_info.nFileIndexLow == target_info.nFileIndexLow,
+        )
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (source, target);
+        Some(false)
+    }
+}
+
+fn validate_export_destination(
+    open_pdf: Option<&Path>,
+    target: &Path,
+    extension: &str,
+) -> Result<(), String> {
+    if !target
+        .extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|value| value.eq_ignore_ascii_case(extension))
+    {
+        return Err(format!("Choose a .{extension} file for this export."));
+    }
+    let Some(open_pdf) = open_pdf else {
+        return Ok(());
+    };
+    let source =
+        std::fs::canonicalize(open_pdf).map_err(|_| "Could not verify the open PDF path.")?;
+    let destination = canonical_export_target(target)?;
+    if same_canonical_path(&source, &destination) {
+        return Err("The export destination cannot be the open PDF.".into());
+    }
+    if target
+        .try_exists()
+        .map_err(|_| "Could not verify the output destination.")?
+        && same_file_identity(open_pdf, target).ok_or("Could not verify the output destination.")?
+    {
+        return Err("The export destination cannot be the open PDF.".into());
+    }
+    Ok(())
+}
 
 fn kind_from_name(name: &str) -> Option<FieldKind> {
     // Field lists saved before the clearer label used this older name.
@@ -540,6 +639,7 @@ fn merge_catalog(
     complete: bool,
     scanned_pages: &[usize],
 ) -> BTreeMap<FieldRef, FormField> {
+    let scanned_pages = scanned_pages.iter().copied().collect::<BTreeSet<_>>();
     let mut merged: BTreeMap<FieldRef, FormField> = catalog
         .iter()
         .cloned()
@@ -740,6 +840,8 @@ struct PendingSelection {
     // True when the editor may take keyboard focus. A browser row keeps
     // focus on the row so the list stays in view.
     focus: bool,
+    // A keyboard move/resize restores focus to the same page handle.
+    handle_focus: Option<bool>,
 }
 
 /// One confirm action. `Chosen` waits for a draft save; `InFlight` waits for
@@ -823,6 +925,9 @@ pub(crate) struct Forms {
     // True from a values request until its FormValues event is handled. The
     // tick retries a held import once the file operation has finished.
     values_requested: bool,
+    // Only one values/layout scan may be outstanding because the engine's
+    // exchange channel coalesces requests into one slot.
+    values_scan_active: bool,
     // Saved field-list exchange: a pending file dialog, the save target, and
     // the parsed layout waiting for the whole-document field list.
     field_map_dialog: Option<FieldMapDialog>,
@@ -1397,7 +1502,7 @@ impl State {
             } else if self.forms.browser_partial {
                 format!(
                     "{base} {}",
-                    crate::i18n::status(locale, "Some pages could not be read.")
+                    crate::i18n::status(locale, "The field list may be incomplete.")
                 )
             } else {
                 base
@@ -1544,7 +1649,22 @@ impl State {
         // restore loads its field without moving a reader who has scrolled
         // away.
         if let Some(index) = index {
+            let handle_focus = pending.handle_focus;
             self.form_select_inner(ui, index as i32, pending.reveal, pending.focus);
+            if let Some(resize) = handle_focus {
+                if ui.get_form_mode() > 0
+                    && ui.get_form_edit_index() >= 0
+                    && self.form_page_visible(ui, pending.page)
+                    && ui.get_form_authorable()
+                {
+                    ui.set_form_handle_focus_kind(if resize { 2 } else { 1 });
+                    ui.set_form_handle_focus_request(
+                        ui.get_form_handle_focus_request().wrapping_add(1),
+                    );
+                } else {
+                    ui.set_form_handle_focus_kind(0);
+                }
+            }
         }
     }
 
@@ -1637,6 +1757,7 @@ impl State {
             self.form_error(ui, "Wait for the current file action to finish.");
             return;
         }
+        ui.set_form_handle_focus_kind(0);
         let id = FieldRef {
             field,
             widget,
@@ -1648,6 +1769,11 @@ impl State {
         let focused_row = browser_row_index(ui, &id)
             .filter(|index| ui.get_form_browser_focus_row() == *index as i32)
             .map(|index| index as i32);
+        // Browser navigation deliberately keeps focus on the row. Clear any
+        // value-control latch left by keyboard editing the previously selected
+        // field so a rebuilt editor cannot take focus from the browser.
+        ui.set_form_list_focus(false);
+        ui.set_form_value_focus_pending(false);
         let loaded = self
             .forms
             .records
@@ -1681,6 +1807,7 @@ impl State {
                 id: Some(id),
                 reveal: true,
                 focus: false,
+                handle_focus: None,
             });
             if focused_row.is_some() {
                 // The row rebuilds when its page loads. Restore focus after
@@ -1819,6 +1946,7 @@ impl State {
             id: Some(issue.id),
             reveal: true,
             focus: true,
+            handle_focus: None,
         });
         self.navigate(ui, issue.id.page);
         self.forms.wanted.clear();
@@ -1871,6 +1999,13 @@ impl State {
         let Some(path) = path else {
             return;
         };
+        if self.forms.values_scan_active {
+            self.form_error(
+                ui,
+                "Another form values scan is running; this field-list operation was cancelled.",
+            );
+            return;
+        }
         self.forms.field_map_save = None;
         self.forms.field_map_load = None;
         self.forms.field_map_stale = false;
@@ -2025,6 +2160,13 @@ impl State {
         let Some(path) = path else {
             return;
         };
+        if self.forms.values_scan_active {
+            self.form_error(
+                ui,
+                "Another form values scan is running; this values-file operation was cancelled.",
+            );
+            return;
+        }
         self.forms.values_export = None;
         self.forms.values_import = None;
         self.forms.values_stale = false;
@@ -2056,13 +2198,24 @@ impl State {
         self.request_form_values();
     }
     fn form_pending(&mut self, page: usize, name: String, widget: Option<i32>, reveal: bool) {
+        self.form_pending_focus(page, name, widget, reveal, reveal);
+    }
+    fn form_pending_focus(
+        &mut self,
+        page: usize,
+        name: String,
+        widget: Option<i32>,
+        reveal: bool,
+        focus: bool,
+    ) {
         self.forms.pending = Some(PendingSelection {
             page,
             name,
             widget,
             id: None,
             reveal,
-            focus: reveal,
+            focus,
+            handle_focus: None,
         });
     }
     pub(super) fn completion_check_running(&self) -> bool {
@@ -2072,7 +2225,10 @@ impl State {
         self.forms.check_action = None;
         self.forms.certificate_target = None;
     }
-    fn request_form_values(&self) {
+    fn request_form_values(&mut self) {
+        if self.forms.values_scan_active {
+            return;
+        }
         let mode = if self.forms.field_map_save.is_some() || self.forms.field_map_load.is_some() {
             FormValuesMode::Layout
         } else if self.forms.values_export.is_some() {
@@ -2080,6 +2236,7 @@ impl State {
         } else {
             FormValuesMode::Import
         };
+        self.forms.values_scan_active = true;
         self.engine
             .form_values_with_mode(self.document.document, self.editor.revision, mode);
     }
@@ -2672,10 +2829,13 @@ impl State {
                     } else {
                         "Off".into()
                     };
-                    if let Some(row) = self.forms.browser.get_mut(&f.id) {
-                        row.value = FormValue::Text(text.clone());
-                    }
-                    self.form_pending(f.spec.page, f.spec.name, Some(f.id.widget), false);
+                    self.form_pending_focus(
+                        f.spec.page,
+                        f.spec.name.clone(),
+                        Some(f.id.widget),
+                        false,
+                        true,
+                    );
                     self.form_submit(
                         ui,
                         FormEdit::SetValue {
@@ -2689,10 +2849,13 @@ impl State {
                 if let Some(f) = self.selected_form()
                     && let Some(v) = f.export_values.get(ui.get_form_choice() as usize)
                 {
-                    if let Some(row) = self.forms.browser.get_mut(&f.id) {
-                        row.value = FormValue::Text(v.clone());
-                    }
-                    self.form_pending(f.spec.page, f.spec.name.clone(), Some(f.id.widget), false);
+                    self.form_pending_focus(
+                        f.spec.page,
+                        f.spec.name.clone(),
+                        Some(f.id.widget),
+                        false,
+                        true,
+                    );
                     self.form_submit(
                         ui,
                         FormEdit::SetValue {
@@ -3104,6 +3267,7 @@ impl State {
         if ui.get_file_busy() {
             return;
         }
+        ui.set_form_handle_focus_kind(0);
         let Some(f) = self
             .forms
             .records
@@ -3133,6 +3297,7 @@ impl State {
                     id: None,
                     reveal,
                     focus,
+                    handle_focus: None,
                 });
             }
             return;
@@ -3208,7 +3373,9 @@ impl State {
         let number_preview = (f.spec.kind == FieldKind::Number && !f.value.text().is_empty())
             .then(|| viewer_core::display_number(&f.value.text(), &f.spec, locale));
         ui.set_form_value_preview(number_preview.clone().unwrap_or_default().into());
-        ui.set_form_value(number_preview.unwrap_or_else(|| f.value.text()).into());
+        // Formatting is a preview only. Keep the editable draft canonical so
+        // merely blurring an untouched number cannot alter its stored digits.
+        ui.set_form_value(f.value.text().into());
         ui.set_form_checked(f.value.text() == f.export_value);
         ui.set_form_required(f.spec.required);
         ui.set_form_readonly(f.spec.read_only);
@@ -3697,9 +3864,10 @@ impl State {
         if !f.authorable {
             return;
         }
-        // Keyboard deltas are PDF units, not screen pixels. Convert them to
-        // the current zoom so one unit moves even at 100% zoom.
+        // The UI sends logical pixels. Scale them to PDF points so a keyboard
+        // step stays visually consistent at every zoom level.
         let scale = self.viewport.zoom * 96. / 72.;
+        let (dx, dy) = (dx / scale, dy / scale);
         let mut spec = f.spec;
         let mut r = spec.rect;
         if resize {
@@ -3719,7 +3887,15 @@ impl State {
         ui.set_form_draft_y(spec.rect.top * scale);
         ui.set_form_draft_w((spec.rect.right - spec.rect.left) * scale);
         ui.set_form_draft_h((spec.rect.bottom - spec.rect.top) * scale);
-        self.form_pending(spec.page, spec.name.clone(), None, false);
+        self.forms.pending = Some(PendingSelection {
+            page: spec.page,
+            name: spec.name.clone(),
+            widget: Some(f.id.widget),
+            id: Some(f.id),
+            reveal: false,
+            focus: false,
+            handle_focus: Some(resize),
+        });
         self.form_submit(ui, FormEdit::Update { id: f.id, spec });
     }
     pub fn form_drag(
@@ -4059,6 +4235,7 @@ impl State {
                         id: Some(id),
                         reveal: true,
                         focus: false,
+                        handle_focus: None,
                     });
                     self.forms.wanted.clear();
                     self.form_zoom_to(ui, id.page, rect);
@@ -4081,6 +4258,13 @@ impl State {
                 complete,
                 truncated,
             } if *document == self.document.document => {
+                // The UI serializes requests, so this reply belongs to the
+                // one exchange recorded here. Ignore any orphaned reply
+                // instead of consuming another operation's pending target.
+                if !self.forms.values_scan_active {
+                    return true;
+                }
+                self.forms.values_scan_active = false;
                 if *revision != self.editor.revision {
                     // An edit landed after the request. Ask again once for the
                     // new revision so the file never mixes revisions.
@@ -4121,6 +4305,12 @@ impl State {
                             ui,
                             "The form has too many fields for one field list. Nothing was saved.",
                         );
+                        return true;
+                    }
+                    if let Err(message) =
+                        validate_export_destination(self.document.path.as_deref(), &path, "json")
+                    {
+                        self.form_error(ui, message);
                         return true;
                     }
                     let text = encode_field_map(fields);
@@ -4174,22 +4364,35 @@ impl State {
                     }
                 }
                 if let Some(path) = self.forms.values_export.take() {
+                    if let Err(message) =
+                        validate_export_destination(self.document.path.as_deref(), &path, "csv")
+                    {
+                        self.form_error(ui, message);
+                        return true;
+                    }
                     let rows = viewer_core::sheet::export_rows(fields);
-                    let mut message =
-                        match std::fs::write(&path, viewer_core::sheet::export(fields)) {
-                            Ok(()) => format!(
-                                "Exported {} to {}.",
-                                plural(rows, "value", "values"),
-                                path.file_name().unwrap_or_default().to_string_lossy()
-                            ),
-                            Err(error) => {
-                                self.form_error(
-                                    ui,
-                                    format!("Could not write {}: {error}", path.display()),
-                                );
-                                return true;
-                            }
-                        };
+                    let csv = viewer_core::sheet::export(fields);
+                    if csv.len() > MAX_VALUES_FILE_BYTES as usize {
+                        self.form_error(
+                            ui,
+                            "The values file is larger than the 4 MiB import limit; the destination was not changed.",
+                        );
+                        return true;
+                    }
+                    let mut message = match std::fs::write(&path, csv) {
+                        Ok(()) => format!(
+                            "Exported {} to {}.",
+                            plural(rows, "value", "values"),
+                            path.file_name().unwrap_or_default().to_string_lossy()
+                        ),
+                        Err(error) => {
+                            self.form_error(
+                                ui,
+                                format!("Could not write {}: {error}", path.display()),
+                            );
+                            return true;
+                        }
+                    };
                     if !*complete {
                         message.push_str(" Some pages could not be read.");
                     }
@@ -4359,13 +4562,14 @@ impl State {
                 count,
                 catalog,
                 complete,
+                truncated,
                 pages,
             } if *document == self.document.document && *revision == self.editor.revision => {
                 ui.set_form_review_count(*count as i32);
                 ui.set_form_review_partial(!*complete);
-                self.merge_browser_catalog(catalog, *complete, pages);
+                self.merge_browser_catalog(catalog, *complete && !*truncated, pages);
                 self.forms.browser_loaded = true;
-                self.forms.browser_partial = !*complete;
+                self.forms.browser_partial = !*complete || *truncated;
                 self.rebuild_browser(ui);
                 true
             }
@@ -4739,6 +4943,35 @@ impl State {
 #[cfg(test)]
 mod field_map_tests {
     use super::*;
+
+    #[test]
+    fn export_destination_cannot_replace_the_open_pdf_or_use_the_wrong_type() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "pdfree-export-destination-{}-{stamp}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let open_pdf = dir.join("open.pdf");
+        std::fs::write(&open_pdf, b"pdf").unwrap();
+        let alias = dir.join(".").join("open.pdf");
+        let csv = dir.join("values.csv");
+        let json = dir.join("fields.json");
+        let hard_link = dir.join("alias.csv");
+
+        assert!(validate_export_destination(Some(&open_pdf), &open_pdf, "csv").is_err());
+        assert!(validate_export_destination(Some(&open_pdf), &alias, "json").is_err());
+        assert!(validate_export_destination(Some(&open_pdf), &json, "csv").is_err());
+        assert!(validate_export_destination(Some(&open_pdf), &csv, "csv").is_ok());
+        if std::fs::hard_link(&open_pdf, &hard_link).is_ok() {
+            assert!(validate_export_destination(Some(&open_pdf), &hard_link, "csv").is_err());
+        }
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn import_report_names_fields_that_cannot_be_filled() {

@@ -112,12 +112,15 @@ fn check_scan_event(
     match crate::forms::page(doc, page) {
         Ok(fields) => {
             let found = viewer_core::page_issues(&fields);
-            let remaining = crate::constants::MAX_FORM_ISSUES.saturating_sub(scan.issues.len());
-            if found.len() > remaining {
-                scan.issues.extend(found.into_iter().take(remaining));
-                scan.truncated = true;
-            } else {
-                scan.issues.extend(found);
+            for issue in found {
+                if !scan.issue_fields.insert(issue.id.field) {
+                    continue;
+                }
+                if scan.issues.len() >= crate::constants::MAX_FORM_ISSUES {
+                    scan.truncated = true;
+                    break;
+                }
+                scan.issues.push(issue);
             }
         }
         // An unreadable page makes the list a lower bound; report that.
@@ -237,7 +240,9 @@ struct ReviewScan {
     count: usize,
     // Fields for the form-panel field browser.
     catalog: Vec<viewer_core::FormField>,
-    // Pages whose geometry was read successfully.
+    // The UI keeps this as a catalog, so bound it even on very large PDFs.
+    catalog_truncated: bool,
+    // Pages whose complete field catalog is represented in `catalog`.
     pages: Vec<usize>,
     // A page could not be read, so `count` and `catalog` are only a lower bound.
     failed: bool,
@@ -250,6 +255,7 @@ struct CheckScan {
     revision: u64,
     next_page: usize,
     issues: Vec<viewer_core::FormIssue>,
+    issue_fields: HashSet<i32>,
     // A page could not be read, so problems may be missing.
     failed: bool,
     // The issue limit was reached before the last page.
@@ -263,10 +269,76 @@ struct ValuesScan {
     mode: crate::FormValuesMode,
     next_page: usize,
     fields: Vec<viewer_core::FormField>,
+    // Import validation needs all widgets in a logical field, so retain this
+    // set only for the import scan's logical-field bound.
+    field_ids: HashSet<i32>,
+    // Export and layout files have a row per widget except radio groups, which
+    // produce one CSV row per parent field.
+    emitted_items: usize,
+    export_radio_groups: HashSet<i32>,
     // A page could not be read, so fields may be missing.
     failed: bool,
     // The field limit was reached before the last page.
     truncated: bool,
+}
+
+fn append_value_fields(scan: &mut ValuesScan, fields: Vec<viewer_core::FormField>) {
+    let max_fields = crate::constants::MAX_SHEET_FIELDS;
+    let max_widgets = max_fields.saturating_mul(8);
+    for mut field in fields {
+        let exportable = field.editable
+            && !field.password
+            && (field.spec.kind.is_text()
+                || matches!(
+                    field.spec.kind,
+                    viewer_core::FieldKind::Checkbox
+                        | viewer_core::FieldKind::Radio
+                        | viewer_core::FieldKind::Dropdown
+                        | viewer_core::FieldKind::List
+                ));
+        if scan.mode == crate::FormValuesMode::Export && !exportable {
+            continue;
+        }
+        let layout_item = scan.mode == crate::FormValuesMode::Layout
+            && !field.password
+            && !field.multi_select
+            && field.spec.validate().is_ok();
+        let export_item = scan.mode == crate::FormValuesMode::Export
+            && exportable
+            && (field.spec.kind != viewer_core::FieldKind::Radio
+                || !scan.export_radio_groups.contains(&field.id.field));
+        if (layout_item || export_item) && scan.emitted_items >= max_fields {
+            scan.truncated = true;
+            break;
+        }
+        // Import must retain blocked fields for diagnostics without letting
+        // them consume the allowance used by exportable logical fields.
+        let import_new_field = scan.mode == crate::FormValuesMode::Import
+            && exportable
+            && !scan.field_ids.contains(&field.id.field);
+        if import_new_field && scan.field_ids.len() >= max_fields {
+            scan.truncated = true;
+            break;
+        }
+        if scan.fields.len() >= max_widgets {
+            scan.truncated = true;
+            break;
+        }
+        if layout_item || export_item {
+            scan.emitted_items += 1;
+            if field.spec.kind == viewer_core::FieldKind::Radio {
+                scan.export_radio_groups.insert(field.id.field);
+            }
+        }
+        if import_new_field {
+            scan.field_ids.insert(field.id.field);
+        }
+        // Never return a stored password value in an import/layout catalog.
+        if field.password {
+            field.value = viewer_core::FormValue::Text(String::new());
+        }
+        scan.fields.push(field);
+    }
 }
 
 pub(super) fn run(
@@ -441,7 +513,12 @@ pub(super) fn run(
             queue.replace(Vec::new());
             document_id = open.document;
             source_path = open.path.clone().unwrap_or_default();
-            source_stamp = crate::digital_signatures::SourceStamp::read(&source_path).ok();
+            // When a bounded snapshot is available, both the cache key and
+            // MuPDF derive from exactly these bytes. If not, open the path
+            // without a revision-zero cache identity.
+            let source_snapshot =
+                crate::digital_signatures::SourceStamp::read_snapshot(&source_path).ok();
+            source_stamp = source_snapshot.as_ref().map(|(stamp, _)| stamp.clone());
             revision_zero_stamp = source_stamp.clone();
             session_password = open.password.clone();
             notes_queue.clear();
@@ -452,9 +529,12 @@ pub(super) fn run(
                     let path = path.to_str().ok_or_else(|| {
                         EngineError::InvalidDocument("Path is not valid Unicode".into())
                     })?;
-                    let mut doc = Document::open(path)
-                        .and_then(PdfDocument::try_from)
-                        .map_err(|e| EngineError::InvalidDocument(e.to_string()))?;
+                    let mut doc = if let Some((_, bytes)) = source_snapshot.as_ref() {
+                        PdfDocument::from_bytes(bytes)
+                    } else {
+                        Document::open(path).and_then(PdfDocument::try_from)
+                    }
+                    .map_err(|e| EngineError::InvalidDocument(e.to_string()))?;
                     if doc
                         .needs_password()
                         .map_err(|e| EngineError::InvalidDocument(e.to_string()))?
@@ -1277,6 +1357,7 @@ pub(super) fn run(
                 next_page: 0,
                 count: 0,
                 catalog: Vec::new(),
+                catalog_truncated: false,
                 pages: Vec::new(),
                 failed: false,
             });
@@ -1291,6 +1372,7 @@ pub(super) fn run(
                     revision: rev,
                     next_page: 0,
                     issues: Vec::new(),
+                    issue_fields: HashSet::new(),
                     failed: false,
                     truncated: false,
                 });
@@ -1309,6 +1391,9 @@ pub(super) fn run(
                     mode,
                     next_page: 0,
                     fields: Vec::new(),
+                    field_ids: HashSet::new(),
+                    emitted_items: 0,
+                    export_radio_groups: HashSet::new(),
                     failed: false,
                     truncated: false,
                 });
@@ -1492,50 +1577,7 @@ pub(super) fn run(
                     let page = scan.next_page;
                     scan.next_page += 1;
                     match crate::forms::page(doc, page) {
-                        Ok(fields) => {
-                            // Match the values file's exportable rows. Raw
-                            // read-only, password, signature, and duplicate
-                            // radio widgets must not consume the cap.
-                            let mut groups = scan
-                                .fields
-                                .iter()
-                                .filter(|field| {
-                                    field.spec.kind == viewer_core::FieldKind::Radio
-                                        && !field.spec.group.is_empty()
-                                })
-                                .map(|field| field.spec.group.clone())
-                                .collect::<std::collections::BTreeSet<_>>();
-                            let selected = fields.into_iter().filter(|field| match scan.mode {
-                                crate::FormValuesMode::Export => {
-                                    // Match the writer'"'"'s eligibility exactly so
-                                    // read-only rows cannot consume the cap.
-                                    let exportable = field.editable
-                                        && !field.password
-                                        && (field.spec.kind.is_text()
-                                            || matches!(
-                                                field.spec.kind,
-                                                viewer_core::FieldKind::Checkbox
-                                                    | viewer_core::FieldKind::Radio
-                                                    | viewer_core::FieldKind::Dropdown
-                                                    | viewer_core::FieldKind::List
-                                            ));
-                                    exportable
-                                        && (field.spec.kind != viewer_core::FieldKind::Radio
-                                            || field.spec.group.is_empty()
-                                            || groups.insert(field.spec.group.clone()))
-                                }
-                                crate::FormValuesMode::Import | crate::FormValuesMode::Layout => {
-                                    true
-                                }
-                            });
-                            for field in selected {
-                                if scan.fields.len() == crate::constants::MAX_SHEET_FIELDS {
-                                    scan.truncated = true;
-                                    break;
-                                }
-                                scan.fields.push(field);
-                            }
-                        }
+                        Ok(fields) => append_value_fields(&mut scan, fields),
                         // An unreadable page makes the list a lower bound; say so.
                         Err(_) => scan.failed = true,
                     }
@@ -1562,7 +1604,14 @@ pub(super) fn run(
                     match crate::forms::page(doc, page) {
                         Ok(fields) => {
                             scan.count += fields.iter().filter(|f| f.spec.review).count();
-                            scan.catalog.extend(fields);
+                            let remaining = crate::constants::MAX_SHEET_FIELDS
+                                .saturating_sub(scan.catalog.len());
+                            if fields.len() > remaining {
+                                scan.catalog_truncated = true;
+                            } else {
+                                scan.pages.push(page);
+                                scan.catalog.extend(fields);
+                            }
                         }
                         // An unreadable page (for example one over the widget limit) makes
                         // the total a lower bound; report that instead of an exact count.
@@ -1579,6 +1628,7 @@ pub(super) fn run(
                             count: scan.count,
                             catalog: scan.catalog,
                             complete: !scan.failed,
+                            truncated: scan.catalog_truncated,
                             pages: scan.pages,
                         },
                     );
@@ -1937,6 +1987,7 @@ mod tests {
             revision: 3,
             next_page: 2,
             issues: Vec::new(),
+            issue_fields: HashSet::new(),
             failed: false,
             truncated: false,
         };

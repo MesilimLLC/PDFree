@@ -7,7 +7,7 @@ const FUNCTION_WORDS: &[&str] = &[
     "that", "which", "who", "whom", "whose", "this", "these", "those", "it", "its", "is", "are",
     "was", "were", "be", "been", "being", "has", "have", "had", "do", "does", "did", "shall",
     "should", "will", "would", "can", "could", "may", "might", "must", "if", "when", "while",
-    "because", "than", "then", "so", "such",
+    "because", "than", "then", "so", "such", "not", "what", "quite",
 ];
 
 const GENERIC_LABELS: &[&str] = &[
@@ -32,7 +32,7 @@ const CUT_WORDS: &[&str] = &[
     "a", "an", "and", "as", "at", "for", "from", "in", "of", "on", "or", "the", "to", "with",
     "that", "which", "who", "whom", "whose", "is", "are", "was", "were", "be", "been", "being",
     "has", "have", "had", "shall", "should", "will", "would", "can", "could", "may", "might",
-    "must", "if", "when", "while", "because", "than", "then", "so", "such",
+    "must", "if", "when", "while", "because", "than", "then", "so", "such", "not", "what", "quite",
 ];
 
 const SECTION_WORDS: &[&str] = &[
@@ -89,9 +89,16 @@ pub fn is_weak(label: &str) -> bool {
     // of the name, not the article "a".
     if let Some(last) = words.last()
         && listed(last, CUT_WORDS)
-        && !(last.eq_ignore_ascii_case("a") && words.len() <= 4)
     {
-        return true;
+        let designator = last.eq_ignore_ascii_case("a")
+            && words
+                .iter()
+                .rev()
+                .nth(1)
+                .is_some_and(|previous| !listed(previous, CUT_WORDS));
+        if !designator {
+            return true;
+        }
     }
     if words.len() > 8 {
         return true;
@@ -133,13 +140,22 @@ fn topic(label: &str) -> Option<String> {
     let tokens = words(label);
     // Prefer an explicit section marker and its number: "Pursuant to
     // ARTICLE 2, the" names Article 2, not the prose.
+    let trailing_designator = tokens.len() > 1
+        && tokens
+            .last()
+            .is_some_and(|word| word.eq_ignore_ascii_case("a"))
+        && tokens
+            .iter()
+            .rev()
+            .nth(1)
+            .is_some_and(|previous| !listed(previous, FUNCTION_WORDS));
     for (i, word) in tokens.iter().enumerate() {
         if listed(word, SECTION_WORDS) {
             let mut marker = capitalize(word);
-            if let Some(number) = tokens.get(i + 1).filter(|next| {
-                next.chars()
-                    .all(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '(' | ')'))
-            }) {
+            if let Some(number) = tokens
+                .get(i + 1)
+                .filter(|next| is_numeric_marker(next) || is_letter_designator(next))
+            {
                 marker.push(' ');
                 marker.push_str(number);
             }
@@ -147,17 +163,23 @@ fn topic(label: &str) -> Option<String> {
         }
     }
     let mut picked = Vec::new();
-    for word in tokens {
-        if listed(word, FUNCTION_WORDS) || listed(word, GENERIC_LABELS) || listed(word, LEGAL_WORDS)
+    for (index, word) in tokens.iter().enumerate() {
+        let designator = trailing_designator && index + 1 == tokens.len();
+        if (listed(word, FUNCTION_WORDS) && !designator)
+            || listed(word, GENERIC_LABELS)
+            || listed(word, LEGAL_WORDS)
         {
             continue;
         }
-        // A bare number is not a useful field name.
-        if word.chars().all(|c| c.is_ascii_digit()) {
+        // A bare or dotted number is not a useful field name.
+        if is_numeric_marker(word) {
             continue;
         }
         picked.push(capitalize(word));
         if picked.len() == 3 {
+            if trailing_designator && !designator {
+                continue;
+            }
             break;
         }
     }
@@ -175,50 +197,69 @@ fn clean_heading(heading: &str) -> Option<String> {
 }
 
 fn is_number_word(word: &str) -> bool {
-    if word.chars().all(|c| c.is_ascii_digit()) {
+    if is_numeric_marker(word) {
         return true;
     }
-    // Roman numerals use subtractive notation. Accept valid forms such as
-    // XIII and XIV, but not ordinary words like CIVIC or CIVIL that happen to
-    // use the same letters.
-    fn take(bytes: &[u8], at: &mut usize, one: u8, five: u8, ten: u8) -> bool {
-        let mut count = 0;
-        while bytes.get(*at) == Some(&one) {
-            *at += 1;
-            count += 1;
-        }
-        if count > 3 {
-            return false;
-        }
-        if bytes.get(*at) == Some(&five) {
-            *at += 1;
-            if count != 0 {
-                return false;
-            }
-            while bytes.get(*at) == Some(&one) {
-                *at += 1;
-                count += 1;
-            }
-            if count > 3 {
-                return false;
-            }
-        } else if bytes.get(*at) == Some(&ten) {
-            *at += 1;
-            if count != 1 {
-                return false;
-            }
-        }
-        true
+    let word = word.to_ascii_uppercase();
+    let mut values = Vec::with_capacity(word.len());
+    for ch in word.chars() {
+        values.push(match ch {
+            'I' => 1,
+            'V' => 5,
+            'X' => 10,
+            'L' => 50,
+            'C' => 100,
+            'D' => 500,
+            'M' => 1000,
+            _ => return false,
+        });
     }
-    let bytes = word.as_bytes();
-    let mut at = 0;
-    while bytes.get(at) == Some(&b'M') {
-        at += 1;
+    if values.is_empty() {
+        return false;
     }
-    take(bytes, &mut at, b'C', b'D', b'M')
-        && take(bytes, &mut at, b'X', b'L', b'C')
-        && take(bytes, &mut at, b'I', b'V', b'X')
-        && at == bytes.len()
+    let mut number = 0i32;
+    for (index, value) in values.iter().enumerate() {
+        if values.get(index + 1).is_some_and(|next| value < next) {
+            number -= *value;
+        } else {
+            number += *value;
+        }
+    }
+    let mut remaining = number;
+    let mut canonical = String::new();
+    for (value, token) in [
+        (1000, "M"),
+        (900, "CM"),
+        (500, "D"),
+        (400, "CD"),
+        (100, "C"),
+        (90, "XC"),
+        (50, "L"),
+        (40, "XL"),
+        (10, "X"),
+        (9, "IX"),
+        (5, "V"),
+        (4, "IV"),
+        (1, "I"),
+    ] {
+        while remaining >= value {
+            canonical.push_str(token);
+            remaining -= value;
+        }
+    }
+    canonical == word
+}
+
+fn is_numeric_marker(word: &str) -> bool {
+    !word.is_empty()
+        && word.chars().any(|ch| ch.is_ascii_digit())
+        && word
+            .chars()
+            .all(|ch| ch.is_ascii_digit() || matches!(ch, '.' | '-'))
+}
+
+fn is_letter_designator(word: &str) -> bool {
+    word.chars().count() == 1 && word.chars().all(|ch| ch.is_ascii_alphabetic())
 }
 
 fn section_marker(heading: &str) -> Option<usize> {
@@ -244,6 +285,7 @@ pub fn heading_is_bare_marker(heading: &str) -> bool {
     tokens.iter().enumerate().all(|(i, word)| {
         i == index
             || is_number_word(word)
+            || (i > index && is_letter_designator(word))
             || listed(word, SECTION_WORDS)
             || (i < index && word.chars().all(|c| c.is_ascii_digit() || c == '.'))
     })
@@ -259,23 +301,26 @@ pub fn suggestion(label: &str, heading: Option<&str>) -> Option<String> {
     let Some(heading) = heading else {
         return topic;
     };
-    let lower_heading = heading.to_ascii_lowercase();
-    if topic.as_deref().is_some_and(|topic| {
-        let topic = topic.to_ascii_lowercase();
-        lower_heading
-            .split(|c: char| !c.is_alphanumeric())
-            .any(|word| word == topic)
-    }) {
-        return Some(heading);
-    }
-    // "EXHIBIT 1" plus an amount is useful. The same marker plus another
-    // topic or nothing is still not a field name.
     let amount = topic
         .as_deref()
         .is_some_and(|topic| topic.eq_ignore_ascii_case("Amount"));
     if heading_is_bare_marker(&heading) && !amount {
         return None;
     }
+    let lower_heading = heading.to_ascii_lowercase();
+    if topic.as_deref().is_some_and(|topic| {
+        let heading_words = words(&lower_heading);
+        let lower_topic = topic.to_ascii_lowercase();
+        let topic_words = words(&lower_topic);
+        !topic_words.is_empty()
+            && heading_words
+                .windows(topic_words.len())
+                .any(|window| window.iter().zip(&topic_words).all(|(a, b)| a == b))
+    }) {
+        return Some(heading);
+    }
+    // "EXHIBIT 1" plus an amount is useful. The same marker plus another
+    // topic or nothing is still not a field name.
     if amount {
         return Some(format!("{heading} — Amount"));
     }
@@ -322,6 +367,9 @@ mod tests {
             "Value 2",
             "",
             "cash is",
+            "this is not a",
+            "what a",
+            "quite a",
             "FOR",
             "This is to certify that",
         ] {
@@ -336,6 +384,7 @@ mod tests {
             "X",
             "Total amount due",
             "Name of the applicant",
+            "Signature of Authorized Officer A",
         ] {
             assert!(!is_weak(label), "{label:?} must be strong");
         }

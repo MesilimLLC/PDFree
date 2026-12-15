@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Install a private Tesseract with the pinned English model and run the OCR
-# tests. Supported on Linux x86_64/aarch64 and macOS x86_64/arm64.
+# Install a private Tesseract with the pinned English and Spanish models and
+# run the OCR tests. Supported on Linux x86_64/aarch64 and macOS x86_64/arm64.
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -40,20 +40,27 @@ if [[ ! -x "$ocr_dir/env/bin/tesseract" ]]; then
         osx-arm64) micromamba_sha=acef4eaab19ec2174ad5a449e5aad981ca326270db819502ff096a92fc31caa6 ;;
         *) echo "Unsupported micromamba platform: $platform" >&2; exit 1 ;;
     esac
-    if [[ ! -x "$micromamba" ]]; then
+    mkdir -p "$root/.tools/bin"
+    archive="$root/.tools/micromamba-$platform-2.10.0.tar.bz2"
+    if [[ ! -f "$archive" ]] || [[ $(hash_file "$archive") != "$micromamba_sha" ]]; then
         echo "Downloading micromamba 2.10.0..."
-        mkdir -p "$root/.tools"
-        archive="$root/.tools/micromamba.tar.bz2"
-        curl -LfsS "https://micro.mamba.pm/api/micromamba/$platform/2.10.0" -o "$archive"
-        if [[ $(hash_file "$archive") != "$micromamba_sha" ]]; then
-            echo "Micromamba checksum mismatch: $archive" >&2
-            rm -f "$archive"
+        download="$archive.tmp.$$"
+        curl -LfsS "https://micro.mamba.pm/api/micromamba/$platform/2.10.0" -o "$download"
+        if [[ $(hash_file "$download") != "$micromamba_sha" ]]; then
+            echo "Micromamba checksum mismatch: $download" >&2
+            rm -f "$download"
             exit 1
         fi
-        tar -xj -C "$root/.tools" -f "$archive" bin/micromamba
-        rm -f "$archive"
+        mv -f "$download" "$archive"
     fi
-    "$micromamba" --version
+    # Reinstall from the verified pinned archive. Never trust or execute a
+    # previously installed binary that may have come from the old latest URL.
+    rm -f "$micromamba"
+    tar -xj -C "$root/.tools" -f "$archive" bin/micromamba
+    [[ "$("$micromamba" --version)" == "2.10.0" ]] || {
+        echo "Unexpected micromamba version." >&2
+        exit 1
+    }
     echo "Installing Tesseract 5.5.0 into $ocr_dir..."
     MAMBA_ROOT_PREFIX="$root/.tools/mamba" "$micromamba" create -y \
         -p "$ocr_dir/env" -c conda-forge tesseract=5.5.0 >/dev/null
@@ -93,6 +100,27 @@ if [[ "$have" != "$model_sha" ]]; then
 fi
 if [[ "$have" != "$model_sha" ]]; then
     echo "English model checksum mismatch: $model" >&2
+    exit 1
+fi
+read -r spanish_url spanish_sha < <(python3 - "$lock" <<'PY'
+import json, sys
+lock = json.load(open(sys.argv[1]))
+print(lock["spanish"]["url"], lock["spanish"]["sha256"].lower())
+PY
+)
+spanish_model="$ocr_dir/tessdata/spa.traineddata"
+have=
+if [[ -f "$spanish_model" ]]; then
+    have=$(hash_file "$spanish_model")
+fi
+if [[ "$have" != "$spanish_sha" ]]; then
+    echo "Downloading the pinned Spanish OCR model..."
+    command -v curl >/dev/null || { echo 'curl is required.' >&2; exit 1; }
+    curl -LfsS "$spanish_url" -o "$spanish_model"
+    have=$(hash_file "$spanish_model")
+fi
+if [[ "$have" != "$spanish_sha" ]]; then
+    echo "Spanish model checksum mismatch: $spanish_model" >&2
     exit 1
 fi
 if [[ ! -f "$ocr_dir/tessdata/configs/tsv" ]]; then
