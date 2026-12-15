@@ -1205,6 +1205,8 @@ fn detect_fields_on_operating_agreement_selected_pages_are_shown() {
     let mut per_page = vec![0usize; 7];
     let mut labels = vec![];
     let mut signatures = 0;
+    let mut signature_slots = 0;
+    let mut signature_text = 0;
     for (page, count) in per_page.iter_mut().enumerate() {
         state.borrow_mut().navigate(&ui, page);
         wait(&mut state.borrow_mut(), &ui, |s, _| {
@@ -1215,8 +1217,19 @@ fn detect_fields_on_operating_agreement_selected_pages_are_shown() {
         *count = fields.len();
         for field in fields {
             labels.push(field.spec.label.clone());
-            if field.spec.label == "X" || field.spec.label.contains("Signature") {
-                assert_eq!(field.spec.kind, viewer_core::FieldKind::Text);
+            if field.spec.label == "X" {
+                assert_eq!(
+                    field.spec.kind,
+                    viewer_core::FieldKind::Text,
+                    "an X is not a signature line"
+                );
+                signatures += 1;
+            } else if field.spec.label.contains("Signature") {
+                match field.spec.kind {
+                    viewer_core::FieldKind::VisualSignature => signature_slots += 1,
+                    viewer_core::FieldKind::Text => signature_text += 1,
+                    other => panic!("unexpected kind {other:?} for {}", field.spec.label),
+                }
                 signatures += 1;
             }
         }
@@ -1237,6 +1250,14 @@ fn detect_fields_on_operating_agreement_selected_pages_are_shown() {
         "missing a signature caption: {labels:?}"
     );
     assert_eq!(signatures, 13, "signature blanks: {labels:?}");
+    assert_eq!(
+        signature_slots, 8,
+        "open signature lines must become visual slots: {labels:?}"
+    );
+    assert_eq!(
+        signature_text, 1,
+        "only the printed-name line stays text: {labels:?}"
+    );
 }
 
 #[test]
