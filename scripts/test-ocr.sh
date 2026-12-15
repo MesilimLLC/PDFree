@@ -44,6 +44,23 @@ PY
         mv -f -- "$temporary" "$model"
         trap - EXIT
     fi
+    read -r spanish_url spanish_sha < <(python3 - "$lock" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as source:
+    resource = json.load(source)["spanish"]
+print(resource["url"], resource["sha256"].lower())
+PY
+)
+    [[ "$spanish_url" == https://* && "$spanish_sha" =~ ^[0-9a-f]{64}$ ]] || exit 1
+    spanish_model="$ocr_dir/tessdata/spa.traineddata"
+    if [[ ! -f "$spanish_model" ]] || [[ $(hash_file "$spanish_model") != "$spanish_sha" ]]; then
+        temporary=$(mktemp "$ocr_dir/tessdata/.spa.XXXXXX")
+        trap 'rm -f -- "$temporary"' EXIT
+        curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 "$spanish_url" -o "$temporary"
+        [[ $(hash_file "$temporary") == "$spanish_sha" ]] || { echo 'Spanish model checksum mismatch.' >&2; exit 1; }
+        mv -f -- "$temporary" "$spanish_model"
+        trap - EXIT
+    fi
     printf 'tessedit_create_tsv 1\n' > "$ocr_dir/tessdata/configs/tsv"
     ln -sfn "$(command -v tesseract)" "$ocr_dir/tesseract"
     cd "$root"
