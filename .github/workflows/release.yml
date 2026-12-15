@@ -21,10 +21,79 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  linux:
+    name: Build .deb (${{ matrix.distro }})
+    runs-on: ubuntu-24.04
+    container:
+      image: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: ubuntu24.04
+            image: ubuntu:24.04
+          - distro: debian13
+            image: debian:13
+    timeout-minutes: 180
+    env:
+      CARGO_BUILD_JOBS: 2
+      BINDGEN_EXTRA_CLANG_ARGS: -include stddef.h
+    steps:
+      - name: Install native, OCR, print, and packaging dependencies
+        run: |
+          apt-get update
+          apt-get install -y ca-certificates curl git python3 build-essential clang cmake \
+            libclang-dev pkg-config libfontconfig1-dev libfreetype-dev libx11-dev \
+            libx11-xcb-dev libxcursor-dev libxi-dev libxrandr-dev libxext-dev libxrender-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev \
+            libxkbcommon-x11-dev libwayland-dev libegl1-mesa-dev libgl-dev libdbus-1-dev \
+            libssl-dev tesseract-ocr tesseract-ocr-eng cups-client xdg-utils \
+            xdg-desktop-portal desktop-file-utils openssl
+
+      - name: Check out the tagged source
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.release_tag != '' && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@1.97.1
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry and build output
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ${{ matrix.distro }}
+
+      - name: Run Linux checks
+        run: bash scripts/check-linux.sh
+
+      - name: Build and inspect the .deb
+        env:
+          DISTRO: ${{ matrix.distro }}
+        run: |
+          bash scripts/package-linux.sh "$DISTRO"
+          package=$(find dist -name "PDFree-*-linux-${DISTRO}-x86_64.deb" -print -quit)
+          test -n "$package"
+          desktop-file-validate assets/pdfree.desktop
+          dpkg-deb --info "$package"
+          mkdir -p artifacts
+          cp "$package" artifacts/
+          sha256sum "artifacts/$(basename "$package")" > "artifacts/$(basename "$package").sha256"
+
+      - name: Upload the Linux package and checksum
+        uses: actions/upload-artifact@v4
+        with:
+          name: PDFree-linux-${{ matrix.distro }}
+          path: artifacts/*
+          if-no-files-found: error
+          retention-days: 30
+
   release:
     name: Build, package, and publish (Windows x64)
     runs-on: windows-2025 # VS 2026 / MSVC v145 toolset required by MuPDF
     timeout-minutes: 180
+    needs: linux
     permissions:
       contents: write # create the GitHub Release on tag runs
       id-token: write # build provenance attestation
@@ -172,6 +241,27 @@ jobs:
             if (!(Test-Path -LiteralPath "artifacts/$asset" -PathType Leaf)) { throw "Missing release asset: $asset" }
           }
 
+      - name: Download Linux .deb packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: PDFree-linux-*
+          path: artifacts/linux
+          merge-multiple: true
+
+      - name: Verify Linux package release assets
+        shell: pwsh
+        run: |
+          $packages = @(Get-ChildItem -LiteralPath 'artifacts/linux' -Filter '*.deb' -File)
+          $checksums = @(Get-ChildItem -LiteralPath 'artifacts/linux' -Filter '*.deb.sha256' -File)
+          if ($packages.Count -ne 2 -or $checksums.Count -ne 2) {
+            throw "Expected two Linux .deb packages and checksums; found $($packages.Count) packages and $($checksums.Count) checksums."
+          }
+          foreach ($package in $packages) {
+            if (!(Test-Path -LiteralPath "$($package.FullName).sha256" -PathType Leaf)) {
+              throw "Missing checksum for $($package.Name)"
+            }
+          }
+
       - name: Upload the zip, installer, and checksums
         uses: actions/upload-artifact@v4
         with:
@@ -180,6 +270,8 @@ jobs:
             artifacts/*.zip
             artifacts/*.exe
             artifacts/*.sha256
+            artifacts/linux/*.deb
+            artifacts/linux/*.sha256
           if-no-files-found: error
           retention-days: 30
 
@@ -190,6 +282,7 @@ jobs:
           subject-path: |
             artifacts/*.zip
             artifacts/*.exe
+            artifacts/linux/*.deb
 
       - name: Publish the GitHub Release
         if: (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
@@ -203,6 +296,7 @@ jobs:
           if ($env:BUILD_INSTALLER -eq 'true') {
             $assets += @("artifacts/$name-setup.exe", "artifacts/$name-setup.exe.sha256")
           }
+          $assets += @(Get-ChildItem -LiteralPath 'artifacts/linux' -File | ForEach-Object { $_.FullName })
           $existingAssetNames = @(gh release view $releaseTag --json assets --jq '.assets[].name' 2>$null)
           if ($LASTEXITCODE -eq 0) {
             $missingAssets = @($assets | Where-Object { [System.IO.Path]::GetFileName($_) -notin $existingAssetNames })

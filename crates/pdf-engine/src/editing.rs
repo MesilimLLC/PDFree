@@ -133,12 +133,13 @@ fn rgb(a: &PdfAnnotation) -> Result<[f32; 3], String> {
 pub(crate) fn annotations(
     doc: &PdfDocument,
     page: usize,
-) -> Result<(Vec<NativeAnnotation>, bool), String> {
+) -> Result<(Vec<NativeAnnotation>, bool, usize), String> {
     let native = doc.load_pdf_page(page as i32).map_err(error)?;
     let b = native.bounds().map_err(error)?;
     let mut result = Vec::new();
     let mut bytes = 0;
     let mut truncated = false;
+    let mut unsupported = 0;
     for (ordinal, a) in native.annotations().enumerate() {
         if ordinal >= crate::constants::MAX_ANNOTATIONS_PER_PAGE
             || result.len() >= crate::constants::MAX_ANNOTATIONS_RETURNED
@@ -201,7 +202,10 @@ pub(crate) fn annotations(
                     .collect();
                 Annotation::Highlight { page, rects }
             }
-            _ => continue,
+            _ => {
+                unsupported += 1;
+                continue;
+            }
         };
         result.push(NativeAnnotation {
             ordinal,
@@ -213,7 +217,7 @@ pub(crate) fn annotations(
                 && crate::forms::permissions(doc).contains(mupdf::pdf::Permission::ANNOTATE),
         });
     }
-    Ok((result, truncated))
+    Ok((result, truncated, unsupported))
 }
 fn selected(pages: &[usize], count: usize) -> Result<Vec<usize>, String> {
     if pages.is_empty() || pages.len() > 100_000 {
@@ -232,6 +236,24 @@ fn selected(pages: &[usize], count: usize) -> Result<Vec<usize>, String> {
 pub(crate) fn mutate(doc: &mut PdfDocument, command: &EditCommand) -> Result<usize, String> {
     if let EditCommand::Form(edit) = command {
         return crate::forms::apply(doc, edit);
+    }
+    if let EditCommand::Batch(children) = command {
+        if children.is_empty() {
+            return Err("Batch edits require at least one operation".into());
+        }
+        if children.iter().any(|child| {
+            matches!(
+                child,
+                EditCommand::Batch(_) | EditCommand::Undo | EditCommand::Redo
+            )
+        }) {
+            return Err("Batch edits cannot contain nested batch, undo, or redo operations".into());
+        }
+        let mut focus = 0;
+        for child in children {
+            focus = mutate(doc, child)?;
+        }
+        return Ok(focus);
     }
     let info = info(doc)?;
     if matches!(command,EditCommand::UpdateNote{page,ordinal,..}|EditCommand::Color{page,ordinal,..}|EditCommand::DeleteAnnotation{page,ordinal} if *page>=info.pages||*ordinal>=crate::constants::MAX_ANNOTATIONS_PER_PAGE)
@@ -252,7 +274,7 @@ pub(crate) fn mutate(doc: &mut PdfDocument, command: &EditCommand) -> Result<usi
         return Err("This PDF does not permit page assembly".into());
     }
     match command {
-        EditCommand::Form(_) => unreachable!(),
+        EditCommand::Form(_) | EditCommand::Batch(_) => unreachable!(),
         EditCommand::Add(annotation) => {
             files::apply(doc, std::slice::from_ref(annotation))?;
             Ok(annotation.page())
@@ -952,8 +974,16 @@ pub(crate) fn print_copy(
 ) -> Result<PathBuf, String> {
     print_rights(doc)?;
     let mut copy = restore(&serialize(doc)?, password)?;
-    files::publish(doc, &mut copy, source, password, target, current)
+    #[cfg(target_os = "linux")]
+    {
+        files::publish_unencrypted(doc, &mut copy, source, target, current)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        files::publish(doc, &mut copy, source, password, target, current)
+    }
 }
+
 static EXPORT_ID: AtomicU64 = AtomicU64::new(0);
 struct ExportStage(PathBuf);
 impl Drop for ExportStage {

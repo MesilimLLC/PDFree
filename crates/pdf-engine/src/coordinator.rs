@@ -316,6 +316,7 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                 revision,
                 generation,
                 pages,
+                install,
             } = &command.action
             {
                 let result = (|| {
@@ -344,6 +345,7 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                         command.operation,
                         *generation,
                         pages.clone(),
+                        *install,
                     )
                 })();
                 match result {
@@ -365,6 +367,58 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                 }
                 continue;
             }
+
+            if let FileCommandAction::PageRaster {
+                revision,
+                page,
+                scale_milli,
+                rotation,
+            } = &command.action
+            {
+                let current_revision = journal.as_ref().map_or(0, |history| history.revision());
+                let result = if command.document != document_id
+                    || !shared.current_document(command.document)
+                {
+                    Err("The document changed before page rasterization started".into())
+                } else if *revision != current_revision {
+                    Err("Document revision changed".into())
+                } else if let Some(doc) = document.as_ref() {
+                    crate::page_raster::render_page(doc, *page, *scale_milli, *rotation)
+                } else {
+                    Err("No PDF is open".into())
+                };
+                shared.file_busy.store(false, Ordering::Release);
+                match result {
+                    Ok(pixels) => {
+                        emit(
+                            &shared,
+                            &events,
+                            Event::PageRaster {
+                                document: command.document,
+                                operation: command.operation,
+                                revision: current_revision,
+                                page: *page,
+                                scale_milli: *scale_milli,
+                                rotation: *rotation,
+                                pixels: Arc::new(pixels),
+                            },
+                        );
+                    }
+                    Err(message) => {
+                        emit(
+                            &shared,
+                            &events,
+                            Event::FileError {
+                                document: command.document,
+                                operation: command.operation,
+                                message,
+                            },
+                        );
+                    }
+                }
+                continue;
+            }
+
             let direct_save = matches!(&command.action, FileCommandAction::Save);
             if let FileCommandAction::Edit {
                 revision,
@@ -493,7 +547,10 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                 };
                 match action {
                     FileCommandAction::Save => unreachable!(),
-                    FileCommandAction::Edit { .. } | FileCommandAction::Detect {..} | FileCommandAction::Sign{..} => unreachable!(),
+                    FileCommandAction::Edit { .. }
+                    | FileCommandAction::Detect { .. }
+                    | FileCommandAction::PageRaster { .. }
+                    | FileCommandAction::Sign { .. } => unreachable!(),
                     FileCommandAction::Extract {
                         revision,
                         target,
@@ -830,7 +887,18 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                     review_pages.sort_unstable();
                     review_pages.dedup();
                     let count = job.found.len();
-                    if count == 0 {
+                    emit(
+                        &shared,
+                        &events,
+                        Event::DetectionCandidates {
+                            document: job.document,
+                            operation: job.operation,
+                            revision: job.revision,
+                            generation: job.generation,
+                            candidates: Arc::new(job.found.clone()),
+                        },
+                    );
+                    if count == 0 || !job.install {
                         shared.file_busy.store(false, Ordering::Release);
                         emit(
                             &shared,
@@ -1099,8 +1167,8 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                     .map(Ok)
                     .unwrap_or_else(|| crate::editing::annotations(doc, page));
                 match result {
-                    Ok((annotations, truncated)) => {
-                        annotation_cache.insert(page, (annotations.clone(), truncated));
+                    Ok((annotations, truncated, unsupported)) => {
+                        annotation_cache.insert(page, (annotations.clone(), truncated, unsupported));
                         emit(
                             &shared,
                             &events,
@@ -1110,6 +1178,7 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                                 page,
                                 annotations,
                                 truncated,
+                                unsupported,
                             },
                         );
                     }

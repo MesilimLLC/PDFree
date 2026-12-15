@@ -1,7 +1,6 @@
 //! Persisted UI preferences: sidebar visibility/widths and colour scheme.
-//! Stored as JSON under `%LOCALAPPDATA%\PDFree\ui-settings.json` (falling back
-//! to the current directory when LOCALAPPDATA is unset). Failures to read or
-//! write are ignored so a read-only profile never blocks the viewer.
+//! Stored as JSON in the platform's user configuration directory. Failures to
+//! read or write are ignored so a read-only profile never blocks the viewer.
 
 use crate::{AppWindow, DeckRow};
 use slint::{Model, ModelRc, SharedString, VecModel};
@@ -12,7 +11,7 @@ use std::path::PathBuf;
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum MotionMode {
     #[default]
-    Windows,
+    FollowSystem,
     Interface,
     Off,
 }
@@ -22,13 +21,14 @@ impl MotionMode {
         match value {
             Some("interface") => Self::Interface,
             Some("off") => Self::Off,
-            _ => Self::Windows,
+            Some("windows" | "follow-system") => Self::FollowSystem,
+            _ => Self::FollowSystem,
         }
     }
 
     fn value(self) -> &'static str {
         match self {
-            Self::Windows => "windows",
+            Self::FollowSystem => "follow-system",
             Self::Interface => "interface",
             Self::Off => "off",
         }
@@ -36,7 +36,7 @@ impl MotionMode {
 
     fn index(self) -> i32 {
         match self {
-            Self::Windows => 0,
+            Self::FollowSystem => 0,
             Self::Interface => 1,
             Self::Off => 2,
         }
@@ -46,7 +46,7 @@ impl MotionMode {
         match index {
             1 => Self::Interface,
             2 => Self::Off,
-            _ => Self::Windows,
+            _ => Self::FollowSystem,
         }
     }
 }
@@ -73,23 +73,55 @@ impl Default for UiSettings {
             bookmarks_width: 230.0,
             form_width: 300.0,
             dark_mode: false,
-            motion_mode: MotionMode::Windows,
+            motion_mode: MotionMode::FollowSystem,
             recents_enabled: false,
             recent_paths: Vec::new(),
         }
     }
 }
 
-fn settings_path() -> PathBuf {
+fn settings_path() -> Option<PathBuf> {
+    #[cfg(windows)]
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("PDFree").join("ui-settings.json")
+        .or_else(|| std::env::current_dir().ok())?;
+    #[cfg(target_os = "linux")]
+    let base = linux_config_home(
+        std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    )?;
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_dir().ok())?;
+    #[cfg(windows)]
+    let app_dir = "PDFree";
+    #[cfg(not(windows))]
+    let app_dir = "pdfree";
+    Some(base.join(app_dir).join("ui-settings.json"))
+}
+
+#[cfg(target_os = "linux")]
+fn linux_config_home(
+    xdg_config_home: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+    xdg_config_home
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| {
+            home.map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .map(|path| path.join(".config"))
+        })
 }
 
 pub fn load() -> UiSettings {
     let defaults = UiSettings::default();
-    let Ok(text) = std::fs::read_to_string(settings_path()) else {
+    let Some(path) = settings_path() else {
+        return defaults;
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
         return defaults;
     };
     let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
@@ -139,7 +171,9 @@ fn decode(value: &serde_json::Value) -> UiSettings {
 }
 
 pub fn save(settings: &UiSettings) {
-    let path = settings_path();
+    let Some(path) = settings_path() else {
+        return;
+    };
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -270,7 +304,11 @@ mod tests {
 
     #[test]
     fn motion_preferences_round_trip_and_unknown_profiles_follow_windows() {
-        for motion_mode in [MotionMode::Windows, MotionMode::Interface, MotionMode::Off] {
+        for motion_mode in [
+            MotionMode::FollowSystem,
+            MotionMode::Interface,
+            MotionMode::Off,
+        ] {
             let settings = UiSettings {
                 motion_mode,
                 ..UiSettings::default()
@@ -281,9 +319,32 @@ mod tests {
         for value in [
             serde_json::json!({}),
             serde_json::json!({"motion_mode":"future"}),
+            serde_json::json!({"motion_mode":"windows"}),
         ] {
-            assert_eq!(decode(&value).motion_mode, MotionMode::Windows);
+            assert_eq!(decode(&value).motion_mode, MotionMode::FollowSystem);
         }
+        assert_eq!(
+            encode(&UiSettings::default())["motion_mode"],
+            "follow-system"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_config_path_uses_absolute_xdg_home_or_home_config() {
+        use std::ffi::OsStr;
+        assert_eq!(
+            linux_config_home(
+                Some(OsStr::new("/tmp/config")),
+                Some(OsStr::new("/home/test"))
+            ),
+            Some(PathBuf::from("/tmp/config"))
+        );
+        assert_eq!(
+            linux_config_home(Some(OsStr::new("relative")), Some(OsStr::new("/home/test"))),
+            Some(PathBuf::from("/home/test/.config"))
+        );
+        assert_eq!(linux_config_home(None, None), None);
     }
 
     #[cfg(windows)]

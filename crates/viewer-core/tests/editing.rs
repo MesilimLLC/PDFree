@@ -57,26 +57,39 @@ fn history_limits_and_invalid_annotations_do_not_corrupt_the_current_state() {
 }
 
 #[test]
-fn filename_rules_preserve_unicode_and_pdf_extension_and_reject_windows_hazards() {
+fn filename_rules_preserve_unicode_and_pdf_extension() {
     assert_eq!(validate_pdf_name("Résumé 😀"), Ok("Résumé 😀.pdf".into()));
     assert_eq!(validate_pdf_name("Report.PDF"), Ok("Report.PDF".into()));
+    for bad in ["", " ", ".", "..", "a/b", "a\0b"] {
+        assert!(validate_pdf_name(bad).is_err(), "accepted {bad:?}");
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn filename_rules_reject_windows_hazards() {
     for bad in [
-        "",
-        " ",
-        ".",
-        "..",
         "report.",
         "report ",
         "CON",
         "nul.pdf",
         "COM1.pdf",
         "LPT9.notes.pdf",
-        "a/b",
         "a\\b",
         "C:report",
         "a?b",
-        "a\0b",
     ] {
         assert!(validate_pdf_name(bad).is_err(), "accepted {bad:?}");
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_filename_rules_allow_posix_names_and_enforce_byte_limit() {
+    assert_eq!(validate_pdf_name("A\\B: *? |"), Ok("A\\B: *? |.pdf".into()));
+    assert!(validate_pdf_name("report.").is_ok());
+    assert!(validate_pdf_name("report ").is_ok());
+    assert_eq!(validate_pdf_name(&"a".repeat(251)).unwrap().len(), 255);
+    assert!(validate_pdf_name(&"a".repeat(252)).is_err());
+    assert!(validate_pdf_name(&"é".repeat(126)).is_err());
 }

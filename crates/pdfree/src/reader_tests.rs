@@ -1056,8 +1056,14 @@ fn detect_fields_on_flat_printed_form_are_shown_and_fillable() {
     let second = state.borrow().editor.printed[0].clone();
     assert!(second.exists(), "second print copy missing: {second:?}");
     assert_ne!(second, first, "print copies must not reuse leftover names");
-    let _ = std::fs::remove_file(first);
-    let _ = std::fs::remove_file(second);
+    let _ = std::fs::remove_file(&first);
+    let _ = std::fs::remove_file(&second);
+    #[cfg(target_os = "linux")]
+    {
+        let _ = std::fs::remove_dir(first.parent().unwrap());
+        let _ = std::fs::remove_dir(second.parent().unwrap());
+        state.borrow_mut().editor.print_directory = None;
+    }
 }
 
 struct TestPlatform {

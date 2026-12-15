@@ -12,6 +12,7 @@ pub use digital_signatures::{
     SecretPassword, SignatureIntegrity, SigningRequest, verify_signature,
 };
 mod navigation;
+mod page_raster;
 mod raster;
 mod reader;
 
@@ -45,6 +46,7 @@ pub struct DocumentInfo {
 #[derive(Clone, Debug)]
 pub enum EditCommand {
     Form(viewer_core::FormEdit),
+    Batch(Vec<EditCommand>),
     Add(Annotation),
     UpdateNote {
         page: usize,
@@ -113,6 +115,13 @@ enum FileCommandAction {
         revision: u64,
         generation: u64,
         pages: Vec<usize>,
+        install: bool,
+    },
+    PageRaster {
+        revision: u64,
+        page: usize,
+        scale_milli: u32,
+        rotation: u16,
     },
     Edit {
         revision: u64,
@@ -179,6 +188,13 @@ pub enum Event {
         processed: usize,
         total: usize,
     },
+    DetectionCandidates {
+        document: u64,
+        operation: u64,
+        revision: u64,
+        generation: u64,
+        candidates: Arc<Vec<viewer_core::DetectedField>>,
+    },
     DetectionDone {
         document: u64,
         operation: u64,
@@ -228,6 +244,16 @@ pub enum Event {
         page: usize,
         annotations: Vec<NativeAnnotation>,
         truncated: bool,
+        unsupported: usize,
+    },
+    PageRaster {
+        document: u64,
+        operation: u64,
+        revision: u64,
+        page: usize,
+        scale_milli: u32,
+        rotation: u16,
+        pixels: Arc<PixelTile>,
     },
     FileDone {
         document: u64,
@@ -534,6 +560,18 @@ impl Engine {
         generation: u64,
         pages: Vec<usize>,
     ) -> bool {
+        self.detect_fields_with_mode(document, revision, operation, generation, pages, true)
+    }
+
+    pub fn detect_fields_with_mode(
+        &self,
+        document: u64,
+        revision: u64,
+        operation: u64,
+        generation: u64,
+        pages: Vec<usize>,
+        install: bool,
+    ) -> bool {
         self.file(FileCommand {
             document,
             operation,
@@ -541,6 +579,28 @@ impl Engine {
                 revision,
                 generation,
                 pages,
+                install,
+            },
+        })
+    }
+
+    pub fn page_raster(
+        &self,
+        document: u64,
+        revision: u64,
+        operation: u64,
+        page: usize,
+        scale_milli: u32,
+        rotation: u16,
+    ) -> bool {
+        self.file(FileCommand {
+            document,
+            operation,
+            action: FileCommandAction::PageRaster {
+                revision,
+                page,
+                scale_milli,
+                rotation,
             },
         })
     }
