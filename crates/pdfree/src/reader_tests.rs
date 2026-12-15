@@ -286,7 +286,9 @@ fn stepped_zoom_commits_before_preview_and_cancels_without_queueing() {
     let mut state = State::new(Trace::new(Instant::now(), None).unwrap(), false);
     state.open(&ui, fixture("thousand.pdf"));
     wait(&mut state, &ui, |state, ui| {
-        ui.get_ready() && motion::ZoomSnapshot::capture(ui, &state.viewport.layout, 0).is_some()
+        ui.get_ready()
+            && motion::ZoomSnapshot::capture(ui, &state.viewport.layout, 0, ui.get_document_width())
+                .is_some()
     });
     let before = state.viewport.zoom;
     let generation = state.viewport.generation;
@@ -297,7 +299,8 @@ fn stepped_zoom_commits_before_preview_and_cancels_without_queueing() {
     assert!(ui.get_zoom_preview_active());
     assert!((1..=24).contains(&ui.get_zoom_preview_tiles().row_count()));
     wait(&mut state, &ui, |state, ui| {
-        motion::ZoomSnapshot::capture(ui, &state.viewport.layout, 0).is_some()
+        motion::ZoomSnapshot::capture(ui, &state.viewport.layout, 0, ui.get_document_width())
+            .is_some()
     });
     state.action(&ui, "zoom-out");
     assert!((state.viewport.zoom - before).abs() < 0.001);
@@ -307,12 +310,16 @@ fn stepped_zoom_commits_before_preview_and_cancels_without_queueing() {
     );
 
     wait(&mut state, &ui, |state, ui| {
-        motion::ZoomSnapshot::capture(ui, &state.viewport.layout, 0).is_some()
+        motion::ZoomSnapshot::capture(ui, &state.viewport.layout, 0, ui.get_document_width())
+            .is_some()
     });
     let real_tiles = ui.get_tiles();
     let tile = real_tiles.row_data(0).unwrap();
     ui.set_tiles(ModelRc::new(VecModel::from(vec![tile; 25])));
-    assert!(motion::ZoomSnapshot::capture(&ui, &state.viewport.layout, 0).is_none());
+    assert!(
+        motion::ZoomSnapshot::capture(&ui, &state.viewport.layout, 0, ui.get_document_width())
+            .is_none()
+    );
     ui.set_tiles(real_tiles);
     state.action(&ui, "zoom-in");
     assert!(ui.get_zoom_preview_active());
@@ -326,7 +333,8 @@ fn stepped_zoom_commits_before_preview_and_cancels_without_queueing() {
     assert!(!ui.get_zoom_preview_active());
     ui.set_motion_mode(0);
     wait(&mut state, &ui, |state, ui| {
-        motion::ZoomSnapshot::capture(ui, &state.viewport.layout, 0).is_some()
+        motion::ZoomSnapshot::capture(ui, &state.viewport.layout, 0, ui.get_document_width())
+            .is_some()
     });
     state.action(&ui, "zoom-in");
     assert!(ui.get_zoom_preview_active());

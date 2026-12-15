@@ -32,12 +32,17 @@ pub(super) struct ZoomSnapshot {
 }
 
 impl ZoomSnapshot {
-    pub(super) fn capture(ui: &AppWindow, layout: &Layout, anchor: usize) -> Option<Self> {
+    pub(super) fn capture(
+        ui: &AppWindow,
+        layout: &Layout,
+        anchor: usize,
+        document_width_after: f32,
+    ) -> Option<Self> {
         let [sx, sy, view_width, view_height, _] = view(ui);
         let width = (view_width - 14.).max(0.);
         // Match the preview rectangle, which reserves 14px for the horizontal
-        // scrollbar only when the document is wider than the viewport.
-        let height = if ui.get_document_width() > width {
+        // scrollbar only when the post-zoom document is wider than the viewport.
+        let height = if document_width_after > width {
             (view_height - 14.).max(0.)
         } else {
             view_height

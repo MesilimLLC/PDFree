@@ -261,16 +261,6 @@ impl PreparedRename {
                 }
             }
         };
-        // Remember the original inode so a failed replacement only rolls back
-        // and removes the recovery copy while the target still holds it.
-        #[cfg(unix)]
-        let target_identity = fs::symlink_metadata(&target)
-            .ok()
-            .filter(|metadata| metadata.file_type().is_file())
-            .map(|metadata| {
-                use std::os::unix::fs::MetadataExt;
-                (metadata.dev(), metadata.ino())
-            });
         match replace_file(&target, &staged.0, &backup, backup_file) {
             Ok(()) => {
                 let _ = fs::remove_file(&backup);
@@ -285,45 +275,20 @@ impl PreparedRename {
                 // On Unix a failed replacement leaves the original at `target`:
                 // the final rename is the only step that changes it. Roll the
                 // original back to its source name even though the recovery copy
-                // exists, and keep that copy only if the rollback itself fails.
+                // exists. Keep that copy: path and inode checks are racy, and it
+                // may be the only intact copy if the target was modified in
+                // place.
                 #[cfg(not(windows))]
                 if backup.exists() && target.exists() {
-                    // A concurrent writer may have replaced the target since the
-                    // recovery copy was taken. Only roll back or delete the copy
-                    // when the target is still the original inode.
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::MetadataExt;
-                        let intact = target_identity.is_some_and(|(dev, ino)| {
-                            fs::symlink_metadata(&target).is_ok_and(|metadata| {
-                                metadata.file_type().is_file()
-                                    && metadata.dev() == dev
-                                    && metadata.ino() == ino
-                            })
-                        });
-                        if !intact {
-                            return (
-                                baseline,
-                                Err(CommitFailure {
-                                    path: target.clone(),
-                                    message: format!(
-                                        "Saving failed ({e}). The file changed during the save; original recovery copy is at {}. Draft annotations remain available; use Open to recover.",
-                                        backup.display()
-                                    ),
-                                }),
-                            );
-                        }
-                    }
-                    let result = rollback_rename(
-                        source,
-                        target.clone(),
-                        moved,
-                        format!("Saving annotations failed: {e}"),
+                    return (
+                        baseline,
+                        rollback_rename(
+                            source,
+                            target.clone(),
+                            moved,
+                            format!("Saving annotations failed: {e}"),
+                        ),
                     );
-                    if !moved || !target.exists() {
-                        let _ = fs::remove_file(&backup);
-                    }
-                    return (baseline, result);
                 }
                 // ReplaceFile can leave the original at its backup name on rare failures.
                 // Never delete or overwrite that recovery copy when recovery is uncertain.
@@ -436,13 +401,16 @@ fn replace_file(
         .write(true)
         .open(replacement)?;
     replacement_file.sync_all()?;
-    // Match the original owner/group and ACL before installing the replacement,
-    // so the saved PDF cannot grant a different group or lose ACL restrictions.
+    // Match the original owner/group and access controls before installing the
+    // replacement, so the saved PDF cannot grant a different group or lose ACL
+    // restrictions.
     #[cfg(target_os = "linux")]
-    match_original_ownership(&replacement_file, &original)?;
+    {
+        match_original_ownership(&replacement_file, &original)?;
+        apply_original_access(target, &replacement_file, &original)?;
+    }
+    #[cfg(not(target_os = "linux"))]
     replacement_file.set_permissions(original.permissions())?;
-    #[cfg(target_os = "linux")]
-    copy_original_acl(target, &replacement_file)?;
     replacement_file.sync_all()?;
     fs::rename(replacement, target)?;
     sync_parent(target);
@@ -471,10 +439,12 @@ fn match_original_ownership(file: &File, original: &std::fs::Metadata) -> std::i
     if unsafe { libc::fchown(fd, libc::uid_t::MAX, gid) } == 0 {
         return Ok(());
     }
-    // Only reject when the group grants access that other users do not already
-    // have; a world-readable file exposes nothing new through its group bits.
-    let group_only = (original.mode() & 0o070) & !((original.mode() & 0o007) << 3);
-    if group_only != 0 {
+    // If the group cannot be reproduced, changing it moves users between the
+    // group and other classes. Fail closed unless both classes grant the same
+    // access, so no member of either group gains permissions.
+    let mode = original.mode();
+    let group_equivalent = (mode & 0o070) == ((mode & 0o007) << 3);
+    if !group_equivalent {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
             "cannot preserve the original file group for the recovery copy",
@@ -483,12 +453,18 @@ fn match_original_ownership(file: &File, original: &std::fs::Metadata) -> std::i
     Ok(())
 }
 
-/// Copy the original's POSIX access ACL onto a new inode. Returns `Ok` when the
-/// source has no extended ACL; returns an error when an ACL exists but cannot be
-/// reproduced, so the caller rejects the copy instead of silently changing
-/// access. The mode must be applied first, then the ACL restores the mask.
+/// Apply the original's access controls to a destination that is still private.
+/// An extended ACL is installed first, while the file is unreadable by group and
+/// other, and it sets the final mode itself. A mode-only source has any ACL
+/// inherited from the destination's directory removed before its mode is
+/// applied, so inherited entries cannot widen access. Returns an error when an
+/// ACL exists but cannot be reproduced.
 #[cfg(target_os = "linux")]
-fn copy_original_acl(from: &Path, to: &File) -> std::io::Result<()> {
+fn apply_original_access(
+    from: &Path,
+    to: &File,
+    original: &std::fs::Metadata,
+) -> std::io::Result<()> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::io::AsRawFd;
@@ -496,6 +472,7 @@ fn copy_original_acl(from: &Path, to: &File) -> std::io::Result<()> {
     const ACL_NAME: &[u8] = b"system.posix_acl_access\0";
     let from = CString::new(from.as_os_str().as_bytes())
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "path contains NUL"))?;
+    let fd = to.as_raw_fd();
     let size = unsafe {
         libc::getxattr(
             from.as_ptr(),
@@ -504,45 +481,55 @@ fn copy_original_acl(from: &Path, to: &File) -> std::io::Result<()> {
             0,
         )
     };
+    if size > 0 {
+        let mut buffer = vec![0_u8; size as usize];
+        let read = unsafe {
+            libc::getxattr(
+                from.as_ptr(),
+                ACL_NAME.as_ptr().cast(),
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+            )
+        };
+        if read < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        buffer.truncate(read as usize);
+        let written = unsafe {
+            libc::fsetxattr(
+                fd,
+                ACL_NAME.as_ptr().cast(),
+                buffer.as_ptr().cast(),
+                buffer.len(),
+                0,
+            )
+        };
+        if written < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        return Ok(());
+    }
     if size < 0 {
         let error = std::io::Error::last_os_error();
-        if matches!(
+        if !matches!(
             error.raw_os_error(),
             Some(libc::ENODATA) | Some(libc::ENOTSUP)
         ) {
-            return Ok(());
+            return Err(error);
         }
-        return Err(error);
     }
-    if size == 0 {
-        return Ok(());
+    // Mode-only source (or an empty ACL): drop any ACL inherited from the
+    // destination's directory before applying the plain mode.
+    if unsafe { libc::fremovexattr(fd, ACL_NAME.as_ptr().cast()) } < 0 {
+        let error = std::io::Error::last_os_error();
+        if !matches!(
+            error.raw_os_error(),
+            Some(libc::ENODATA) | Some(libc::ENOTSUP)
+        ) {
+            return Err(error);
+        }
     }
-    let mut buffer = vec![0_u8; size as usize];
-    let read = unsafe {
-        libc::getxattr(
-            from.as_ptr(),
-            ACL_NAME.as_ptr().cast(),
-            buffer.as_mut_ptr().cast(),
-            buffer.len(),
-        )
-    };
-    if read < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    buffer.truncate(read as usize);
-    let written = unsafe {
-        libc::fsetxattr(
-            to.as_raw_fd(),
-            ACL_NAME.as_ptr().cast(),
-            buffer.as_ptr().cast(),
-            buffer.len(),
-            0,
-        )
-    };
-    if written < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(())
+    to.set_permissions(original.permissions())
 }
 
 #[cfg(not(windows))]
@@ -561,10 +548,12 @@ fn copy_recovery_file(
         recovery.seek(SeekFrom::Start(0))?;
         io::copy(&mut source, &mut recovery)?;
         #[cfg(target_os = "linux")]
-        match_original_ownership(&recovery, original)?;
+        {
+            match_original_ownership(&recovery, original)?;
+            apply_original_access(target, &recovery, original)?;
+        }
+        #[cfg(not(target_os = "linux"))]
         recovery.set_permissions(original.permissions())?;
-        #[cfg(target_os = "linux")]
-        copy_original_acl(target, &recovery)?;
         recovery.sync_all()
     })();
     if let Err(error) = result {

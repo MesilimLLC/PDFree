@@ -352,7 +352,21 @@ impl State {
                         cy - ui.get_scroll_y(),
                         true,
                     )?;
-                    motion::ZoomSnapshot::capture(ui, &self.viewport.layout, page)
+                    // The preview renders against the post-zoom document width,
+                    // so use it for the scrollbar clip as well.
+                    let prospective = viewer_core::Layout::with_mode(
+                        &self.viewport.sizes,
+                        viewer_core::clamp_zoom(new_zoom),
+                        (ui.get_view_width() - 14.).max(1.),
+                        self.viewport.mode,
+                        self.viewport.reading_page,
+                    );
+                    motion::ZoomSnapshot::capture(
+                        ui,
+                        &self.viewport.layout,
+                        page,
+                        prospective.width,
+                    )
                 })
                 .flatten();
             if action == "fit-page" || action == "fit-width" {
