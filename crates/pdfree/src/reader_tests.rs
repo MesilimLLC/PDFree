@@ -115,6 +115,39 @@ fn first_field_starts_at_page_one_and_scan_result_keeps_its_scope() {
     wait(&mut state, &ui, |_, ui| ui.get_form_selected());
     assert_eq!(ui.get_current_page_number(), 1);
 
+    let text_field = state
+        .forms
+        .records
+        .values()
+        .flatten()
+        .position(|field| field.editable && field.spec.kind.is_text())
+        .expect("fixture has an editable text field") as i32;
+    state.form_select(&ui, text_field);
+    let changed_text = "Saved before first-field navigation";
+    ui.set_form_value(changed_text.into());
+    state.navigate(&ui, 1);
+    state.action(&ui, "form-first");
+    // The dirty field must commit before the traversal starts: the window is
+    // busy and the viewport has not jumped to page one yet.
+    assert!(
+        ui.get_file_busy(),
+        "dirty field commit should start before first-field navigation"
+    );
+    assert_eq!(
+        state.viewport.reading_page, 1,
+        "viewport must not move until the commit completes"
+    );
+    wait(&mut state, &ui, |state, ui| {
+        !ui.get_file_busy()
+            && ui.get_current_page_number() == 1
+            && state
+                .forms
+                .records
+                .values()
+                .flatten()
+                .any(|field| field.value.text() == changed_text)
+    });
+
     state.forms.detection_scope = Some("page 1".into());
     ui.set_form_scan_scope(2);
     state.form_event(
@@ -177,6 +210,12 @@ fn form_first_selects_a_field_from_an_uncached_page() {
             state.forms.records.contains_key(&page)
         });
     }
+    // The uncached traversal must move the viewport to the page holding the
+    // next field before that page's records arrive.
+    assert_eq!(
+        state.viewport.reading_page, 5,
+        "first-field traversal should navigate to page six"
+    );
     state.form_refresh(&ui, &[5]);
     let last_page_forms = Event::Forms {
         document: state.document.document,
@@ -187,6 +226,10 @@ fn form_first_selects_a_field_from_an_uncached_page() {
     assert!(state.form_event(&ui, &last_page_forms));
 
     assert!(ui.get_form_selected());
+    assert_eq!(
+        state.viewport.reading_page, 5,
+        "first field should be selected on page six"
+    );
     assert_eq!(ui.get_form_name().as_str(), later_field.spec.name.as_str());
 }
 
@@ -243,7 +286,9 @@ fn stepped_zoom_commits_before_preview_and_cancels_without_queueing() {
     let mut state = State::new(Trace::new(Instant::now(), None).unwrap(), false);
     state.open(&ui, fixture("thousand.pdf"));
     wait(&mut state, &ui, |state, ui| {
-        ui.get_ready() && motion::ZoomSnapshot::capture(ui, &state.viewport.layout, 0).is_some()
+        ui.get_ready()
+            && motion::ZoomSnapshot::capture(ui, &state.viewport.layout, 0, ui.get_document_width())
+                .is_some()
     });
     let before = state.viewport.zoom;
     let generation = state.viewport.generation;
@@ -254,7 +299,8 @@ fn stepped_zoom_commits_before_preview_and_cancels_without_queueing() {
     assert!(ui.get_zoom_preview_active());
     assert!((1..=24).contains(&ui.get_zoom_preview_tiles().row_count()));
     wait(&mut state, &ui, |state, ui| {
-        motion::ZoomSnapshot::capture(ui, &state.viewport.layout, 0).is_some()
+        motion::ZoomSnapshot::capture(ui, &state.viewport.layout, 0, ui.get_document_width())
+            .is_some()
     });
     state.action(&ui, "zoom-out");
     assert!((state.viewport.zoom - before).abs() < 0.001);
@@ -264,12 +310,16 @@ fn stepped_zoom_commits_before_preview_and_cancels_without_queueing() {
     );
 
     wait(&mut state, &ui, |state, ui| {
-        motion::ZoomSnapshot::capture(ui, &state.viewport.layout, 0).is_some()
+        motion::ZoomSnapshot::capture(ui, &state.viewport.layout, 0, ui.get_document_width())
+            .is_some()
     });
     let real_tiles = ui.get_tiles();
     let tile = real_tiles.row_data(0).unwrap();
     ui.set_tiles(ModelRc::new(VecModel::from(vec![tile; 25])));
-    assert!(motion::ZoomSnapshot::capture(&ui, &state.viewport.layout, 0).is_none());
+    assert!(
+        motion::ZoomSnapshot::capture(&ui, &state.viewport.layout, 0, ui.get_document_width())
+            .is_none()
+    );
     ui.set_tiles(real_tiles);
     state.action(&ui, "zoom-in");
     assert!(ui.get_zoom_preview_active());
@@ -283,7 +333,8 @@ fn stepped_zoom_commits_before_preview_and_cancels_without_queueing() {
     assert!(!ui.get_zoom_preview_active());
     ui.set_motion_mode(0);
     wait(&mut state, &ui, |state, ui| {
-        motion::ZoomSnapshot::capture(ui, &state.viewport.layout, 0).is_some()
+        motion::ZoomSnapshot::capture(ui, &state.viewport.layout, 0, ui.get_document_width())
+            .is_some()
     });
     state.action(&ui, "zoom-in");
     assert!(ui.get_zoom_preview_active());

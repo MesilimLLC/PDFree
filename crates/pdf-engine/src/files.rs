@@ -239,17 +239,14 @@ impl PreparedRename {
                 }),
             );
         }
-        let backup = loop {
+        let (backup, backup_file) = loop {
             let path = target.with_file_name(format!(
                 ".pdfree-backup-{}-{}.pdf",
                 std::process::id(),
                 TEMP_ID.fetch_add(1, Ordering::Relaxed)
             ));
             match create_private_file(&path) {
-                Ok(file) => {
-                    drop(file);
-                    break path;
-                }
+                Ok(file) => break (path, file),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(e) => {
                     return (
@@ -264,7 +261,7 @@ impl PreparedRename {
                 }
             }
         };
-        match replace_file(&target, &staged.0, &backup) {
+        match replace_file(&target, &staged.0, &backup, backup_file) {
             Ok(()) => {
                 let _ = fs::remove_file(&backup);
                 sync_parent(&target);
@@ -274,6 +271,23 @@ impl PreparedRename {
                 // A zero-length file is our unused reservation, not the original PDF.
                 if fs::metadata(&backup).is_ok_and(|m| m.len() == 0) {
                     let _ = fs::remove_file(&backup);
+                }
+                // A concurrent writer may have replaced `target`, and an in-place
+                // rewrite preserves its inode, so path/inode checks cannot prove
+                // it still holds the original. Do not move it back over `source`;
+                // keep the recovery copy and report where it is.
+                #[cfg(not(windows))]
+                if backup.exists() && target.exists() {
+                    return (
+                        baseline,
+                        Err(CommitFailure {
+                            path: target.clone(),
+                            message: format!(
+                                "Saving failed ({e}). Original recovery copy is at {}. Draft annotations remain available; use Open to recover.",
+                                backup.display()
+                            ),
+                        }),
+                    );
                 }
                 // ReplaceFile can leave the original at its backup name on rare failures.
                 // Never delete or overwrite that recovery copy when recovery is uncertain.
@@ -292,7 +306,11 @@ impl PreparedRename {
                     return (
                         baseline,
                         Err(CommitFailure {
-                            path: backup.clone(),
+                            path: if target.exists() {
+                                target.clone()
+                            } else {
+                                backup.clone()
+                            },
                             message: format!(
                                 "Saving failed ({e}). Original recovery copy is at {}. Draft annotations remain available; use Open to recover.",
                                 backup.display()
@@ -334,7 +352,12 @@ fn rollback_rename(
     })
 }
 #[cfg(windows)]
-fn replace_file(target: &Path, replacement: &Path, backup: &Path) -> std::io::Result<()> {
+fn replace_file(
+    target: &Path,
+    replacement: &Path,
+    backup: &Path,
+    backup_file: File,
+) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     let wide = |p: &Path| {
         p.as_os_str()
@@ -345,6 +368,8 @@ fn replace_file(target: &Path, replacement: &Path, backup: &Path) -> std::io::Re
     let target = wide(target);
     let replacement = wide(replacement);
     let backup = wide(backup);
+    // ReplaceFileW needs to replace the reserved path, so close its handle first.
+    drop(backup_file);
     if unsafe {
         windows_sys::Win32::Storage::FileSystem::ReplaceFileW(
             target.as_ptr(),
@@ -362,40 +387,189 @@ fn replace_file(target: &Path, replacement: &Path, backup: &Path) -> std::io::Re
     }
 }
 #[cfg(not(windows))]
-fn replace_file(target: &Path, replacement: &Path, backup: &Path) -> std::io::Result<()> {
+fn replace_file(
+    target: &Path,
+    replacement: &Path,
+    backup: &Path,
+    backup_file: File,
+) -> std::io::Result<()> {
     let original = fs::metadata(target)?;
-    copy_recovery_file(target, backup, &original)?;
+    let backup_file = copy_recovery_file(target, backup, backup_file, &original)?;
     let replacement_file = OpenOptions::new()
         .read(true)
         .write(true)
         .open(replacement)?;
     replacement_file.sync_all()?;
-    fs::set_permissions(replacement, original.permissions())?;
+    // Match the original owner/group and access controls before installing the
+    // replacement, so the saved PDF cannot grant a different group or lose ACL
+    // restrictions.
+    #[cfg(target_os = "linux")]
+    {
+        match_original_ownership(&replacement_file, &original)?;
+        apply_original_access(target, &replacement_file, &original)?;
+    }
+    #[cfg(not(target_os = "linux"))]
+    replacement_file.set_permissions(original.permissions())?;
     replacement_file.sync_all()?;
     fs::rename(replacement, target)?;
     sync_parent(target);
+    drop(backup_file);
     Ok(())
+}
+
+/// Match a new file's owner and group to the original before copying its mode.
+/// A fresh inode would otherwise take the process's effective group, so copying
+/// a group-readable mode could expose the new file to a group that could not
+/// read the original. Fails rather than widening access when the original group
+/// cannot be reproduced.
+#[cfg(target_os = "linux")]
+fn match_original_ownership(file: &File, original: &std::fs::Metadata) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::io::AsRawFd;
+
+    let fd = file.as_raw_fd();
+    let uid = original.uid();
+    let gid = original.gid();
+    if unsafe { libc::fchown(fd, uid, gid) } == 0 {
+        return Ok(());
+    }
+    // Changing the owner may be unprivileged; matching the group alone is
+    // enough to keep group permissions scoped to the original's group.
+    if unsafe { libc::fchown(fd, libc::uid_t::MAX, gid) } == 0 {
+        return Ok(());
+    }
+    // If the group cannot be reproduced, changing it moves users between the
+    // group and other classes. Fail closed unless both classes grant the same
+    // access, so no member of either group gains permissions.
+    let mode = original.mode();
+    let group_equivalent = (mode & 0o070) == ((mode & 0o007) << 3);
+    if !group_equivalent {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "cannot preserve the original file group for the recovery copy",
+        ));
+    }
+    Ok(())
+}
+
+/// Apply the original's access controls to a destination that is still private.
+/// An extended ACL is installed first, while the file is unreadable by group and
+/// other, and it sets the final mode itself. A mode-only source has any ACL
+/// inherited from the destination's directory removed before its mode is
+/// applied, so inherited entries cannot widen access. Returns an error when an
+/// ACL exists but cannot be reproduced.
+#[cfg(target_os = "linux")]
+fn apply_original_access(
+    from: &Path,
+    to: &File,
+    original: &std::fs::Metadata,
+) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::io::AsRawFd;
+
+    const ACL_NAME: &[u8] = b"system.posix_acl_access\0";
+    let from = CString::new(from.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "path contains NUL"))?;
+    let fd = to.as_raw_fd();
+    let size = unsafe {
+        libc::getxattr(
+            from.as_ptr(),
+            ACL_NAME.as_ptr().cast(),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if size > 0 {
+        let mut buffer = vec![0_u8; size as usize];
+        let read = unsafe {
+            libc::getxattr(
+                from.as_ptr(),
+                ACL_NAME.as_ptr().cast(),
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+            )
+        };
+        if read < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        buffer.truncate(read as usize);
+        let written = unsafe {
+            libc::fsetxattr(
+                fd,
+                ACL_NAME.as_ptr().cast(),
+                buffer.as_ptr().cast(),
+                buffer.len(),
+                0,
+            )
+        };
+        if written < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        return Ok(());
+    }
+    if size < 0 {
+        let error = std::io::Error::last_os_error();
+        if !matches!(
+            error.raw_os_error(),
+            Some(libc::ENODATA) | Some(libc::ENOTSUP)
+        ) {
+            return Err(error);
+        }
+    }
+    // Mode-only source (or an empty ACL): drop any ACL inherited from the
+    // destination's directory before applying the plain mode.
+    if unsafe { libc::fremovexattr(fd, ACL_NAME.as_ptr().cast()) } < 0 {
+        let error = std::io::Error::last_os_error();
+        if !matches!(
+            error.raw_os_error(),
+            Some(libc::ENODATA) | Some(libc::ENOTSUP)
+        ) {
+            return Err(error);
+        }
+    }
+    to.set_permissions(original.permissions())
 }
 
 #[cfg(not(windows))]
 fn copy_recovery_file(
     target: &Path,
     backup: &Path,
+    mut recovery: File,
     original: &std::fs::Metadata,
-) -> std::io::Result<()> {
+) -> std::io::Result<File> {
     use std::io;
+    use std::io::{Seek, SeekFrom};
 
     let result = (|| {
         let mut source = fs::File::open(target)?;
-        let mut recovery = OpenOptions::new().write(true).truncate(true).open(backup)?;
+        recovery.set_len(0)?;
+        recovery.seek(SeekFrom::Start(0))?;
         io::copy(&mut source, &mut recovery)?;
+        #[cfg(target_os = "linux")]
+        {
+            match_original_ownership(&recovery, original)?;
+            apply_original_access(target, &recovery, original)?;
+        }
+        #[cfg(not(target_os = "linux"))]
         recovery.set_permissions(original.permissions())?;
         recovery.sync_all()
     })();
-    if result.is_err() {
-        let _ = fs::remove_file(backup);
+    if let Err(error) = result {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if let (Ok(reserved), Ok(path_entry)) =
+                (recovery.metadata(), fs::symlink_metadata(backup))
+                && reserved.dev() == path_entry.dev()
+                && reserved.ino() == path_entry.ino()
+            {
+                let _ = fs::remove_file(backup);
+            }
+        }
+        return Err(error);
     }
-    result
+    Ok(recovery)
 }
 
 pub(crate) fn save(
@@ -447,6 +621,7 @@ pub(crate) fn publish(
 
 /// Publish an unencrypted print-only copy after the caller has checked print
 /// permission. Encrypted source PDFs can otherwise be rejected by CUPS filters.
+#[cfg(target_os = "linux")]
 pub(crate) fn publish_unencrypted(
     doc: &PdfDocument,
     copy: &mut PdfDocument,
@@ -714,13 +889,13 @@ mod transaction_tests {
         let backup = dir.join("backup.pdf");
         fs::write(&target, b"original PDF").unwrap();
         fs::write(&replacement, b"updated PDF").unwrap();
-        OpenOptions::new()
+        let backup_file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&backup)
             .unwrap();
 
-        replace_file(&target, &replacement, &backup).unwrap();
+        replace_file(&target, &replacement, &backup, backup_file).unwrap();
 
         assert_eq!(fs::read(&target).unwrap(), b"updated PDF");
         assert_eq!(fs::read(&backup).unwrap(), b"original PDF");
@@ -736,13 +911,13 @@ mod transaction_tests {
         let replacement = dir.join("missing-replacement.pdf");
         let backup = dir.join("backup.pdf");
         fs::write(&target, b"original PDF").unwrap();
-        OpenOptions::new()
+        let backup_file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&backup)
             .unwrap();
 
-        assert!(replace_file(&target, &replacement, &backup).is_err());
+        assert!(replace_file(&target, &replacement, &backup, backup_file).is_err());
 
         assert_eq!(fs::read(&target).unwrap(), b"original PDF");
         assert_eq!(fs::read(&backup).unwrap(), b"original PDF");
@@ -761,13 +936,13 @@ mod transaction_tests {
         fs::write(&target, b"original PDF").unwrap();
         fs::set_permissions(&target, Permissions::from_mode(0o640)).unwrap();
         fs::write(&replacement, b"updated PDF").unwrap();
-        OpenOptions::new()
+        let backup_file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&backup)
             .unwrap();
 
-        replace_file(&target, &replacement, &backup).unwrap();
+        replace_file(&target, &replacement, &backup, backup_file).unwrap();
 
         assert_eq!(
             fs::metadata(&target).unwrap().permissions().mode() & 0o777,

@@ -415,12 +415,14 @@ impl Scratch {
                     .map_err(err)?
                     .as_nanos()
             ));
-            let mut builder = fs::DirBuilder::new();
+            let builder = fs::DirBuilder::new();
             #[cfg(unix)]
-            {
+            let builder = {
                 use std::os::unix::fs::DirBuilderExt;
+                let mut builder = builder;
                 builder.mode(0o700);
-            }
+                builder
+            };
             match builder.create(&path) {
                 Ok(()) => return Ok(Self(path)),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -665,33 +667,105 @@ fn deskew(input: &mut PageInput, cancel: &AtomicBool) -> Result<f32> {
     }
     Ok(angle)
 }
+fn label_distance(w: &Word, r: TextRect, checkbox: bool) -> Option<f32> {
+    let vertical = (w.rect.top - r.top).abs();
+    let left = r.left - w.rect.right;
+    let above = r.top - w.rect.bottom;
+    let right = w.rect.left - r.right;
+    if checkbox
+        && (-2. ..=crate::constants::CHECKBOX_RIGHT_MAX).contains(&right)
+        && vertical < crate::constants::CHECKBOX_VERTICAL_TOLERANCE
+    {
+        Some(right + vertical * 2.)
+    } else if (-3. ..=crate::constants::CHECKBOX_LEFT_MAX).contains(&left)
+        && vertical < crate::constants::CHECKBOX_ABOVE_MAX
+    {
+        Some(left + vertical * 2.)
+    } else if (-3. ..=crate::constants::CHECKBOX_ABOVE_MAX_ALT).contains(&above)
+        && w.rect.left < r.right
+        && w.rect.right > r.left - crate::constants::CHECKBOX_LEFT_MIN
+    {
+        Some(above * 2. + (w.rect.left - r.left).abs() * 0.2)
+    } else {
+        None
+    }
+}
+
+fn has_useful_label(label: &str) -> bool {
+    let lower = label.to_ascii_lowercase();
+    [
+        "name",
+        "address",
+        "email",
+        "phone",
+        "date",
+        "dob",
+        "signature",
+        "signed by",
+        "taken",
+        "amount",
+        "quantity",
+        "price",
+        "total",
+        "number of",
+        "age",
+        "notes",
+        "comment",
+        "description",
+        "city",
+        "state",
+        "postal",
+        "zip",
+        "country",
+        "account",
+        "code",
+        "company",
+        "title",
+        "first",
+        "last",
+        "birth",
+        "gender",
+        "reason",
+        "response",
+        "answer",
+        "question",
+        "other",
+    ]
+    .iter()
+    .any(|term| lower.contains(term))
+}
+
+fn nearby_useful_word(words: &[Word], r: TextRect, checkbox: bool) -> Option<(String, f32)> {
+    // `label()` already owns the nearest line's contiguous segment. A useful
+    // word on that line but outside the segment belongs to a neighboring field,
+    // so only consider useful words on a different line.
+    let nearest_line = words
+        .iter()
+        .filter_map(|word| label_distance(word, r, checkbox).map(|distance| (distance, word)))
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, word)| word.rect.top);
+    words
+        .iter()
+        .filter(|word| has_useful_label(&word.text))
+        .filter(|word| {
+            nearest_line.is_none_or(|line| {
+                (word.rect.top - line).abs() >= crate::constants::SAME_LINE_TOLERANCE
+            })
+        })
+        .filter_map(|word| label_distance(word, r, checkbox).map(|distance| (distance, word)))
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, word)| {
+            (
+                word.text.trim().trim_end_matches(':').to_string(),
+                word.confidence,
+            )
+        })
+}
+
 fn label(words: &[Word], r: TextRect, checkbox: bool) -> Option<(String, f32)> {
     let mut near = words
         .iter()
-        .filter_map(|w| {
-            let vertical = (w.rect.top - r.top).abs();
-            let left = r.left - w.rect.right;
-            let above = r.top - w.rect.bottom;
-            let right = w.rect.left - r.right;
-            let distance = if checkbox
-                && (-2. ..=crate::constants::CHECKBOX_RIGHT_MAX).contains(&right)
-                && vertical < crate::constants::CHECKBOX_VERTICAL_TOLERANCE
-            {
-                right + vertical * 2.
-            } else if (-3. ..=crate::constants::CHECKBOX_LEFT_MAX).contains(&left)
-                && vertical < crate::constants::CHECKBOX_ABOVE_MAX
-            {
-                left + vertical * 2.
-            } else if (-3. ..=crate::constants::CHECKBOX_ABOVE_MAX_ALT).contains(&above)
-                && w.rect.left < r.right
-                && w.rect.right > r.left - crate::constants::CHECKBOX_LEFT_MIN
-            {
-                above * 2. + (w.rect.left - r.left).abs() * 0.2
-            } else {
-                return None;
-            };
-            Some((distance, w))
-        })
+        .filter_map(|w| label_distance(w, r, checkbox).map(|distance| (distance, w)))
         .collect::<Vec<_>>();
     near.sort_by(|a, b| a.0.total_cmp(&b.0));
     let (_, first) = near.first()?;
@@ -1036,7 +1110,17 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
         }) {
             continue;
         }
-        let nearby = label(words, r, check);
+        let nearest_label = label(words, r, check);
+        let nearby = if !shape.closed
+            && !shape.blank
+            && nearest_label
+                .as_ref()
+                .is_none_or(|(label, _)| !has_useful_label(label))
+        {
+            nearby_useful_word(words, r, check).or(nearest_label)
+        } else {
+            nearest_label
+        };
         let (label, ocr_conf) = nearby.clone().unwrap_or(("Field".into(), 0.4));
         if !check
             && !shape.blank
@@ -1063,44 +1147,7 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
                 (other.top - r.top).abs()
                     < h * crate::constants::GRID_HEIGHT_FACTOR + crate::constants::GRID_TOLERANCE
             });
-        let useful_label = [
-            "name",
-            "address",
-            "email",
-            "phone",
-            "date",
-            "signature",
-            "signed by",
-            "amount",
-            "quantity",
-            "price",
-            "total",
-            "number of",
-            "age",
-            "notes",
-            "comment",
-            "description",
-            "city",
-            "state",
-            "postal",
-            "zip",
-            "country",
-            "account",
-            "code",
-            "company",
-            "title",
-            "first",
-            "last",
-            "birth",
-            "gender",
-            "reason",
-            "response",
-            "answer",
-            "question",
-            "other",
-        ]
-        .iter()
-        .any(|s| lower.contains(s));
+        let useful_label = has_useful_label(&lower);
         let direct_label = words.iter().any(|word| {
             r.left - word.rect.right >= -3.
                 && r.left - word.rect.right <= crate::constants::DIRECT_LABEL_LEFT_MAX
@@ -1445,6 +1492,53 @@ mod tests {
         assert!(!result[0].spec.review);
         input.blocked.push(r);
         assert!(candidates(&input, &input.words).is_empty());
+    }
+    #[test]
+    fn open_line_prefers_a_useful_label_over_a_nearer_table_header() {
+        let input = PageInput {
+            page: 0,
+            width: 800,
+            height: 1000,
+            gray: vec![255; 800 * 1000],
+            scale: 1.,
+            words: vec![
+                Word {
+                    text: "Item".into(),
+                    rect: TextRect {
+                        left: 153.,
+                        top: 404.,
+                        right: 172.,
+                        bottom: 418.,
+                    },
+                    confidence: 1.,
+                },
+                Word {
+                    text: "Quantity:".into(),
+                    rect: TextRect {
+                        left: 20.,
+                        top: 420.,
+                        right: 64.,
+                        bottom: 435.,
+                    },
+                    confidence: 0.95,
+                },
+            ],
+            vectors: vec![TextRect {
+                left: 250.,
+                top: 433.,
+                right: 390.,
+                bottom: 433.,
+            }],
+            blanks: vec![],
+            circles: vec![],
+            blocked: vec![],
+            name_prefix: "test".into(),
+        };
+
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].spec.kind, FieldKind::Number);
+        assert_eq!(found[0].spec.label, "Quantity");
     }
     #[test]
     fn printed_underscore_blanks_and_checkbox_glyphs_become_fields() {

@@ -32,10 +32,34 @@ pub(super) struct ZoomSnapshot {
 }
 
 impl ZoomSnapshot {
-    pub(super) fn capture(ui: &AppWindow, layout: &Layout, anchor: usize) -> Option<Self> {
-        let [sx, sy, width, height, _] = view(ui);
-        let width = (width - 14.).max(0.);
+    pub(super) fn capture(
+        ui: &AppWindow,
+        layout: &Layout,
+        anchor: usize,
+        document_width_after: f32,
+    ) -> Option<Self> {
+        let [sx, sy, view_width, view_height, _] = view(ui);
+        let width = (view_width - 14.).max(0.);
+        // Match the preview rectangle, which reserves 14px for the horizontal
+        // scrollbar only when the post-zoom document is wider than the viewport.
+        let height = if document_width_after > width {
+            (view_height - 14.).max(0.)
+        } else {
+            view_height
+        };
         let clip = [0., 0., width, height];
+        // The preview paints one opaque rectangle over the whole viewport and
+        // applies a single scale/offset. Capturing only the anchor page would
+        // hide any other visible page, and the scale cannot keep inter-page
+        // gaps aligned. Only animate the preview when one page is visible.
+        let visible_pages = ui
+            .get_pages()
+            .iter()
+            .filter(|page| intersect_area([page.x + sx, page.y + sy, page.w, page.h], clip) > 0.)
+            .count();
+        if visible_pages > 1 {
+            return None;
+        }
         let PageRect {
             x,
             y,
@@ -60,7 +84,7 @@ impl ZoomSnapshot {
             tile.x += sx;
             tile.y += sy;
             let bounds = [tile.x, tile.y, tile.w, tile.h];
-            if intersect_area(bounds, clip) > 0. {
+            if intersect_area(bounds, viewport_anchor) > 0. {
                 if tiles.len() == MAX_TILES {
                     return None;
                 }
@@ -79,7 +103,8 @@ impl ZoomSnapshot {
             .filter_map(|mut page| {
                 page.x += sx;
                 page.y += sy;
-                (intersect_area([page.x, page.y, page.w, page.h], clip) > 0.).then_some(page)
+                (intersect_area([page.x, page.y, page.w, page.h], viewport_anchor) > 0.)
+                    .then_some(page)
             })
             .collect();
         Some(Self {

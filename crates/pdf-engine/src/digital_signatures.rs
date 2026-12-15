@@ -22,9 +22,11 @@ pub struct SecretPassword {
 }
 impl SecretPassword {
     pub fn new(mut value: String) -> Self {
-        let mut wide = value.encode_utf16().collect::<Vec<_>>();
+        let mut wide = Vec::with_capacity(value.len().saturating_add(1));
+        wide.extend(value.encode_utf16());
         wide.push(0);
-        let mut utf8 = value.as_bytes().to_vec();
+        let mut utf8 = Vec::with_capacity(value.len().saturating_add(1));
+        utf8.extend_from_slice(value.as_bytes());
         utf8.push(0);
         unsafe {
             for byte in value.as_mut_vec() {
@@ -297,11 +299,13 @@ pub(crate) fn sign(
         bytes[begin + 2 + i * 2] = hex[(b & 15) as usize];
     }
     {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .truncate(true)
-            .open(&stage.0)
-            .map_err(err)?;
+        // Reject a symlink swapped in for the reserved stage name between
+        // creation and this write-back.
+        let mut reopen = OpenOptions::new();
+        reopen.write(true).truncate(true);
+        #[cfg(target_os = "linux")]
+        reopen.custom_flags(libc::O_NOFOLLOW);
+        let mut file = reopen.open(&stage.0).map_err(err)?;
         file.write_all(&bytes).map_err(err)?;
         file.sync_all().map_err(err)?;
     }
@@ -815,6 +819,12 @@ mod platform {
     pub(super) fn verify(cms_der: &[u8], data: &[&[u8]]) -> Result<String> {
         let content = join(data)?;
         let mut cms = CmsContentInfo::from_der(cms_der).map_err(err)?;
+        // NO_SIGNER_CERT_VERIFY keeps certificate-chain trust unevaluated (the
+        // caller reports certificate_trust_evaluated: false). The signature is
+        // still checked against the signer certificate embedded in the CMS, and
+        // the structural lookup below fails unless exactly one signer and its
+        // matching certificate are present, so a CMS without a signer cert is
+        // rejected before this returns success.
         cms.verify(
             None,
             None,

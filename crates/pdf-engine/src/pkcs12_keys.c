@@ -11,6 +11,30 @@
 
 static int count_private_keys(const STACK_OF(PKCS12_SAFEBAG) *bags,
                               unsigned int depth,
+                              unsigned int *visited);
+
+static int count_private_key_bag(const PKCS12_SAFEBAG *bag,
+                                 unsigned int depth,
+                                 unsigned int *visited) {
+    if (bag == NULL || ++(*visited) > MAX_SAFE_BAGS) {
+        return -1;
+    }
+
+    const int kind = PKCS12_SAFEBAG_get_nid(bag);
+    if (kind == NID_keyBag || kind == NID_pkcs8ShroudedKeyBag) {
+        return 1;
+    }
+    if (kind != NID_safeContentsBag) {
+        return 0;
+    }
+
+    const STACK_OF(PKCS12_SAFEBAG) *nested =
+        PKCS12_SAFEBAG_get0_safes(bag);
+    return count_private_keys(nested, depth + 1, visited);
+}
+
+static int count_private_keys(const STACK_OF(PKCS12_SAFEBAG) *bags,
+                              unsigned int depth,
                               unsigned int *visited) {
     if (bags == NULL || depth > MAX_SAFE_DEPTH) {
         return -1;
@@ -23,31 +47,57 @@ static int count_private_keys(const STACK_OF(PKCS12_SAFEBAG) *bags,
 
     int keys = 0;
     for (int i = 0; i < length; ++i) {
-        if (++(*visited) > MAX_SAFE_BAGS) {
+        const int found = count_private_key_bag(
+            sk_PKCS12_SAFEBAG_value(bags, i), depth, visited);
+        if (found < 0) {
             return -1;
         }
-        const PKCS12_SAFEBAG *bag = sk_PKCS12_SAFEBAG_value(bags, i);
-        if (bag == NULL) {
+        keys += found;
+        if (keys > 1) {
+            return 2;
+        }
+    }
+    return keys;
+}
+
+static STACK_OF(PKCS12_SAFEBAG) *unpack_safe_bags(PKCS7 *safe,
+                                                  const char *password) {
+    if (safe == NULL) {
+        return NULL;
+    }
+    if (PKCS7_type_is_data(safe)) {
+        return PKCS12_unpack_p7data(safe);
+    }
+    if (PKCS7_type_is_encrypted(safe)) {
+        return PKCS12_unpack_p7encdata(safe, password, -1);
+    }
+    return NULL;
+}
+
+static int count_authsafe_private_keys(STACK_OF(PKCS7) *safes,
+                                       const char *password) {
+    const int safe_count = sk_PKCS7_num(safes);
+    if (safe_count < 0 || safe_count > 4096) {
+        return -1;
+    }
+
+    unsigned int visited = 0;
+    int keys = 0;
+    for (int i = 0; i < safe_count; ++i) {
+        STACK_OF(PKCS12_SAFEBAG) *bags =
+            unpack_safe_bags(sk_PKCS7_value(safes, i), password);
+        if (bags == NULL) {
             return -1;
         }
 
-        const int kind = PKCS12_SAFEBAG_get_nid(bag);
-        if (kind == NID_keyBag || kind == NID_pkcs8ShroudedKeyBag) {
-            if (++keys > 1) {
-                return 2;
-            }
-        } else if (kind == NID_safeContentsBag) {
-            const STACK_OF(PKCS12_SAFEBAG) *nested =
-                PKCS12_SAFEBAG_get0_safes(bag);
-            const int nested_keys =
-                count_private_keys(nested, depth + 1, visited);
-            if (nested_keys < 0) {
-                return -1;
-            }
-            keys += nested_keys;
-            if (keys > 1) {
-                return 2;
-            }
+        const int found = count_private_keys(bags, 0, &visited);
+        sk_PKCS12_SAFEBAG_pop_free(bags, PKCS12_SAFEBAG_free);
+        if (found < 0) {
+            return -1;
+        }
+        keys += found;
+        if (keys > 1) {
+            return 2;
         }
     }
     return keys;
@@ -74,51 +124,77 @@ int pdfree_pkcs12_private_key_count(const unsigned char *der,
         return -1;
     }
 
-    const int safe_count = sk_PKCS7_num(safes);
-    if (safe_count < 0 || safe_count > 4096) {
-        sk_PKCS7_pop_free(safes, PKCS7_free);
-        PKCS12_free(p12);
-        return -1;
-    }
-
-    unsigned int visited = 0;
-    int keys = 0;
-    for (int i = 0; i < safe_count; ++i) {
-        PKCS7 *safe = sk_PKCS7_value(safes, i);
-        STACK_OF(PKCS12_SAFEBAG) *bags = NULL;
-        if (safe == NULL) {
-            keys = -1;
-            break;
-        }
-        if (PKCS7_type_is_data(safe)) {
-            bags = PKCS12_unpack_p7data(safe);
-        } else if (PKCS7_type_is_encrypted(safe)) {
-            bags = PKCS12_unpack_p7encdata(safe, password, -1);
-        } else {
-            keys = -1;
-            break;
-        }
-
-        if (bags == NULL) {
-            keys = -1;
-            break;
-        }
-        const int found = count_private_keys(bags, 0, &visited);
-        sk_PKCS12_SAFEBAG_pop_free(bags, PKCS12_SAFEBAG_free);
-        if (found < 0) {
-            keys = -1;
-            break;
-        }
-        keys += found;
-        if (keys > 1) {
-            keys = 2;
-            break;
-        }
-    }
-
+    const int keys = count_authsafe_private_keys(safes, password);
     sk_PKCS7_pop_free(safes, PKCS7_free);
     PKCS12_free(p12);
     return keys;
+}
+
+static int copy_subject_common_name(X509 *signer,
+                                    unsigned char *output,
+                                    size_t output_len) {
+    X509_NAME *subject = X509_get_subject_name(signer);
+    if (subject == NULL) {
+        return -1;
+    }
+    const int index = X509_NAME_get_index_by_NID(subject, NID_commonName, -1);
+    if (index < 0) {
+        return 0;
+    }
+
+    X509_NAME_ENTRY *entry = X509_NAME_get_entry(subject, index);
+    unsigned char *utf8 = NULL;
+    const int length = entry == NULL ? -1 : ASN1_STRING_to_UTF8(
+                                                   &utf8,
+                                                   X509_NAME_ENTRY_get_data(entry));
+    if (length < 0) {
+        OPENSSL_free(utf8);
+        return -1;
+    }
+    if ((size_t)length > output_len) {
+        OPENSSL_free(utf8);
+        return -1;
+    }
+    if (length == 0) {
+        OPENSSL_free(utf8);
+        return 0;
+    }
+    memcpy(output, utf8, (size_t)length);
+    OPENSSL_free(utf8);
+    return length;
+}
+
+static int copy_cms_signer_common_name(CMS_ContentInfo *cms,
+                                       unsigned char *output,
+                                       size_t output_len) {
+    STACK_OF(CMS_SignerInfo) *signer_infos = CMS_get0_SignerInfos(cms);
+    STACK_OF(X509) *certificates = CMS_get1_certs(cms);
+    if (signer_infos == NULL || sk_CMS_SignerInfo_num(signer_infos) != 1 ||
+        certificates == NULL) {
+        sk_X509_pop_free(certificates, X509_free);
+        return -1;
+    }
+
+    CMS_SignerInfo *signer_info = sk_CMS_SignerInfo_value(signer_infos, 0);
+    X509 *signer = NULL;
+    int matches = 0;
+    const int certificate_count = sk_X509_num(certificates);
+    for (int i = 0; i < certificate_count; ++i) {
+        X509 *candidate = sk_X509_value(certificates, i);
+        if (candidate != NULL &&
+            CMS_SignerInfo_cert_cmp(signer_info, candidate) == 0) {
+            if (++matches == 1) {
+                signer = candidate;
+            } else {
+                signer = NULL;
+            }
+        }
+    }
+    const int result = matches == 1
+                           ? copy_subject_common_name(signer, output, output_len)
+                           : -1;
+    sk_X509_pop_free(certificates, X509_free);
+    return result;
 }
 
 /* Return the verified CMS signer's first subject CN, or 0 if it has no CN. */
@@ -138,69 +214,7 @@ int pdfree_cms_signer_common_name(const unsigned char *der,
         return -1;
     }
 
-    STACK_OF(CMS_SignerInfo) *signer_infos = CMS_get0_SignerInfos(cms);
-    STACK_OF(X509) *certificates = CMS_get1_certs(cms);
-    if (signer_infos == NULL || sk_CMS_SignerInfo_num(signer_infos) != 1 ||
-        certificates == NULL) {
-        sk_X509_pop_free(certificates, X509_free);
-        CMS_ContentInfo_free(cms);
-        return -1;
-    }
-
-    CMS_SignerInfo *signer_info = sk_CMS_SignerInfo_value(signer_infos, 0);
-    X509 *signer = NULL;
-    const int certificate_count = sk_X509_num(certificates);
-    for (int i = 0; i < certificate_count; ++i) {
-        X509 *candidate = sk_X509_value(certificates, i);
-        if (candidate != NULL && CMS_SignerInfo_cert_cmp(signer_info, candidate) == 0) {
-            if (signer != NULL) {
-                sk_X509_pop_free(certificates, X509_free);
-                CMS_ContentInfo_free(cms);
-                return -1;
-            }
-            signer = candidate;
-        }
-    }
-    if (signer == NULL) {
-        sk_X509_pop_free(certificates, X509_free);
-        CMS_ContentInfo_free(cms);
-        return -1;
-    }
-    X509_NAME *subject = X509_get_subject_name(signer);
-    int index = X509_NAME_get_index_by_NID(subject, NID_commonName, -1);
-    if (index < 0) {
-        sk_X509_pop_free(certificates, X509_free);
-        CMS_ContentInfo_free(cms);
-        return 0;
-    }
-
-    X509_NAME_ENTRY *entry = X509_NAME_get_entry(subject, index);
-    unsigned char *utf8 = NULL;
-    const int length = entry == NULL
-                           ? -1
-                           : ASN1_STRING_to_UTF8(
-                                 &utf8, X509_NAME_ENTRY_get_data(entry));
-    if (length < 0) {
-        OPENSSL_free(utf8);
-        sk_X509_pop_free(certificates, X509_free);
-        CMS_ContentInfo_free(cms);
-        return -1;
-    }
-    if ((size_t)length > output_len) {
-        OPENSSL_free(utf8);
-        sk_X509_pop_free(certificates, X509_free);
-        CMS_ContentInfo_free(cms);
-        return -1;
-    }
-    if (length == 0) {
-        OPENSSL_free(utf8);
-        sk_X509_pop_free(certificates, X509_free);
-        CMS_ContentInfo_free(cms);
-        return 0;
-    }
-    memcpy(output, utf8, (size_t)length);
-    OPENSSL_free(utf8);
-    sk_X509_pop_free(certificates, X509_free);
+    const int result = copy_cms_signer_common_name(cms, output, output_len);
     CMS_ContentInfo_free(cms);
-    return length;
+    return result;
 }
