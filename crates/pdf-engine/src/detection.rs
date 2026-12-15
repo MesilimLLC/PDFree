@@ -2933,17 +2933,9 @@ fn refine_review_field(field: &mut DetectedField, rechecked: &DetectedField) {
         field.spec.label = rechecked.spec.label.clone();
     }
     match (field.spec.kind, rechecked.spec.kind) {
-        (_, FieldKind::Radio) if !rechecked.spec.group.is_empty() => {
-            field.spec.kind = FieldKind::Radio;
-            field.spec.group = rechecked.spec.group.clone();
-        }
-        (_, FieldKind::Radio) => {
-            // A radio recheck without a group is incomplete; keep the
-            // existing kind rather than creating an invalid radio widget.
-        }
-        (FieldKind::Radio, _) => {
-            // A per-field confidence result cannot dismantle an existing
-            // radio group or promote a sibling without group membership.
+        (FieldKind::Radio, _) | (_, FieldKind::Radio) => {
+            // Radio membership belongs to the whole group. A per-field
+            // recheck cannot safely change its kind or move it to another group.
         }
         (_, kind) => {
             field.spec.kind = kind;
@@ -3132,7 +3124,7 @@ mod tests {
     }
 
     #[test]
-    fn recheck_never_leaves_a_radio_control_without_a_group() {
+    fn recheck_preserves_radio_membership() {
         let detected = |kind, group: &str, score| DetectedField {
             spec: FieldSpec {
                 page: 0,
@@ -3168,14 +3160,17 @@ mod tests {
 
         let mut checkbox = detected(FieldKind::Checkbox, "", 0.5);
         refine_review_field(&mut checkbox, &detected(FieldKind::Radio, "choices", 0.95));
-        assert_eq!(checkbox.spec.kind, FieldKind::Radio);
-        assert_eq!(checkbox.spec.group, "choices");
-        assert!(checkbox.spec.validate().is_ok());
-
-        let mut checkbox = detected(FieldKind::Checkbox, "", 0.5);
-        refine_review_field(&mut checkbox, &detected(FieldKind::Radio, "", 0.95));
         assert_eq!(checkbox.spec.kind, FieldKind::Checkbox);
         assert!(checkbox.spec.group.is_empty());
+        assert!(checkbox.spec.validate().is_ok());
+
+        let mut radio = detected(FieldKind::Radio, "original", 0.5);
+        refine_review_field(&mut radio, &detected(FieldKind::Radio, "other", 0.95));
+        assert_eq!(radio.spec.kind, FieldKind::Radio);
+        assert_eq!(radio.spec.group, "original");
+        refine_review_field(&mut radio, &detected(FieldKind::Checkbox, "", 0.99));
+        assert_eq!(radio.spec.kind, FieldKind::Radio);
+        assert_eq!(radio.spec.group, "original");
     }
 
     #[test]
