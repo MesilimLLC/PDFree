@@ -92,31 +92,36 @@ fn objects(doc: &PdfDocument) -> Result<Vec<PdfObject>> {
 /// previews. Detection uses this for document-wide collision checks so an
 /// unreadable or oversized unselected page cannot abort a selected-page run.
 pub(crate) fn existing_names(doc: &PdfDocument) -> Result<Vec<String>> {
+    existing_names_with_limit(doc, 10_000)
+}
+
+fn existing_names_with_limit(doc: &PdfDocument, widget_limit: usize) -> Result<Vec<String>> {
     let mut names = std::collections::BTreeSet::new();
-    for object in objects(doc)? {
-        let text = string(&object, "T")?;
-        if !text.is_empty() {
+    // Names are a best-effort collision check. A malformed or oversized tree
+    // must not prevent detection on otherwise readable selected pages.
+    for object in objects(doc).unwrap_or_default() {
+        if let Ok(text) = string(&object, "T")
+            && !text.is_empty()
+        {
             names.insert(text);
         }
     }
     let pages = doc.page_count().map_err(err)? as usize;
-    let mut widget_count = 0usize;
     for page in 0..pages {
         // Some PDFs have widget annotations that are not linked from
         // AcroForm/Fields. Read their names without constructing previews.
-        let native = doc.load_pdf_page(page as i32).map_err(err)?;
-        for widget in native.widgets() {
-            widget_count += 1;
-            if widget_count > 10_000 {
-                return Err("Form names exceed the safe inspection limit.".into());
-            }
-            if let Some(name) = widget.name().map_err(err)?
-                && !name.is_empty()
-            {
-                names.insert(name);
+        // Bound each page independently so unrelated widgets cannot exhaust
+        // the budget for later pages.
+        if let Ok(native) = doc.load_pdf_page(page as i32) {
+            for widget in native.widgets().take(widget_limit) {
+                if let Ok(Some(name)) = widget.name()
+                    && !name.is_empty()
+                {
+                    names.insert(name);
+                }
             }
         }
-        for field in crate::visual_signatures::fields(doc, page)? {
+        for field in crate::visual_signatures::fields(doc, page).unwrap_or_default() {
             names.insert(field.spec.name);
         }
     }
