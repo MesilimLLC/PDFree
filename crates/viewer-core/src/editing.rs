@@ -156,6 +156,29 @@ impl EditHistory {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub fn validate_pdf_name(name: &str) -> Result<String, String> {
+    if name.trim().is_empty()
+        || name == "."
+        || name == ".."
+        || name.chars().any(|c| c.is_control() || c == '/')
+    {
+        return Err(
+            "Use a non-empty filename without path separators or control characters.".into(),
+        );
+    }
+    let name = if name.to_ascii_lowercase().ends_with(".pdf") {
+        name.to_owned()
+    } else {
+        format!("{name}.pdf")
+    };
+    if name.len() > 255 {
+        return Err("Filename exceeds the 255-byte Linux filename limit.".into());
+    }
+    Ok(name)
+}
+
+#[cfg(not(target_os = "linux"))]
 pub fn validate_pdf_name(name: &str) -> Result<String, String> {
     if name.trim().is_empty()
         || name == "."

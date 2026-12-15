@@ -5,11 +5,23 @@ use mupdf::{
     pdf::{Encryption, PdfAnnotationType, PdfDocument, PdfWriteOptions, Permission},
 };
 use std::{
-    fs::{self, OpenOptions},
+    fs::{self, File, OpenOptions},
+    io,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
 use viewer_core::{Annotation, validate_pdf_name};
+
+fn create_private_file(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
 
 pub(crate) fn open(path: &Path, password: Option<&str>) -> Result<PdfDocument, String> {
     let path = path.to_str().ok_or("Path is not valid Unicode")?;
@@ -227,17 +239,14 @@ impl PreparedRename {
                 }),
             );
         }
-        let backup = loop {
+        let (backup, backup_file) = loop {
             let path = target.with_file_name(format!(
                 ".pdfree-backup-{}-{}.pdf",
                 std::process::id(),
                 TEMP_ID.fetch_add(1, Ordering::Relaxed)
             ));
-            match OpenOptions::new().write(true).create_new(true).open(&path) {
-                Ok(file) => {
-                    drop(file);
-                    break path;
-                }
+            match create_private_file(&path) {
+                Ok(file) => break (path, file),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(e) => {
                     return (
@@ -252,15 +261,33 @@ impl PreparedRename {
                 }
             }
         };
-        match replace_file(&target, &staged.0, &backup) {
+        match replace_file(&target, &staged.0, &backup, backup_file) {
             Ok(()) => {
                 let _ = fs::remove_file(&backup);
+                sync_parent(&target);
                 (baseline, Ok(target))
             }
             Err(e) => {
                 // A zero-length file is our unused reservation, not the original PDF.
                 if fs::metadata(&backup).is_ok_and(|m| m.len() == 0) {
                     let _ = fs::remove_file(&backup);
+                }
+                // A concurrent writer may have replaced `target`, and an in-place
+                // rewrite preserves its inode, so path/inode checks cannot prove
+                // it still holds the original. Do not move it back over `source`;
+                // keep the recovery copy and report where it is.
+                #[cfg(not(windows))]
+                if backup.exists() && target.exists() {
+                    return (
+                        baseline,
+                        Err(CommitFailure {
+                            path: target.clone(),
+                            message: format!(
+                                "Saving failed ({e}). Original recovery copy is at {}. Draft annotations remain available; use Open to recover.",
+                                backup.display()
+                            ),
+                        }),
+                    );
                 }
                 // ReplaceFile can leave the original at its backup name on rare failures.
                 // Never delete or overwrite that recovery copy when recovery is uncertain.
@@ -279,7 +306,11 @@ impl PreparedRename {
                     return (
                         baseline,
                         Err(CommitFailure {
-                            path: backup.clone(),
+                            path: if target.exists() {
+                                target.clone()
+                            } else {
+                                backup.clone()
+                            },
                             message: format!(
                                 "Saving failed ({e}). Original recovery copy is at {}. Draft annotations remain available; use Open to recover.",
                                 backup.display()
@@ -321,7 +352,12 @@ fn rollback_rename(
     })
 }
 #[cfg(windows)]
-fn replace_file(target: &Path, replacement: &Path, backup: &Path) -> std::io::Result<()> {
+fn replace_file(
+    target: &Path,
+    replacement: &Path,
+    backup: &Path,
+    backup_file: File,
+) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     let wide = |p: &Path| {
         p.as_os_str()
@@ -332,6 +368,8 @@ fn replace_file(target: &Path, replacement: &Path, backup: &Path) -> std::io::Re
     let target = wide(target);
     let replacement = wide(replacement);
     let backup = wide(backup);
+    // ReplaceFileW needs to replace the reserved path, so close its handle first.
+    drop(backup_file);
     if unsafe {
         windows_sys::Win32::Storage::FileSystem::ReplaceFileW(
             target.as_ptr(),
@@ -349,8 +387,189 @@ fn replace_file(target: &Path, replacement: &Path, backup: &Path) -> std::io::Re
     }
 }
 #[cfg(not(windows))]
-fn replace_file(target: &Path, replacement: &Path, _backup: &Path) -> std::io::Result<()> {
-    fs::rename(replacement, target)
+fn replace_file(
+    target: &Path,
+    replacement: &Path,
+    backup: &Path,
+    backup_file: File,
+) -> std::io::Result<()> {
+    let original = fs::metadata(target)?;
+    let backup_file = copy_recovery_file(target, backup, backup_file, &original)?;
+    let replacement_file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(replacement)?;
+    replacement_file.sync_all()?;
+    // Match the original owner/group and access controls before installing the
+    // replacement, so the saved PDF cannot grant a different group or lose ACL
+    // restrictions.
+    #[cfg(target_os = "linux")]
+    {
+        match_original_ownership(&replacement_file, &original)?;
+        apply_original_access(target, &replacement_file, &original)?;
+    }
+    #[cfg(not(target_os = "linux"))]
+    replacement_file.set_permissions(original.permissions())?;
+    replacement_file.sync_all()?;
+    fs::rename(replacement, target)?;
+    sync_parent(target);
+    drop(backup_file);
+    Ok(())
+}
+
+/// Match a new file's owner and group to the original before copying its mode.
+/// A fresh inode would otherwise take the process's effective group, so copying
+/// a group-readable mode could expose the new file to a group that could not
+/// read the original. Fails rather than widening access when the original group
+/// cannot be reproduced.
+#[cfg(target_os = "linux")]
+fn match_original_ownership(file: &File, original: &std::fs::Metadata) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::io::AsRawFd;
+
+    let fd = file.as_raw_fd();
+    let uid = original.uid();
+    let gid = original.gid();
+    if unsafe { libc::fchown(fd, uid, gid) } == 0 {
+        return Ok(());
+    }
+    // Changing the owner may be unprivileged; matching the group alone is
+    // enough to keep group permissions scoped to the original's group.
+    if unsafe { libc::fchown(fd, libc::uid_t::MAX, gid) } == 0 {
+        return Ok(());
+    }
+    // If the group cannot be reproduced, changing it moves users between the
+    // group and other classes. Fail closed unless both classes grant the same
+    // access, so no member of either group gains permissions.
+    let mode = original.mode();
+    let group_equivalent = (mode & 0o070) == ((mode & 0o007) << 3);
+    if !group_equivalent {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "cannot preserve the original file group for the recovery copy",
+        ));
+    }
+    Ok(())
+}
+
+/// Apply the original's access controls to a destination that is still private.
+/// An extended ACL is installed first, while the file is unreadable by group and
+/// other, and it sets the final mode itself. A mode-only source has any ACL
+/// inherited from the destination's directory removed before its mode is
+/// applied, so inherited entries cannot widen access. Returns an error when an
+/// ACL exists but cannot be reproduced.
+#[cfg(target_os = "linux")]
+fn apply_original_access(
+    from: &Path,
+    to: &File,
+    original: &std::fs::Metadata,
+) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::io::AsRawFd;
+
+    const ACL_NAME: &[u8] = b"system.posix_acl_access\0";
+    let from = CString::new(from.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "path contains NUL"))?;
+    let fd = to.as_raw_fd();
+    let size = unsafe {
+        libc::getxattr(
+            from.as_ptr(),
+            ACL_NAME.as_ptr().cast(),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if size > 0 {
+        let mut buffer = vec![0_u8; size as usize];
+        let read = unsafe {
+            libc::getxattr(
+                from.as_ptr(),
+                ACL_NAME.as_ptr().cast(),
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+            )
+        };
+        if read < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        buffer.truncate(read as usize);
+        let written = unsafe {
+            libc::fsetxattr(
+                fd,
+                ACL_NAME.as_ptr().cast(),
+                buffer.as_ptr().cast(),
+                buffer.len(),
+                0,
+            )
+        };
+        if written < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        return Ok(());
+    }
+    if size < 0 {
+        let error = std::io::Error::last_os_error();
+        if !matches!(
+            error.raw_os_error(),
+            Some(libc::ENODATA) | Some(libc::ENOTSUP)
+        ) {
+            return Err(error);
+        }
+    }
+    // Mode-only source (or an empty ACL): drop any ACL inherited from the
+    // destination's directory before applying the plain mode.
+    if unsafe { libc::fremovexattr(fd, ACL_NAME.as_ptr().cast()) } < 0 {
+        let error = std::io::Error::last_os_error();
+        if !matches!(
+            error.raw_os_error(),
+            Some(libc::ENODATA) | Some(libc::ENOTSUP)
+        ) {
+            return Err(error);
+        }
+    }
+    to.set_permissions(original.permissions())
+}
+
+#[cfg(not(windows))]
+fn copy_recovery_file(
+    target: &Path,
+    backup: &Path,
+    mut recovery: File,
+    original: &std::fs::Metadata,
+) -> std::io::Result<File> {
+    use std::io;
+    use std::io::{Seek, SeekFrom};
+
+    let result = (|| {
+        let mut source = fs::File::open(target)?;
+        recovery.set_len(0)?;
+        recovery.seek(SeekFrom::Start(0))?;
+        io::copy(&mut source, &mut recovery)?;
+        #[cfg(target_os = "linux")]
+        {
+            match_original_ownership(&recovery, original)?;
+            apply_original_access(target, &recovery, original)?;
+        }
+        #[cfg(not(target_os = "linux"))]
+        recovery.set_permissions(original.permissions())?;
+        recovery.sync_all()
+    })();
+    if let Err(error) = result {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if let (Ok(reserved), Ok(path_entry)) =
+                (recovery.metadata(), fs::symlink_metadata(backup))
+                && reserved.dev() == path_entry.dev()
+                && reserved.ino() == path_entry.ino()
+            {
+                let _ = fs::remove_file(backup);
+            }
+        }
+        return Err(error);
+    }
+    Ok(recovery)
 }
 
 pub(crate) fn save(
@@ -397,6 +616,33 @@ pub(crate) fn publish(
     target: &Path,
     current: impl Fn() -> bool,
 ) -> Result<PathBuf, String> {
+    publish_with_options(doc, copy, source, password, target, current, options())
+}
+
+/// Publish an unencrypted print-only copy after the caller has checked print
+/// permission. Encrypted source PDFs can otherwise be rejected by CUPS filters.
+#[cfg(target_os = "linux")]
+pub(crate) fn publish_unencrypted(
+    doc: &PdfDocument,
+    copy: &mut PdfDocument,
+    source: &Path,
+    target: &Path,
+    current: impl Fn() -> bool,
+) -> Result<PathBuf, String> {
+    let mut write_options = PdfWriteOptions::default();
+    write_options.set_encryption(Encryption::None);
+    publish_with_options(doc, copy, source, None, target, current, write_options)
+}
+
+fn publish_with_options(
+    doc: &PdfDocument,
+    copy: &mut PdfDocument,
+    source: &Path,
+    password: Option<&str>,
+    target: &Path,
+    current: impl Fn() -> bool,
+    write_options: PdfWriteOptions,
+) -> Result<PathBuf, String> {
     let name = target
         .file_name()
         .and_then(|s| s.to_str())
@@ -419,13 +665,13 @@ pub(crate) fn publish(
             std::process::id(),
             TEMP_ID.fetch_add(1, Ordering::Relaxed)
         ));
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
+        match create_private_file(&path) {
             Ok(file) => break (Temporary(path), file),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e.to_string()),
         }
     };
-    copy.write_to_with_options(&mut file, options())
+    copy.write_to_with_options(&mut file, write_options)
         .map_err(|e| e.to_string())?;
     file.sync_all().map_err(|e| e.to_string())?;
     drop(file);
@@ -448,6 +694,7 @@ pub(crate) fn publish(
     }
     move_no_replace(&temporary.0, &target)
         .map_err(|e| format!("Could not publish saved copy: {e}"))?;
+    sync_parent(&target);
     Ok(target)
 }
 
@@ -482,11 +729,93 @@ pub(crate) fn move_no_replace(source: &Path, target: &Path) -> std::io::Result<(
         std::thread::sleep(std::time::Duration::from_millis(10 * attempts as u64));
     }
 }
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub(crate) fn move_no_replace(source: &Path, target: &Path) -> std::io::Result<()> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+
+    const AT_FDCWD: i32 = -100;
+    const RENAME_NOREPLACE: u32 = 1;
+
+    #[link(name = "c")]
+    unsafe extern "C" {
+        fn renameat2(
+            olddirfd: i32,
+            oldpath: *const std::ffi::c_char,
+            newdirfd: i32,
+            newpath: *const std::ffi::c_char,
+            flags: u32,
+        ) -> i32;
+    }
+
+    let source_c = CString::new(source.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "Path contains NUL"))?;
+    let target_c = CString::new(target.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "Path contains NUL"))?;
+    let result = unsafe {
+        renameat2(
+            AT_FDCWD,
+            source_c.as_ptr(),
+            AT_FDCWD,
+            target_c.as_ptr(),
+            RENAME_NOREPLACE,
+        )
+    };
+    if result != 0 {
+        let error = std::io::Error::last_os_error();
+        if matches!(
+            error.raw_os_error(),
+            Some(libc::EINVAL) | Some(libc::ENOSYS) | Some(libc::EOPNOTSUPP)
+        ) {
+            // Some filesystems (including WSL DrvFs) reject RENAME_NOREPLACE.
+            // Linking creates the destination exclusively; unlinking the source
+            // afterward preserves the no-overwrite guarantee on those filesystems.
+            move_no_replace_with_links(source, target)?;
+        } else {
+            return Err(error);
+        }
+    }
+    sync_parent(target);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn move_no_replace_with_links(source: &Path, target: &Path) -> std::io::Result<()> {
+    fs::hard_link(source, target)?;
+    if let Err(unlink_error) = fs::remove_file(source) {
+        if let Err(cleanup_error) = fs::remove_file(target) {
+            return Err(std::io::Error::other(format!(
+                "could not remove the original after linking ({unlink_error}); the destination link remains at {} ({cleanup_error})",
+                target.display()
+            )));
+        }
+        return Err(unlink_error);
+    }
+    Ok(())
+}
+
+#[cfg(all(not(windows), not(target_os = "linux")))]
 pub(crate) fn move_no_replace(source: &Path, target: &Path) -> std::io::Result<()> {
     fs::hard_link(source, target)?;
     fs::remove_file(source)
 }
+
+#[cfg(unix)]
+fn sync_parent(path: &Path) {
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    if let Ok(directory) = fs::File::open(parent) {
+        let _ = directory.sync_all();
+    }
+}
+
+#[cfg(not(unix))]
+fn sync_parent(_path: &Path) {}
 
 pub(crate) fn notes(doc: &PdfDocument, page: usize) -> Result<(Vec<Annotation>, bool), String> {
     let native = doc.load_pdf_page(page as i32).map_err(|e| e.to_string())?;
@@ -522,4 +851,144 @@ pub(crate) fn notes(doc: &PdfDocument, page: usize) -> Result<(Vec<Annotation>, 
         });
     }
     Ok((notes, truncated))
+}
+
+#[cfg(test)]
+mod transaction_tests {
+    use super::*;
+
+    fn temp_dir() -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "pdfree-file-transactions-{}-{}",
+            std::process::id(),
+            TEMP_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn staging_files_are_private_at_creation() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = temp_dir();
+        let path = dir.join("private.pdf");
+        let file = create_private_file(&path).unwrap();
+
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o077, 0);
+        drop(file);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn replacement_keeps_a_recovery_copy_of_the_original() {
+        let dir = temp_dir();
+        let target = dir.join("document.pdf");
+        let replacement = dir.join("replacement.pdf");
+        let backup = dir.join("backup.pdf");
+        fs::write(&target, b"original PDF").unwrap();
+        fs::write(&replacement, b"updated PDF").unwrap();
+        let backup_file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&backup)
+            .unwrap();
+
+        replace_file(&target, &replacement, &backup, backup_file).unwrap();
+
+        assert_eq!(fs::read(&target).unwrap(), b"updated PDF");
+        assert_eq!(fs::read(&backup).unwrap(), b"original PDF");
+        assert!(!replacement.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn replacement_failure_keeps_original_and_usable_recovery_copy() {
+        let dir = temp_dir();
+        let target = dir.join("document.pdf");
+        let replacement = dir.join("missing-replacement.pdf");
+        let backup = dir.join("backup.pdf");
+        fs::write(&target, b"original PDF").unwrap();
+        let backup_file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&backup)
+            .unwrap();
+
+        assert!(replace_file(&target, &replacement, &backup, backup_file).is_err());
+
+        assert_eq!(fs::read(&target).unwrap(), b"original PDF");
+        assert_eq!(fs::read(&backup).unwrap(), b"original PDF");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacement_preserves_the_original_permissions() {
+        use std::{fs::Permissions, os::unix::fs::PermissionsExt};
+
+        let dir = temp_dir();
+        let target = dir.join("document.pdf");
+        let replacement = dir.join("replacement.pdf");
+        let backup = dir.join("backup.pdf");
+        fs::write(&target, b"original PDF").unwrap();
+        fs::set_permissions(&target, Permissions::from_mode(0o640)).unwrap();
+        fs::write(&replacement, b"updated PDF").unwrap();
+        let backup_file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&backup)
+            .unwrap();
+
+        replace_file(&target, &replacement, &backup, backup_file).unwrap();
+
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        assert_eq!(
+            fs::metadata(&backup).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn no_replace_move_keeps_both_files_when_destination_exists() {
+        let dir = temp_dir();
+        let source = dir.join("source.pdf");
+        let target = dir.join("target.pdf");
+        fs::write(&source, b"source").unwrap();
+        fs::write(&target, b"existing target").unwrap();
+
+        let error = move_no_replace(&source, &target).unwrap_err();
+
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&source).unwrap(), b"source");
+        assert_eq!(fs::read(&target).unwrap(), b"existing target");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn hard_link_move_fallback_preserves_no_overwrite_and_source_data() {
+        let dir = temp_dir();
+        let source = dir.join("source.pdf");
+        let target = dir.join("target.pdf");
+        let occupied = dir.join("occupied.pdf");
+        fs::write(&source, b"original").unwrap();
+        fs::write(&occupied, b"keep").unwrap();
+
+        assert!(move_no_replace_with_links(&source, &occupied).is_err());
+        assert_eq!(fs::read(&source).unwrap(), b"original");
+        assert_eq!(fs::read(&occupied).unwrap(), b"keep");
+
+        move_no_replace_with_links(&source, &target).unwrap();
+        assert!(!source.exists());
+        assert_eq!(fs::read(target).unwrap(), b"original");
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

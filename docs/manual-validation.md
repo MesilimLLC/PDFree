@@ -16,6 +16,23 @@ The following human interaction checks remain **unverified**, and must be comple
 | Rapid switching | Replace an in-flight vector/scan document repeatedly | Engine tested; full picker path pending |
 | Fidelity | Compare independent PDFs with Edge/Sumatra at identical scale | PDF rendering tested; broad visual comparison pending |
 
+## Linux release qualification
+
+CI builds, tests, packages, and installs the `.deb` on Ubuntu 24.04 and Debian 13. It does not provide a live GNOME session. Before claiming full Linux desktop support, install each distribution's package in clean GNOME Wayland and X11 sessions and complete the checks below.
+
+| Check | Procedure | Status |
+|---|---|---|
+| Package and Open With | Install the matching `.deb`; launch from the app menu and file manager; open a PDF with spaces and Unicode from **Open With**; confirm the default handler is unchanged | Pending manual check |
+| Portal dialogs | In Wayland and X11, use Ctrl+O, Save As, form image/certificate pickers, cancel, and reopen; confirm dialogs are provided by XDG Portal and return the selected path | Pending manual check |
+| Desktop interaction | Drop a PDF onto the window; copy selected text to the desktop clipboard; open an HTTP/HTTPS link; check accessibility, keyboard navigation, and HiDPI scaling | Pending manual check |
+| Reduced motion and settings | Set GNOME `enable-animations` off/on; use Follow system, restart, and confirm reduced motion plus preferences/recents persist under XDG config | Pending manual check |
+| File transactions | Exercise save, rename, Save As, export, encryption, existing destinations, read-only folders, and injected publication failures; verify original/recovery bytes, modes, and pending edits | Pending manual check |
+| Offline OCR and forms | With network disabled, detect scanned fields using distro Tesseract/English data; exercise review gates before save, print, and sign; verify locale formats persist | Pending manual check |
+| Printing | With a configured CUPS queue, print an edited and encrypted PDF that permits printing; verify denied PRINT permission, missing `lp`, and queue rejection; confirm the private plaintext temp file is removed after each outcome | Pending manual check |
+| Signing | Sign with a disposable PKCS#12 file; test wrong password, multiple-key bundle, cancellation, existing target, encrypted source, and tampering; independently verify the detached CMS with OpenSSL | Pending manual check |
+
+Record the distribution version, desktop session type, portal backend, printer setup, test fixture hashes, and observed results for each run. Passing container CI alone does not qualify GNOME file dialogs, clipboard, accessibility, drag and drop, physical scaling, printer queues, or signing against an independent implementation.
+
 The original viewer validation did not modify PDFs. The annotation milestone additionally writes copies and renames files only through explicit user actions. No telemetry, cloud services, or remote repository were configured.
 
 ## Windows PDF association (installer)

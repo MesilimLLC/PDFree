@@ -64,13 +64,13 @@ Visual slots are managed Stamp annotations, not cryptographic Sig fields. Typed 
 
 ## Digital signing
 
-The Windows signing adapter imports a local PKCS#12 key with NO_PERSIST_KEY, silently acquires only cached key contexts, and wipes the password/PFX buffers on drop. Exactly one usable, currently valid private key is required. Passwords are never logged or saved. Certificate trust and revocation are not evaluated.
+The Windows signing adapter imports a local PKCS#12 key with NO_PERSIST_KEY and wipes the password/PFX buffers on drop. Linux uses system OpenSSL and validates the PKCS#12 safe bags before importing a key, so multiple private-key entries are rejected consistently. Both paths require exactly one usable, currently valid private key; passwords are never logged or saved. Certificate trust and revocation are not evaluated.
 
 Signing requires saved, reviewed edits and an unsigned Digital Signature field. Seed-value/field-lock policies, pre-existing signatures, repaired PDFs, multiple signing keys, oversized PDFs/chains, and scripted fields are rejected. Limits are 256 MiB for the source, 4 MiB for PKCS#12, and a 32 KiB CMS reservation. The writer appends an incremental revision to a new sibling staged output, verifies that the original bytes are unchanged, patches ByteRange, creates detached SHA-256 CMS, verifies complete coverage and cryptographic integrity, and publishes without overwriting an existing file. SHA-256 source digests are captured at open/save and checked before signing and publication; the signer parses those exact reviewed bytes. Cancellation/failure removes staging and preserves the source. The new output reopens read-only. No timestamp or online trust service is contacted.
 
 ## Reproduce qualification
 
-Run `scripts/bootstrap.ps1`, `scripts/bootstrap-forms-tools.ps1`, and `scripts/check.ps1`. Override `LIBCLANG_PATH`, `CARGO_TARGET_DIR`, and `PDFREE_OCR_DIR` when sharing installed build tools from another checkout. The build/check scripts honor those paths. Use `CARGO_BUILD_JOBS=1` on constrained machines. MSVC native compilation may also need `_CL_=/MP1` to constrain its own parallelism.
+On Windows, run `scripts/bootstrap.ps1`, `scripts/bootstrap-forms-tools.ps1`, and `scripts/check.ps1`. On Ubuntu 24.04 or Debian 13, install the Linux CI dependencies and run `bash scripts/check-linux.sh`; `bash scripts/package-linux.sh <ubuntu24.04|debian13>` builds the matching `.deb`. Override `LIBCLANG_PATH`, `CARGO_TARGET_DIR`, and `PDFREE_OCR_DIR` when sharing installed build tools from another checkout. Use `CARGO_BUILD_JOBS=1` on constrained machines. MSVC native compilation may also need `_CL_=/MP1` to constrain its own parallelism.
 
 On Linux or macOS, run `scripts/test-ocr.sh` to install a local Tesseract 5.5.0 with the pinned English model and run the detection and detection-quality tests. The script needs `curl`, `tar` and Python 3.
 

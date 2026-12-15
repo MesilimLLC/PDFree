@@ -20,6 +20,57 @@ type Result<T> = std::result::Result<T, String>;
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
+struct OcrRuntime {
+    executable: PathBuf,
+    tessdata: Option<PathBuf>,
+    code: &'static str,
+}
+
+fn ocr_runtime(language: &str) -> Result<OcrRuntime> {
+    let executable_dir = std::env::current_exe()
+        .map_err(err)?
+        .parent()
+        .ok_or("Missing executable folder")?
+        .join("ocr");
+    let configured_dir = std::env::var_os("PDFREE_OCR_DIR").map(PathBuf::from);
+
+    #[cfg(windows)]
+    {
+        let dir = configured_dir.unwrap_or(executable_dir);
+        let executable = dir.join("tesseract.exe");
+        let tessdata = dir.join("tessdata");
+        let (name, code, model) = ocr_model(&dir, language)?;
+        if !executable.is_file() || !model.is_file() {
+            return Err(format!(
+                "Offline {name} OCR is unavailable. Use the complete portable package, or place fields manually."
+            ));
+        }
+        Ok(OcrRuntime {
+            executable,
+            tessdata: Some(tessdata),
+            code,
+        })
+    }
+
+    #[cfg(not(windows))]
+    {
+        let dir = configured_dir.unwrap_or(executable_dir);
+        let (_, code, model) = ocr_model(&dir, language)?;
+        let tessdata = model.is_file().then(|| dir.join("tessdata"));
+        let packaged_executable = dir.join("tesseract");
+        let executable = if packaged_executable.is_file() {
+            packaged_executable
+        } else {
+            PathBuf::from("tesseract")
+        };
+        Ok(OcrRuntime {
+            executable,
+            tessdata,
+            code,
+        })
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Word {
     text: String,
@@ -669,7 +720,15 @@ impl Scratch {
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |elapsed| elapsed.as_nanos())
             ));
-            match fs::create_dir(&path) {
+            let builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            let builder = {
+                use std::os::unix::fs::DirBuilderExt;
+                let mut builder = builder;
+                builder.mode(0o700);
+                builder
+            };
+            match builder.create(&path) {
                 Ok(()) => return Ok(Self(path)),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(err(e)),
@@ -683,6 +742,16 @@ impl Drop for Scratch {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
+#[cfg(all(test, unix))]
+#[test]
+fn ocr_scratch_directories_are_private_at_creation() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = Scratch::new().unwrap();
+    let mode = fs::metadata(&scratch.0).unwrap().permissions().mode();
+    assert_eq!(mode & 0o077, 0);
+}
+
 fn ocr(
     input: &PageInput,
     factor: u32,
@@ -690,21 +759,7 @@ fn ocr(
     language: &str,
     cancel: &AtomicBool,
 ) -> Result<Vec<Word>> {
-    let exe_dir = std::env::current_exe()
-        .map_err(err)?
-        .parent()
-        .ok_or("Missing executable folder")?
-        .join("ocr");
-    let dir = std::env::var_os("PDFREE_OCR_DIR")
-        .map(PathBuf::from)
-        .unwrap_or(exe_dir);
-    let exe = dir.join("tesseract.exe");
-    let (name, code, model) = ocr_model(&dir, language)?;
-    if !exe.is_file() || !model.is_file() {
-        return Err(format!(
-            "Offline {name} OCR is unavailable. Use the complete portable package, or place fields manually."
-        ));
-    }
+    let runtime = ocr_runtime(language)?;
     let scratch = Scratch::new()?;
     let image = scratch.0.join("page.png");
     let output = scratch.0.join("result");
@@ -733,24 +788,25 @@ fn ocr(
     }
     let stdout = File::create(scratch.0.join("stdout")).map_err(err)?;
     let stderr = File::create(scratch.0.join("stderr")).map_err(err)?;
-    let mut cmd = Command::new(exe);
+    let mut cmd = Command::new(runtime.executable);
     cmd.arg(&image)
         .arg(&output)
         .args([
             "-l",
-            code,
+            runtime.code,
             "--psm",
             psm,
             "--dpi",
             &((input.scale * 72. / factor as f32).round() as u32).to_string(),
-            "--tessdata-dir",
         ])
-        .arg(dir.join("tessdata"))
-        .arg("tsv")
         .env("OMP_THREAD_LIMIT", "1")
         .stdin(Stdio::null())
         .stdout(stdout)
         .stderr(stderr);
+    if let Some(tessdata) = runtime.tessdata {
+        cmd.arg("--tessdata-dir").arg(tessdata);
+    }
+    cmd.arg("tsv");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -2118,7 +2174,14 @@ fn explicit_radio_group(words: &[Word], r: TextRect, prefix: &str) -> Option<Str
                 && word.rect.left < r.right + crate::constants::RADIO_GROUP_LEFT_MAX
         })
         .min_by(|a, b| (r.top - a.rect.bottom).total_cmp(&(r.top - b.rect.bottom)))
-        .map(|word| format!("{}_group_{}", prefix, word.rect.top.round() as i32))
+        .map(|word| {
+            format!(
+                "{}_group_{}_{}",
+                prefix,
+                word.rect.top.round() as i32,
+                word.rect.left.round() as i32
+            )
+        })
 }
 
 /// The right edge of a cue phrase, including a separate "one" word.
@@ -2606,15 +2669,14 @@ fn aligned_option_group(
         .clone();
     // Orientation is part of the identity. Without it, a horizontal group at
     // (left, top) and a vertical group at (top, left) can share a key.
-    let group = heading_group.unwrap_or_else(|| {
-        format!(
-            "{}_radio_{}_{}_{}",
-            prefix,
-            if vertical { 'v' } else { 'h' },
-            first.round() as i32,
-            second.round() as i32
-        )
-    });
+    let geometry = format!(
+        "{}_radio_{}_{}_{}",
+        prefix,
+        if vertical { 'v' } else { 'h' },
+        first.round() as i32,
+        second.round() as i32
+    );
+    let group = heading_group.unwrap_or(geometry);
     Some((group, label))
 }
 
@@ -6145,6 +6207,70 @@ mod tests {
         assert_ne!(
             found[0].spec.group, found[2].spec.group,
             "a second select-one heading must start a new radio group"
+        );
+    }
+
+    #[test]
+    fn side_by_side_square_questions_with_same_height_cues_stay_separate() {
+        let rect = |x, y, w, h| TextRect {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        let word = |text: &str, x, y, w| Word {
+            text: text.into(),
+            rect: rect(x, y, w, 12.),
+            confidence: 1.,
+        };
+        let input = PageInput {
+            page: 0,
+            width: 800,
+            height: 500,
+            gray: vec![255; 800 * 500],
+            scale: 2.,
+            words: vec![
+                word("Select one", 30., 20., 70.),
+                word("Select one", 230., 20., 70.),
+                word("Email", 120., 60., 35.),
+                word("Monthly", 320., 60., 47.),
+                word("Mail", 120., 95., 26.),
+                word("Annual", 320., 95., 41.),
+            ],
+            vectors: vec![
+                rect(100., 60., 12., 12.),
+                rect(300., 60., 12., 12.),
+                rect(100., 95., 12., 12.),
+                rect(300., 95., 12., 12.),
+            ],
+            blanks: vec![],
+            circles: vec![],
+            blocked: vec![],
+            name_prefix: "same-height-cues".into(),
+            supplement_ocr: false,
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 4, "{found:?}");
+        assert!(
+            found
+                .iter()
+                .all(|field| field.spec.kind == FieldKind::Radio)
+        );
+        let group = |label: &str| {
+            found
+                .iter()
+                .find(|field| field.spec.label == label)
+                .unwrap()
+                .spec
+                .group
+                .clone()
+        };
+        assert_eq!(group("Email"), group("Mail"));
+        assert_eq!(group("Monthly"), group("Annual"));
+        assert_ne!(
+            group("Email"),
+            group("Monthly"),
+            "same-height cues in separate columns must not merge their radio groups"
         );
     }
 

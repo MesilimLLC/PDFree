@@ -133,12 +133,10 @@ impl State {
                 if url.to_ascii_lowercase().starts_with("https://")
                     || url.to_ascii_lowercase().starts_with("http://")
                 {
-                    std::thread::spawn(move || {
-                        let _ = std::process::Command::new("rundll32.exe")
-                            .arg("url.dll,FileProtocolHandler")
-                            .arg(url)
-                            .spawn();
-                    });
+                    let result = open_web_link(&url);
+                    if let Err(error) = result {
+                        ui.set_file_message(error.into());
+                    }
                 }
             }
             LinkDestination::Unsupported(reason) => {
@@ -146,4 +144,31 @@ impl State {
             }
         }
     }
+}
+
+#[cfg(windows)]
+fn open_web_link(url: &str) -> Result<(), String> {
+    std::process::Command::new("rundll32.exe")
+        .args(["url.dll,FileProtocolHandler", url])
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("Could not open the web link: {error}"))
+}
+
+#[cfg(target_os = "linux")]
+fn open_web_link(url: &str) -> Result<(), String> {
+    let mut child = std::process::Command::new("xdg-open")
+        .arg(url)
+        .spawn()
+        .map_err(|error| format!("Could not open the web link with xdg-open: {error}"))?;
+    // Reap the launcher off the UI thread so it cannot become a zombie.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn open_web_link(_url: &str) -> Result<(), String> {
+    Err("Opening web links is unavailable on this platform.".into())
 }
