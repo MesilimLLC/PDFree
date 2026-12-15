@@ -87,6 +87,27 @@ fn objects(doc: &PdfDocument) -> Result<Vec<PdfObject>> {
     }
     Ok(found)
 }
+
+/// Names used by the creation validator, without loading every page's widget
+/// previews. Detection uses this for document-wide collision checks so an
+/// unreadable or oversized unselected page cannot abort a selected-page run.
+pub(crate) fn existing_names(doc: &PdfDocument) -> Result<Vec<String>> {
+    let mut names = std::collections::BTreeSet::new();
+    for object in objects(doc)? {
+        let text = string(&object, "T")?;
+        if !text.is_empty() {
+            names.insert(text);
+        }
+    }
+    let pages = doc.page_count().map_err(err)? as usize;
+    for page in 0..pages {
+        for field in crate::visual_signatures::fields(doc, page)? {
+            names.insert(field.spec.name);
+        }
+    }
+    Ok(names.into_iter().collect())
+}
+
 pub(crate) fn security(doc: &PdfDocument) -> Result<(bool, bool, bool)> {
     let r = root(doc)?;
     let form = r.get_dict("AcroForm").map_err(err)?;

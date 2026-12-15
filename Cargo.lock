@@ -3381,6 +3381,7 @@ dependencies = [
  "slint",
  "slint-build",
  "viewer-core",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

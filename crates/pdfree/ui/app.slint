@@ -1109,6 +1109,7 @@ export component AppWindow inherits Window {
     }
     changed form-draw => { if root.form-draw { root.authoring-open = true; } }
     changed form-mode => { if root.form-mode == 0 { root.authoring-open = false; } }
+    changed current-page-number => { root.form-handle-focus-kind = 0; }
     in-out property <int> page-count: 0;
     in-out property <int> zoom-percent: 100;
     in-out property <float> document-width: 1;
