@@ -79,6 +79,29 @@ fn import_accepts_local_number_and_currency_formats() {
 }
 
 #[test]
+fn import_does_not_reinterpret_overprecise_canonical_numbers_as_grouping() {
+    let mut number = field(
+        0,
+        1,
+        "amount",
+        "Amount",
+        FieldKind::Number,
+        FormValue::Text(String::new()),
+    );
+    number.spec.number_format = "1.234,56".into();
+    number.spec.decimals = 2;
+    let csv = "Page,Name,Value\r\n1,amount,1.239\r\n";
+    let plan = sheet::import(std::slice::from_ref(&number), csv).unwrap();
+    assert!(plan.values.is_empty());
+    assert_eq!(plan.invalid.len(), 1);
+
+    number.spec.decimals = 3;
+    let plan = sheet::import(&[number], csv).unwrap();
+    assert!(plan.invalid.is_empty());
+    assert_eq!(plan.values[0].value, FormValue::Text("1.239".into()));
+}
+
+#[test]
 fn export_uses_clear_names_and_quotes_special_values() {
     let mut read_only = field(
         1,
@@ -740,13 +763,56 @@ fn import_rejects_conflicting_rows_for_a_shared_parent_field() {
 
     let plan = sheet::import(
         &[first, second],
-        "Page,Name,Value\r\n1,shared_name,Ada\r\n2,shared_name,Grace\r\n",
+        "Page,Name,Value\r\n1,shared_name,Ada\r\n1,shared_name,Ada\r\n2,shared_name,Grace\r\n",
     )
     .unwrap();
     assert!(plan.values.is_empty());
-    assert_eq!(plan.invalid.len(), 2);
+    assert_eq!(plan.invalid.len(), 3);
     assert_eq!(plan.invalid[0].line, 2);
     assert_eq!(plan.invalid[1].line, 3);
+    assert_eq!(plan.invalid[2].line, 4);
+}
+
+#[test]
+fn radio_rows_reject_conflicts_but_keep_legacy_off_rows() {
+    let mut first = field(
+        0,
+        1,
+        "choice",
+        "First",
+        FieldKind::Radio,
+        FormValue::Text("Off".into()),
+    );
+    first.id.field = 42;
+    first.export_value = "First".into();
+    let mut second = field(
+        0,
+        2,
+        "choice",
+        "Second",
+        FieldKind::Radio,
+        FormValue::Text("Off".into()),
+    );
+    second.id.field = 42;
+    second.export_value = "Second".into();
+    let fields = [first, second];
+
+    let named = sheet::import(
+        &fields,
+        "Page,Name,Value\r\n1,choice,First\r\n1,choice,Second\r\n",
+    )
+    .unwrap();
+    assert!(named.values.is_empty());
+    assert_eq!(named.invalid.len(), 2);
+
+    let legacy = sheet::import(
+        &fields,
+        "Page,Field,Value\r\n1,First,Off\r\n1,Second,Second\r\n",
+    )
+    .unwrap();
+    assert!(legacy.invalid.is_empty());
+    assert_eq!(legacy.values.len(), 1);
+    assert_eq!(legacy.values[0].value, FormValue::Text("Second".into()));
 }
 
 #[test]

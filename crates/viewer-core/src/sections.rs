@@ -5,9 +5,9 @@
 //! the row or section; the part after it is the column. A later repeat uses
 //! the same form to copy one field layout into the other rows.
 
-use crate::forms::{FieldKind, FieldSpec, FormField};
+use crate::forms::{FieldKind, FieldRef, FieldSpec, FormField};
 use crate::{TextRect, names};
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 /// Separates a row or section from a column in a table label.
 pub const SEPARATOR: &str = " · ";
@@ -133,9 +133,30 @@ pub fn repeated(fields: &[FormField], selected: &FieldSpec, used: &[String]) -> 
     }
     let mut accepted_pairs = selected_row
         .iter()
-        .filter_map(|field| split(&field.spec.label))
-        .map(|(row, column)| (row.to_string(), column.to_string()))
-        .collect::<HashSet<_>>();
+        .filter_map(|field| {
+            let (row, column) = split(&field.spec.label)?;
+            Some(((row.to_string(), column.to_string()), field.id))
+        })
+        .collect::<HashMap<_, _>>();
+    // A row can contain cells entirely inside a taller cell's bounds. Record
+    // those cells too, even though they do not extend the table themselves.
+    let record_row =
+        |pairs: &mut HashMap<(String, String), FieldRef>, row: &str, top: f32, bottom: f32| {
+            for field in fields.iter().filter(on_page).filter(|field| {
+                field.spec.rect.right > table_left
+                    && field.spec.rect.left < table_right
+                    && field.spec.rect.bottom > top
+                    && field.spec.rect.top < bottom
+            }) {
+                if let Some((section, column)) = split(&field.spec.label)
+                    && section == row
+                {
+                    pairs
+                        .entry((section.to_string(), column.to_string()))
+                        .or_insert(field.id);
+                }
+            }
+        };
     let selected_anchor = selected_row
         .iter()
         .filter_map(|field| {
@@ -165,13 +186,18 @@ pub fn repeated(fields: &[FormField], selected: &FieldSpec, used: &[String]) -> 
             break;
         }
         let pair = (candidate_section.to_string(), candidate_column.to_string());
-        if accepted_pairs.contains(&pair) {
+        if accepted_pairs.get(&pair).is_some_and(|id| *id != field.id) {
             break;
         }
         if field.spec.rect.top < table_top {
             table_top = field.spec.rect.top;
             top_section = candidate_section.to_string();
-            accepted_pairs.insert(pair);
+            record_row(
+                &mut accepted_pairs,
+                candidate_section,
+                table_top,
+                table_bottom,
+            );
         }
     }
     let mut bottom_section = section.to_string();
@@ -193,13 +219,18 @@ pub fn repeated(fields: &[FormField], selected: &FieldSpec, used: &[String]) -> 
             break;
         }
         let pair = (candidate_section.to_string(), candidate_column.to_string());
-        if accepted_pairs.contains(&pair) {
+        if accepted_pairs.get(&pair).is_some_and(|id| *id != field.id) {
             break;
         }
         if field.spec.rect.bottom > table_bottom {
             table_bottom = field.spec.rect.bottom;
             bottom_section = candidate_section.to_string();
-            accepted_pairs.insert(pair);
+            record_row(
+                &mut accepted_pairs,
+                candidate_section,
+                table_top,
+                table_bottom,
+            );
         }
     }
     let in_table = |field: &&FormField| {
@@ -417,6 +448,21 @@ mod tests {
         assert_eq!(specs.len(), 1);
         assert_eq!(specs[0].label, "Member 3 · Name");
         assert_eq!(specs[0].rect.top, 270.);
+    }
+
+    #[test]
+    fn repeat_records_cells_inside_a_tall_row_before_checking_the_next_table() {
+        let mut fields = vec![
+            field("Member 1 · Name", 100., 1),
+            field("Member 1 · Amount", 100., 2),
+            field("Member 2 · Amount", 160., 3),
+            field("Member 2 · Name", 170., 4),
+            field("Member 2 · Name", 270., 5),
+            field("Member 3 · Amount", 300., 6),
+        ];
+        fields[1].spec.rect.bottom = 150.;
+        fields[2].spec.rect.bottom = 260.;
+        assert!(repeated(&fields, &fields[0].spec, &[]).is_empty());
     }
 
     #[test]

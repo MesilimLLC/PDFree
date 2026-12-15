@@ -2,13 +2,13 @@
 
 ## Goal and current scope
 
-A personal, offline Windows 11 x64 PDF viewer, the first milestone of an editor. Startup, rendering latency, scrolling, zoom, and bounded raster residency come before editing features. The supplied research remains intact at the repository root.
+A personal, offline PDF viewer for Windows 11 x64 and Linux x86-64 (Ubuntu 24.04 LTS and Debian 13). Startup, rendering latency, scrolling, zoom, and bounded raster residency remain core viewer requirements alongside editing features.
 
 ## Decision
 
 Rust 1.97.1 + Slint 1.18.1 + mupdf 0.8.0. Versions refer to published crates pinned in Cargo.lock, not upstream development branches. Use the Winit backend with FemtoVG, falling back to software; optional `pdfree/wgpu` adds a measurement configuration. CPU raster buffers are the baseline; direct GPU sharing is deferred until profiling demonstrates a need.
 
-MuPDF is provisional: native Windows build, real clipped rendering, fidelity tests, and performance measurements govern acceptance. PDFium (`pdfium-render`) is the fallback/control candidate, not an integrated engine. Its serialized API would require a different adapter concurrency policy. No claim of Acrobat editing parity or measured advantage follows from engine selection.
+MuPDF is provisional: native Windows/Linux builds, real clipped rendering, fidelity tests, and performance measurements govern acceptance. PDFium (`pdfium-render`) is the fallback/control candidate, not an integrated engine. Its serialized API would require a different adapter concurrency policy. No claim of Acrobat editing parity or measured advantage follows from engine selection.
 
 ## Boundaries and data flow
 
@@ -38,13 +38,15 @@ All native edits now run on the coordinator. Each command serializes the current
 
 Content changes increment a separate content epoch, clear document/render/reader caches, and stamp jobs/results. Workers return results only to the coordinator, which emits UI events in order; stale content cannot publish after Changed. The UI clears raster/image, selection/search, annotation, and thumbnail models and requests fresh data. Annotations include revision and ordinal identity, so stale selections cannot target a different native annotation.
 
-File commands share one noncoalescing bounded slot. Ctrl+S stages and verifies the current PDF, drains workers and releases file handles, and uses Windows ReplaceFileW with a recovery backup. Rename uses the same transaction and also checkpoints changes. Save As writes a new file with no-replace publication, switches the current path to the copy, and checkpoints history. Undo remains available after saving. Failed operations preserve edits, attempt rollback, and report recovery locations. Passwords remain session-only; encryption is retained.
+File commands share one noncoalescing bounded slot. Ctrl+S stages and verifies the current PDF, drains workers and releases file handles, and atomically replaces the original with a recovery copy. Windows uses ReplaceFileW; Linux uses a synced backup and same-directory rename, preserving the original mode and syncing the parent directory. Rename uses the same transaction and also checkpoints changes. Save As writes a new file with atomic no-replace publication, switches the current path to the copy, and checkpoints history. Undo remains available after saving. Failed operations preserve edits, attempt rollback, and report recovery locations. Passwords remain session-only; saved PDFs retain encryption.
 
 Text notes and highlights support editing/deletion subject to ANNOTATE and annotation lock flags. Annotation previews retain at most 16 nearby pages, 256 items / 256 KiB text per page, 1,000 quads per highlight; truncated individual note previews are read-only. New notes accept 16,384 UTF-8 bytes. Page mutation requires ASSEMBLE, export requires COPY and ASSEMBLE; import copying requires COPY. Imports preflight all sources and reject annotation subtypes that the published graft API cannot preserve; supported Text/Highlight objects are reconstructed. Exports use cloned documents with selected pages retained, stage both split outputs before publication, and never overwrite existing files. Page deletion/extraction is not secure redaction; other references or metadata may retain excluded content. Bookmarks and destinations need broader qualification.
 
-## Windows build findings
+## Native build findings
 
 The installed Visual Studio 18 toolset is v145. mupdf-sys 0.8.0 defaults incorrectly to v142 on this installation; its documented environment override selects v145. MSVC's C headers omit `max_align_t`, though its C++ `cstddef` defines it as `double`. `scripts/msvc-bindgen.h` supplies the same definition and an allowlisted alias for binding generation only. Dependency sources and alignment assertions remain intact.
+
+Linux builds use the distro OpenSSL, font, X11/Wayland, and MuPDF toolchain. MuPDF binding generation needs `BINDGEN_EXTRA_CLANG_ARGS='-include stddef.h'` so its generated bindings include `max_align_t`. The GUI uses Slint's Winit backend and XDG Portal file dialogs. `.deb` packages are built separately on Ubuntu 24.04 and Debian 13 and depend on the distro OpenSSL, Tesseract English model, CUPS client, and XDG utilities. CI checks both distro build/test environments; clean GNOME Wayland and X11 sessions still require manual qualification.
 
 MuPDF default features are disabled; Base14 fonts are enabled. JavaScript, OCR, and other document format features are excluded at the Rust feature boundary. Upstream's Windows solution may still compile unused third-party projects; feature selection is not a claim that every native object or library is absent.
 
@@ -56,4 +58,4 @@ Official references: [MuPDF threading](https://github.com/artifexsoftware/mupdf/
 
 ## Forms and signing
 
-The owned form model and isolated native adapter extend the shared journal and safe-save pipeline. Offline recognition uses a separate cancellable Tesseract process. Visual marks are ordinary annotation appearances. Certificate signing has a dedicated incremental path and never uses the full-rewrite save path. See [forms](forms.md) for contracts, limits, and qualification commands.
+The owned form model and isolated native adapter extend the shared journal and safe-save pipeline. Offline recognition uses a separate cancellable Tesseract process. Visual marks are ordinary annotation appearances. Certificate signing has a dedicated incremental path and never uses the full-rewrite save path. Windows uses CryptoAPI; Linux uses OpenSSL SHA-256/CMS and validates the number of private-key bags before import. Trust evaluation remains outside the signature-integrity boundary. See [forms](forms.md) for contracts, limits, and qualification commands.

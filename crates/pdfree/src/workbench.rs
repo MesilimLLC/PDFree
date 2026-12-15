@@ -42,6 +42,7 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     ("Single page view", "view-single", ""),
     ("Facing pages", "view-facing", ""),
     ("Toggle light or dark mode", "toggle-theme", ""),
+    ("Motion settings…", "motion-settings", ""),
     ("Keyboard shortcuts", "keyboard-help", ""),
     ("About PDFree", "about", ""),
     ("Toggle recent files", "toggle-recents", ""),
@@ -85,6 +86,7 @@ impl State {
             || ui.get_signature_visible()
             || ui.get_digital_visible()
             || ui.get_page_text_visible()
+            || ui.get_motion_settings_visible()
     }
 
     fn command_reason(&self, ui: &AppWindow, command: &str) -> &'static str {
@@ -92,7 +94,8 @@ impl State {
             return "Finish the current task";
         }
         match command {
-            "open" | "toggle-theme" | "keyboard-help" | "about" | "toggle-recents" => "",
+            "open" | "toggle-theme" | "keyboard-help" | "about" | "toggle-recents"
+            | "motion-settings" => "",
             "clear-recents" => {
                 if ui.get_recent_paths().row_count() == 0 {
                     "No recent files"
@@ -153,6 +156,9 @@ impl State {
                     self.update_deck(ui, "");
                     ui.set_deck_visible(true);
                     ui.invoke_focus_deck();
+                } else {
+                    ui.set_deck_from_toolbar(false);
+                    ui.set_deck_from_more(false);
                 }
             }
             "close-document" => {
@@ -166,6 +172,17 @@ impl State {
                 }
             }
             "toggle-theme" => ui.set_dark_mode(!ui.get_dark_mode()),
+            "motion-settings" => {
+                if !self.workbench_blocked(ui) && ui.get_help_title().is_empty() {
+                    ui.set_more_menu_visible(false);
+                    ui.set_motion_settings_visible(true);
+                    ui.set_help_title("Motion settings".into());
+                    ui.invoke_focus_motion_settings();
+                } else {
+                    ui.set_motion_return_more(false);
+                    ui.set_motion_return_find(false);
+                }
+            }
             "toggle-recents" => {
                 if ui.get_recents_enabled() {
                     ui.set_recents_enabled(false);
@@ -194,14 +211,11 @@ impl State {
             }
             "keyboard-help" | "about" => {
                 let (title, body) = if action == "keyboard-help" {
-                    (
-                        "Keyboard shortcuts",
-                        "Open PDF · Ctrl+O\nClose document · Ctrl+W\nSave · Ctrl+S   Save as copy · Ctrl+Shift+S\nFind · Ctrl+F   Command Deck · Ctrl+K\nPrint · Ctrl+P   Copy selection · Ctrl+C\nUndo / Redo · Ctrl+Z / Ctrl+Y\nZoom · Ctrl++ / Ctrl+-   Fit width · Ctrl+0\nPage Up / Down · Previous / next page\nHome / End · First / last page",
-                    )
+                    ("Keyboard shortcuts", "")
                 } else {
                     (
                         "About PDFree",
-                        "PDFree is an offline PDF viewer and editor for Windows.\n\nIt requires no account and sends no telemetry. Recent files are optional and stored on this PC.",
+                        "PDFree is an offline PDF viewer and editor.\n\nIt requires no account and sends no telemetry. Recent files are optional and stored on this computer.",
                     )
                 };
                 ui.set_help_title(title.into());
@@ -405,6 +419,9 @@ impl State {
         }
         match self.deck.get(index)? {
             Command::Action(action) if self.command_reason(ui, action).is_empty() => {
+                if *action == "motion-settings" {
+                    ui.invoke_remember_motion_focus();
+                }
                 ui.invoke_dismiss_deck();
                 Some(*action)
             }
@@ -467,6 +484,7 @@ impl State {
     }
 
     pub fn zoom_at(&mut self, ui: &AppWindow, zoom_in: bool, x: f32, y: f32) {
+        self.finish_zoom_motion(ui);
         if ui.get_ready()
             && !self.workbench_blocked(ui)
             && let Some(zoom) = self

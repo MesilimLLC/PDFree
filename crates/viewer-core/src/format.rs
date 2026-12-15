@@ -462,6 +462,16 @@ pub fn normalize_canonical_number(input: &str, decimals: u8) -> Result<String, S
     }
     Ok(out)
 }
+
+/// Normalize a field value, treating plain decimal syntax as canonical before
+/// trying the local format. A canonical value that exceeds the field's
+/// precision must fail rather than being reinterpreted as grouped digits.
+pub fn normalize_number_value(input: &str, format: &str, decimals: u8) -> Result<String, String> {
+    match normalize_canonical_number(input, u8::MAX) {
+        Ok(canonical) => normalize_canonical_number(&canonical, decimals),
+        Err(_) => normalize_number(input, format, decimals),
+    }
+}
 /// Parse a local date and render it in `format`.
 pub fn normalize_date(input: &str, format: &str) -> Option<String> {
     let text = input.trim();
@@ -647,6 +657,19 @@ mod tests {
         assert!(normalize_number("--12", "1,234.56", 2).is_err());
         assert!(normalize_number("12-", "1,234.56", 2).is_err());
         assert!(normalize_number("+", "1,234.56", 2).is_err());
+    }
+
+    #[test]
+    fn canonical_values_do_not_become_local_grouping() {
+        assert_eq!(
+            normalize_number_value("1.239", "1.234,56", 3).unwrap(),
+            "1.239"
+        );
+        assert!(normalize_number_value("1.239", "1.234,56", 2).is_err());
+        assert_eq!(
+            normalize_number_value("1.234,50 €", "1.234,56", 2).unwrap(),
+            "1234.50"
+        );
     }
 
     #[test]

@@ -1249,7 +1249,7 @@ pub(super) fn run(
                         revision_zero_stamp.as_ref().map(|stamp| {
                             (
                                 (stamp.digest(), cache_language(&job.language)),
-                                std::mem::take(&mut job.fresh),
+                                job.take_cacheable_fresh(),
                             )
                         })
                     } else {
@@ -1323,7 +1323,7 @@ pub(super) fn run(
                             &mut detection_cache_order,
                             disk_cache.as_ref(),
                             (stamp.digest(), cache_language(&job.language)),
-                            &job.fresh,
+                            &job.cacheable_fresh(),
                         );
                     }
                     shared.file_busy.store(false, Ordering::Release);

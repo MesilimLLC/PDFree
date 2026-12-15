@@ -884,6 +884,7 @@ pub(crate) struct Forms {
     close_after_commit: Option<bool>,
     open_after_commit: Option<std::path::PathBuf>,
     review_pages: std::collections::VecDeque<usize>,
+    pub(super) detection_scope: Option<String>,
     // (document, revision) of the last full-document review count requested.
     review_requested: Option<(u64, u64)>,
     signature_strokes: Vec<Vec<[f32; 2]>>,
@@ -1054,6 +1055,8 @@ impl State {
         ui.set_form_draw(false);
         ui.set_form_draft_visible(false);
         ui.set_form_detecting(false);
+        ui.set_detection_status("".into());
+        ui.set_form_status("".into());
         ui.set_form_review_count(0);
         ui.set_form_review_partial(false);
         ui.set_form_review_suggestion("".into());
@@ -2461,15 +2464,21 @@ impl State {
         }
         // Numbers shown with local grouping, a comma decimal or a currency
         // symbol return to the canonical form before they reach the PDF.
-        if f.spec.kind == FieldKind::Number
-            && let Ok(normalized) = viewer_core::normalize_number(
+        if f.spec.kind == FieldKind::Number {
+            let normalized = match viewer_core::normalize_number_value(
                 ui.get_form_value().as_str(),
                 &f.spec.number_format,
                 f.spec.decimals,
-            )
-            && normalized != ui.get_form_value().as_str()
-        {
-            ui.set_form_value(normalized.into());
+            ) {
+                Ok(normalized) => normalized,
+                Err(error) => {
+                    self.form_error(ui, error);
+                    return true;
+                }
+            };
+            if normalized != ui.get_form_value().as_str() {
+                ui.set_form_value(normalized.into());
+            }
         }
         let value = FormValue::Text(ui.get_form_value().to_string());
         // A date variant of the stored value is not a change, so it must not
@@ -2998,6 +3007,28 @@ impl State {
                     );
                 }
             }
+            "form-first" => {
+                if !ui.get_file_busy() && !self.viewport.sizes.is_empty() {
+                    if self.form_commit(ui) {
+                        if ui.get_file_busy() {
+                            self.forms.pending_action = Some(action.into());
+                        }
+                    } else {
+                        self.forms.auto_detect_page = None;
+                        self.forms.review_only = false;
+                        self.forms.pending_action = None;
+                        self.forms.navigation = Some((false, 0, self.viewport.sizes.len(), false));
+                        self.form_error(ui, "");
+                        self.navigate(ui, 0);
+                        if self.forms.records.contains_key(&0) {
+                            self.form_navigate(ui, false, true, false);
+                        } else {
+                            self.forms.wanted.clear();
+                            self.forms.pending_action = Some("form-enter-next".into());
+                        }
+                    }
+                }
+            }
             "form-next" | "form-previous" => {
                 self.discard_unrequested_navigation(page_count);
                 if self
@@ -3341,7 +3372,7 @@ impl State {
                 self.form_submit(ui, FormEdit::Create(specs));
             }
             "form-detect" => {
-                self.form_error(ui, "Preparing field detection…");
+                ui.set_detection_status("Preparing field detection…".into());
                 self.start_form_detection(ui);
             }
             "form-clear-cache" => {
@@ -4231,7 +4262,14 @@ impl State {
                 processed,
                 total,
             } if *document == self.document.document && *operation == self.editor.operation => {
-                self.form_error(ui,format!("Recognizing fields: {processed}/{total} pages. Uncertain fields receive a second local pass."));
+                let scope = self
+                    .forms
+                    .detection_scope
+                    .as_deref()
+                    .unwrap_or("selected pages");
+                ui.set_detection_status(
+                    format!("Scanning {scope}: {processed}/{total} pages.").into(),
+                );
                 false
             }
             Event::DetectionDone {
@@ -4244,6 +4282,11 @@ impl State {
                 ui.set_file_busy(false);
                 ui.set_form_detecting(false);
                 self.forms.review_pages = review_pages.iter().copied().collect();
+                let scope = self
+                    .forms
+                    .detection_scope
+                    .take()
+                    .unwrap_or_else(|| "selected pages".into());
                 let existing = self.forms.detection_existing;
                 let scanned = self.forms.detection_pages.len().max(1);
 
@@ -4275,7 +4318,7 @@ impl State {
                             if scanned == 1 { "page" } else { "pages" }
                         )
                     } else if scanned == 1 {
-                        "No new fields found on this page. Draw one manually, or use a page range or Whole document.".into()
+                        format!("No new fields found · {scope}.")
                     } else {
                         format!(
                             "No new fields found on {scanned} pages. Existing fields are kept; draw one manually if needed."
@@ -4289,7 +4332,7 @@ impl State {
                         review_pages.len()
                     )
                 };
-                self.form_error(ui, format!("{message}{cache_note}"));
+                ui.set_detection_status(format!("{message}{cache_note}").into());
                 if let Some(page) = review_pages.first() {
                     self.navigate(ui, *page);
                     self.forms.wanted.clear();
@@ -4770,7 +4813,7 @@ impl State {
                         && ui.get_can_copy()
                         && ui.get_can_edit_forms()
                     {
-                        self.start_detection_pages(ui, vec![*page]);
+                        self.start_detection_pages(ui, vec![*page], format!("page {}", page + 1));
                     }
                 }
                 self.apply_pending_selection(ui, Some(*page));
@@ -4857,7 +4900,11 @@ impl State {
                 } else {
                     self.restore_browser_focus_after_failure(ui, browser_focus);
                 }
-                self.form_error(ui, message.clone());
+                if self.forms.detection_scope.take().is_some() {
+                    ui.set_detection_status(message.as_str().into());
+                } else if !ui.get_page_tools_visible() && ui.get_form_mode() > 0 {
+                    self.form_error(ui, message.clone());
+                }
                 false
             }
             Event::ReaderError {
@@ -5065,16 +5112,27 @@ impl State {
             _ => Ok((0..count).collect()),
         };
         let pages = match pages {
-            Ok(p) => p,
+            Ok(p) if p.len() <= 100 => p,
+            Ok(_) => {
+                ui.set_detection_status(
+                    "Choose a range of at most 100 pages per detection run.".into(),
+                );
+                return;
+            }
             Err(e) => {
-                self.form_error(ui, e);
+                ui.set_detection_status(e.into());
                 return;
             }
         };
-        self.start_detection_pages(ui, pages);
+        let scope = match ui.get_form_scan_scope() {
+            0 => format!("page {}", pages[0] + 1),
+            1 => format!("pages {}", super::editing::page_ranges(&pages)),
+            _ => "whole document".into(),
+        };
+        self.start_detection_pages(ui, pages, scope);
     }
-    fn start_detection_pages(&mut self, ui: &AppWindow, pages: Vec<usize>) {
-        if pages.is_empty() {
+    fn start_detection_pages(&mut self, ui: &AppWindow, pages: Vec<usize>, scope: String) {
+        if pages.is_empty() || pages.len() > 100 {
             return;
         }
         // Remember the scope and the fields we already know about. Detection
@@ -5091,14 +5149,18 @@ impl State {
         self.forms.detection_existing_complete =
             pages.iter().all(|p| self.forms.records.contains_key(p));
         if !ui.get_can_copy() || !ui.get_can_edit_forms() {
-            self.form_error(
-                ui,
-                "This PDF does not permit recognition and creation of fields.",
+            ui.set_detection_status(
+                "This PDF does not permit recognition and creation of fields.".into(),
             );
             return;
         }
         if self.form_commit(ui) {
-            self.forms.pending_action = Some("form-detect".into());
+            if ui.get_file_busy() {
+                self.forms.pending_action = Some("form-detect".into());
+            } else {
+                self.forms.pending_action = None;
+                ui.set_detection_status("".into());
+            }
             return;
         }
         self.editor.operation += 1;
@@ -5114,7 +5176,10 @@ impl State {
             self.forms.detection_language = language.to_string();
             ui.set_file_busy(true);
             ui.set_form_detecting(true);
-            self.form_error(ui,"Recognizing fields locally… Cancel before installation to leave the PDF unchanged.");
+            ui.set_detection_status(format!("Scanning {scope} locally…").into());
+            self.forms.detection_scope = Some(scope);
+        } else {
+            ui.set_detection_status("Another operation is running. Try again.".into());
         }
     }
 }

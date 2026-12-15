@@ -1,5 +1,7 @@
-//! Incremental PDF signing. Private keys are imported into an ephemeral Windows store.
+//! Incremental PDF signing. Private keys are imported into ephemeral platform memory.
 use mupdf::pdf::PdfDocument;
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::OpenOptionsExt;
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
@@ -14,24 +16,48 @@ fn err(e: impl std::fmt::Display) -> String {
 const MAX_PDF: usize = 256 * 1024 * 1024;
 const RESERVATION: usize = 32 * 1024;
 
-pub struct SecretPassword(Vec<u16>);
+pub struct SecretPassword {
+    wide: Vec<u16>,
+    utf8: Vec<u8>,
+}
 impl SecretPassword {
     pub fn new(mut value: String) -> Self {
-        let mut wide = value.encode_utf16().collect::<Vec<_>>();
+        let mut wide = Vec::with_capacity(value.len().saturating_add(1));
+        wide.extend(value.encode_utf16());
         wide.push(0);
+        let mut utf8 = Vec::with_capacity(value.len().saturating_add(1));
+        utf8.extend_from_slice(value.as_bytes());
+        utf8.push(0);
         unsafe {
             for byte in value.as_mut_vec() {
                 std::ptr::write_volatile(byte, 0);
             }
         }
-        Self(wide)
+        Self { wide, utf8 }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn as_utf8(&self) -> Result<&str> {
+        let bytes = self
+            .utf8
+            .get(..self.utf8.len().saturating_sub(1))
+            .ok_or("Invalid certificate password")?;
+        if bytes.contains(&0) {
+            return Err("Certificate passwords cannot contain NUL characters.".into());
+        }
+        std::str::from_utf8(bytes).map_err(|_| "Invalid certificate password".into())
     }
 }
 impl Drop for SecretPassword {
     fn drop(&mut self) {
-        for ch in &mut self.0 {
+        for ch in &mut self.wide {
             unsafe {
                 std::ptr::write_volatile(ch, 0);
+            }
+        }
+        for byte in &mut self.utf8 {
+            unsafe {
+                std::ptr::write_volatile(byte, 0);
             }
         }
         std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
@@ -261,7 +287,11 @@ pub(crate) fn sign(
                 .map_err(err)?
                 .as_nanos()
         ));
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
+        let mut create = OpenOptions::new();
+        create.write(true).create_new(true);
+        #[cfg(target_os = "linux")]
+        create.mode(0o600);
+        match create.open(&path) {
             Ok(mut file) => {
                 let stage = Staged(path);
                 file.write_all(&original).map_err(err)?;
@@ -297,11 +327,13 @@ pub(crate) fn sign(
         bytes[begin + 2 + i * 2] = hex[(b & 15) as usize];
     }
     {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .truncate(true)
-            .open(&stage.0)
-            .map_err(err)?;
+        // Reject a symlink swapped in for the reserved stage name between
+        // creation and this write-back.
+        let mut reopen = OpenOptions::new();
+        reopen.write(true).truncate(true);
+        #[cfg(target_os = "linux")]
+        reopen.custom_flags(libc::O_NOFOLLOW);
+        let mut file = reopen.open(&stage.0).map_err(err)?;
         file.write_all(&bytes).map_err(err)?;
         file.sync_all().map_err(err)?;
     }
@@ -409,7 +441,15 @@ pub fn verify_signature(
     if cms[end..].iter().any(|b| *b != 0) {
         return Err("Unexpected data after the CMS signature.".into());
     }
-    let signer = platform::verify(&cms[..end], &[&bytes[..r[1]], &bytes[r[2]..]])?;
+    let mut signer = platform::verify(&cms[..end], &[&bytes[..r[1]], &bytes[r[2]..]])?;
+    if signer.is_empty() {
+        signer = signature
+            .get_dict("Name")
+            .map_err(err)?
+            .and_then(|name| name.as_string().ok())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "Certificate signer".into());
+    }
     Ok(SignatureIntegrity {
         signer,
         integrity_verified: true,
@@ -502,7 +542,7 @@ mod platform {
             let store = unsafe {
                 PFXImportCertStore(
                     &blob,
-                    password.0.as_ptr(),
+                    password.wide.as_ptr(),
                     PKCS12_NO_PERSIST_KEY | PKCS12_ALWAYS_CNG_KSP,
                 )
             };
@@ -679,7 +719,172 @@ mod platform {
         Ok(signer)
     }
 }
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+mod platform {
+    use super::*;
+    use openssl::{
+        asn1::Asn1Time,
+        cms::{CMSOptions, CmsContentInfo},
+        pkcs12::Pkcs12,
+        pkey::{PKey, Private},
+        stack::Stack,
+        x509::{X509, X509Ref},
+    };
+    use std::cmp::Ordering;
+
+    unsafe extern "C" {
+        fn pdfree_pkcs12_private_key_count(
+            der: *const u8,
+            der_len: usize,
+            password: *const std::ffi::c_char,
+        ) -> std::ffi::c_int;
+        fn pdfree_cms_signer_common_name(
+            der: *const u8,
+            der_len: usize,
+            output: *mut u8,
+            output_len: usize,
+        ) -> std::ffi::c_int;
+    }
+
+    fn join(data: &[&[u8]]) -> Result<Vec<u8>> {
+        let length = data.iter().try_fold(0usize, |length, part| {
+            length
+                .checked_add(part.len())
+                .ok_or("Signature data is too large")
+        })?;
+        let mut joined = Vec::with_capacity(length);
+        for part in data {
+            joined.extend_from_slice(part);
+        }
+        Ok(joined)
+    }
+
+    fn common_name(cert: &X509Ref) -> String {
+        cert.subject_name()
+            .entries_by_nid(openssl::nid::Nid::COMMONNAME)
+            .next()
+            .and_then(|entry| entry.data().to_string().ok())
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| "Certificate signer".into())
+    }
+
+    pub(super) fn digest(bytes: &[u8]) -> Result<[u8; 32]> {
+        Ok(openssl::sha::sha256(bytes))
+    }
+
+    pub(super) struct Signer {
+        key: PKey<Private>,
+        cert: X509,
+        chain: Option<Stack<X509>>,
+        name: String,
+    }
+
+    impl Signer {
+        pub fn new(bytes: &[u8], password: &SecretPassword) -> Result<Self> {
+            let password_text = password.as_utf8()?;
+            let count = unsafe {
+                pdfree_pkcs12_private_key_count(
+                    bytes.as_ptr(),
+                    bytes.len(),
+                    password.utf8.as_ptr().cast(),
+                )
+            };
+            if count < 0 {
+                return Err("The certificate file or password could not be opened.".into());
+            }
+            if count == 0 {
+                return Err("No usable signing key was found in the certificate file.".into());
+            }
+            if count != 1 {
+                return Err("Choose a PKCS#12 file containing exactly one signing key.".into());
+            }
+
+            let parsed = Pkcs12::from_der(bytes)
+                .and_then(|pfx| pfx.parse2(password_text))
+                .map_err(|_| "The certificate file or password could not be opened.")?;
+            let key = parsed
+                .pkey
+                .ok_or("No usable signing key was found in the certificate file.")?;
+            let cert = parsed
+                .cert
+                .ok_or("No matching signing certificate was found in the certificate file.")?;
+            let now = Asn1Time::days_from_now(0).map_err(err)?;
+            if cert.not_before().compare(&now).map_err(err)? == Ordering::Greater
+                || cert.not_after().compare(&now).map_err(err)? == Ordering::Less
+            {
+                return Err("The signing certificate is expired or not yet valid.".into());
+            }
+            if parsed.ca.as_ref().is_some_and(|chain| chain.len() >= 32) {
+                return Err("Certificate file contains too many certificates.".into());
+            }
+            let name = common_name(&cert);
+            Ok(Self {
+                key,
+                cert,
+                chain: parsed.ca,
+                name,
+            })
+        }
+
+        pub fn name(&self) -> &str {
+            &self.name
+        }
+
+        pub fn sign(&self, data: &[&[u8]]) -> Result<Vec<u8>> {
+            let content = join(data)?;
+            let cms = CmsContentInfo::sign(
+                Some(&self.cert),
+                Some(&self.key),
+                self.chain.as_deref(),
+                Some(&content),
+                CMSOptions::DETACHED | CMSOptions::BINARY,
+            )
+            .map_err(err)?;
+            cms.to_der().map_err(err)
+        }
+    }
+
+    pub(super) fn verify(cms_der: &[u8], data: &[&[u8]]) -> Result<String> {
+        let content = join(data)?;
+        let mut cms = CmsContentInfo::from_der(cms_der).map_err(err)?;
+        // NO_SIGNER_CERT_VERIFY keeps certificate-chain trust unevaluated (the
+        // caller reports certificate_trust_evaluated: false). The signature is
+        // still checked against the signer certificate embedded in the CMS, and
+        // the structural lookup below fails unless exactly one signer and its
+        // matching certificate are present, so a CMS without a signer cert is
+        // rejected before this returns success.
+        cms.verify(
+            None,
+            None,
+            Some(&content),
+            None,
+            CMSOptions::BINARY | CMSOptions::NO_SIGNER_CERT_VERIFY,
+        )
+        .map_err(|_| {
+            "Digital signature integrity verification failed; the output may have been modified."
+                .to_string()
+        })?;
+        let mut name = vec![0; 4096];
+        let length = unsafe {
+            pdfree_cms_signer_common_name(
+                cms_der.as_ptr(),
+                cms_der.len(),
+                name.as_mut_ptr(),
+                name.len(),
+            )
+        };
+        if length < 0 || length as usize > name.len() {
+            return Err("Could not read the verified signing certificate subject.".into());
+        }
+        if length == 0 {
+            return Ok("Certificate signer".into());
+        }
+        name.truncate(length as usize);
+        String::from_utf8(name).map_err(|_| "Signing certificate name is not valid UTF-8".into())
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 mod platform {
     use super::*;
     pub(super) fn digest(bytes: &[u8]) -> Result<[u8; 32]> {
@@ -741,7 +946,7 @@ mod snapshot_tests {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 mod tests {
     use super::*;
     #[test]
