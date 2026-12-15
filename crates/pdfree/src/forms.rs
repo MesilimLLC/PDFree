@@ -687,7 +687,9 @@ fn suggested_kind(spec: &FieldSpec, locale: viewer_core::Locale) -> Option<Field
     let has = |names: &[&str]| words.iter().any(|word| names.contains(&word.as_str()));
     let spanish = locale == viewer_core::Locale::EsEs;
     let dates: &[&str] = if spanish {
-        &["fecha", "fechas", "nacimiento"]
+        // "Nacimiento" alone can mean place of birth, so only a date word
+        // marks a date field.
+        &["fecha", "fechas"]
     } else {
         &["date", "dated", "dates"]
     };
@@ -865,6 +867,31 @@ impl Forms {
     #[cfg(test)]
     pub(super) fn test_has_pending(&self) -> bool {
         self.pending.is_some()
+    }
+    #[cfg(test)]
+    pub(super) fn test_mark_partial_scan(&mut self) {
+        self.browser_loaded = true;
+        self.browser_partial = true;
+    }
+    #[cfg(test)]
+    pub(super) fn test_set_deleting(&mut self, ids: Vec<FieldRef>) {
+        self.deleting = Some(ids.into_iter().collect());
+    }
+    #[cfg(test)]
+    pub(super) fn test_set_pending_selection(&mut self, page: usize, name: &str) {
+        self.pending = Some(PendingSelection {
+            page,
+            name: name.into(),
+            widget: None,
+            id: None,
+            reveal: false,
+            focus: false,
+        });
+    }
+    #[cfg(test)]
+    pub(super) fn test_set_held_check(&mut self, action: &str) {
+        self.check_action = Some(action.into());
+        self.check_busy = true;
     }
     #[cfg(test)]
     pub(super) fn test_set_chosen_confirmation(&mut self, ids: Vec<FieldRef>) {
@@ -1092,7 +1119,9 @@ impl State {
         ui.set_form_review_suggestion_action(action.into());
         // The catalog can still hold fields from the previous revision until
         // the fresh review scan arrives. Do not offer a batch during that gap.
-        let high = if self.forms.browser_loaded {
+        // A partial scan keeps stale fields from unscanned pages, so wait for
+        // a complete scan before counting a batch.
+        let high = if self.forms.browser_loaded && !self.forms.browser_partial {
             self.high_confidence_review_ids().len()
         } else {
             0
@@ -2072,6 +2101,13 @@ impl State {
             self.request_form_values();
         }
     }
+    /// The page a navigation step waits for while its records are unloaded,
+    /// with its review flag.
+    fn waiting_navigation_page(&self) -> Option<(usize, bool)> {
+        self.forms.navigation.and_then(|(_, page, _, review)| {
+            (!self.forms.records.contains_key(&page)).then_some((page, review))
+        })
+    }
     /// Resume an action that waited for an asynchronous save or page load.
     fn resume_pending_action(&mut self, ui: &AppWindow) {
         if ui.get_form_mode() == 0 {
@@ -2089,12 +2125,7 @@ impl State {
         };
         // A navigation action needs the target page records. Another page
         // event must not make it skip the target and advance the queue.
-        if waits_for_navigation_page(&action)
-            && self
-                .forms
-                .navigation
-                .is_some_and(|(_, page, _, _)| !self.forms.records.contains_key(&page))
-        {
+        if waits_for_navigation_page(&action) && self.waiting_navigation_page().is_some() {
             return;
         }
         self.forms.pending_action = None;
@@ -2401,6 +2432,9 @@ impl State {
                     .into(),
                 );
             }
+            // The cancel cleared busy without a FileDone. Resume a review
+            // continuation that arrived while the check ran.
+            self.resume_pending_action(ui);
             return true;
         }
         // Signing needs a complete form and a clean, saved document. The check
@@ -2681,14 +2715,15 @@ impl State {
                     return true;
                 }
                 self.fill_review_pages();
-                // A review step that already waits for a page must not advance
-                // from that unloaded page. A second press would skip it.
                 if action != "form-review"
-                    && self
-                        .forms
-                        .navigation
-                        .is_some_and(|(_, page, _, _)| !self.forms.records.contains_key(&page))
+                    && let Some((_, review)) = self.waiting_navigation_page()
                 {
+                    // A waiting review step must not advance from its
+                    // unloaded page. A review press during an ordinary page
+                    // load waits for that page, then reviews from it.
+                    if !review {
+                        self.forms.pending_action = Some(action.into());
+                    }
                     return true;
                 }
                 if action == "form-review" {
@@ -2844,6 +2879,10 @@ impl State {
                     None => {
                         if !self.forms.browser_loaded {
                             self.form_error(ui, "Wait for the field list to finish loading.");
+                            return true;
+                        }
+                        if self.forms.browser_partial {
+                            self.form_error(ui, "Some pages could not be read.");
                             return true;
                         }
                         let ids = self.high_confidence_review_ids();
@@ -3905,8 +3944,15 @@ impl State {
                 if let Some(page) = review_pages.first() {
                     self.navigate(ui, *page);
                     self.forms.wanted.clear();
-                    self.forms.pending_action = Some("form-review".into());
+                    // A review continuation that arrived during the scan
+                    // takes precedence over a fresh queue-front review.
+                    if self.forms.pending_action.is_none() {
+                        self.forms.pending_action = Some("form-review".into());
+                    }
                 }
+                // Detection clears busy without a FileDone. Resume a review
+                // continuation that arrived while the scan was running.
+                self.resume_pending_action(ui);
                 true
             }
             Event::Changed { document, .. } if *document == self.document.document => {
@@ -3933,6 +3979,32 @@ impl State {
                 // the catalog at once. The fresh review scan supplies any
                 // remaining fields, and a stale page cannot return to review.
                 if let Some(deleted) = self.forms.deleting.take() {
+                    // A pending selection can target a deleted field by id or
+                    // by its shared name. Clear it before the page reloads, so
+                    // a surviving radio sibling cannot take the selection. A
+                    // new field can still be missing from the catalog, so also
+                    // look in the loaded page records.
+                    let pending_deleted = self.forms.pending.as_ref().is_some_and(|pending| {
+                        if let Some(id) = pending.id {
+                            return deleted.contains(&id);
+                        }
+                        deleted.iter().any(|id| {
+                            self.forms
+                                .browser
+                                .get(id)
+                                .or_else(|| {
+                                    self.forms
+                                        .records
+                                        .values()
+                                        .flatten()
+                                        .find(|field| field.id == *id)
+                                })
+                                .is_some_and(|field| {
+                                    field.spec.page == pending.page
+                                        && field.spec.name == pending.name
+                                })
+                        })
+                    });
                     self.forms
                         .browser_checked
                         .retain(|id| !deleted.contains(id));
@@ -3943,6 +4015,10 @@ impl State {
                         self.forms.selected = None;
                         ui.set_form_selected(false);
                         self.forms.browser_focus_pending = None;
+                    }
+                    if pending_deleted {
+                        self.forms.pending = None;
+                        self.forms.pending_properties = None;
                     }
                 }
                 if self.forms.signature_pending {
@@ -4209,6 +4285,9 @@ impl State {
                     self.form_error(ui, "Some pages could not be read.");
                     ui.set_file_message("".into());
                     self.viewport.dirty = true;
+                    // The check cleared busy without a FileDone. Resume a
+                    // review continuation that arrived while it ran.
+                    self.resume_pending_action(ui);
                     return true;
                 }
                 if problems.is_empty() {
@@ -4234,6 +4313,9 @@ impl State {
                         self.action(ui, &action);
                         self.forms.check_skipped = false;
                     }
+                    // The check cleared busy without a FileDone. Resume a
+                    // review continuation that arrived while it ran.
+                    self.resume_pending_action(ui);
                     return true;
                 }
                 self.forms.issues = problems;
@@ -4266,6 +4348,9 @@ impl State {
                     .into(),
                 );
                 self.viewport.dirty = true;
+                // The check cleared busy without a FileDone. Resume a review
+                // continuation that arrived while it ran.
+                self.resume_pending_action(ui);
                 true
             }
             Event::ReviewCount {
@@ -4785,6 +4870,14 @@ mod field_map_tests {
                 viewer_core::Locale::EsEs
             ),
             Some(FieldKind::Date)
+        );
+        // "Lugar de nacimiento" is a place, not a date.
+        assert_eq!(
+            suggested_kind(
+                &review_spec("Lugar de nacimiento", FieldKind::Text),
+                viewer_core::Locale::EsEs
+            ),
+            None
         );
         assert_eq!(
             suggested_kind(

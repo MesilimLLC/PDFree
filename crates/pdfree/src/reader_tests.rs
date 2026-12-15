@@ -7433,30 +7433,7 @@ fn browser_keeps_catalog_fields_when_a_new_revision_starts() {
 
     // A new revision drops the page records. The catalog must keep the known
     // field while the review scan runs, or the list briefly loses it.
-    let event = pdf_engine::Event::Changed {
-        document: state.borrow().document.document,
-        operation: 0,
-        revision: 0,
-        generation: 0,
-        info: pdf_engine::DocumentInfo {
-            can_form: true,
-            has_form: true,
-            can_edit: true,
-            signed: false,
-            pages: 2,
-            first_page: viewer_core::PageSize {
-                width: 612.,
-                height: 792.,
-            },
-            can_copy: true,
-            can_annotate: true,
-            can_assemble: true,
-        },
-        dirty: true,
-        can_undo: true,
-        can_redo: false,
-        focus_page: None,
-    };
+    let event = changed_event(state.borrow().document.document);
     assert!(state.borrow_mut().form_event(&ui, &event));
     assert!(!state.borrow().forms.records.contains_key(&1));
     assert!(
@@ -7940,6 +7917,34 @@ fn file_done_does_not_replay_navigation_before_the_page_loads() {
     assert_eq!(state.borrow().forms.test_pending_action(), None);
 }
 
+/// A form edit acknowledgement with the fields the form handlers read.
+fn changed_event(document: u64) -> pdf_engine::Event {
+    pdf_engine::Event::Changed {
+        document,
+        operation: 0,
+        revision: 0,
+        generation: 0,
+        info: pdf_engine::DocumentInfo {
+            can_form: true,
+            has_form: true,
+            can_edit: true,
+            signed: false,
+            pages: 2,
+            first_page: viewer_core::PageSize {
+                width: 612.,
+                height: 792.,
+            },
+            can_copy: true,
+            can_annotate: true,
+            can_assemble: true,
+        },
+        dirty: true,
+        can_undo: true,
+        can_redo: false,
+        focus_page: None,
+    }
+}
+
 /// A form with review fields on pages 0, 1, and 2. The middle page lets a
 /// review step wait on a page that is not the queue front.
 fn browser_review_form_on_three_pages() -> (Rc<MinimalSoftwareWindow>, AppWindow, Rc<RefCell<State>>)
@@ -8055,6 +8060,17 @@ fn file_done_does_not_replay_review_next_before_the_page_loads() {
         Some("form-review-next"),
         "the review action must stay pending"
     );
+
+    // A failed read of the review target clears the continuation.
+    let failed = Event::ReaderError {
+        document,
+        operation: "forms",
+        page: Some(1),
+        message: "Could not read the page.".into(),
+    };
+    assert!(state.borrow_mut().form_event(&ui, &failed));
+    assert_eq!(state.borrow().forms.test_navigation(), None);
+    assert_eq!(state.borrow().forms.test_pending_action(), None);
 }
 
 #[test]
@@ -8111,6 +8127,343 @@ fn file_done_does_not_replay_review_previous_before_the_page_loads() {
         Some("form-review-previous"),
         "the review action must stay pending"
     );
+
+    // A failed read of the review target clears the continuation.
+    let failed = Event::ReaderError {
+        document,
+        operation: "forms",
+        page: Some(1),
+        message: "Could not read the page.".into(),
+    };
+    assert!(state.borrow_mut().form_event(&ui, &failed));
+    assert_eq!(state.borrow().forms.test_navigation(), None);
+    assert_eq!(state.borrow().forms.test_pending_action(), None);
+}
+
+#[test]
+fn partial_review_scan_blocks_the_high_confidence_batch() {
+    let (_window, ui, state) = browser_review_form_on_three_pages();
+    {
+        let mut state = state.borrow_mut();
+        let mark = |field: &mut viewer_core::FormField| {
+            if field.spec.name == "account_email" {
+                field.detection = Some(viewer_core::DetectionConfidence {
+                    score: 0.95,
+                    origin: field.spec.rect,
+                });
+            }
+        };
+        for field in state.forms.records.values_mut().flatten() {
+            mark(field);
+        }
+        for field in state.forms.browser.values_mut() {
+            mark(field);
+        }
+    }
+    ui.invoke_action("form-browser-refresh".into());
+    assert_eq!(ui.get_form_review_high_count(), 1);
+    assert_eq!(
+        ui.get_form_review_confirm_label(),
+        "Confirm high confidence (1)"
+    );
+    state.borrow_mut().forms.test_mark_partial_scan();
+    ui.invoke_action("form-browser-refresh".into());
+    assert_eq!(
+        ui.get_form_review_high_count(),
+        0,
+        "a partial scan must hide the batch count"
+    );
+    assert_eq!(
+        ui.get_form_review_confirm_label(),
+        "Confirm high confidence"
+    );
+    ui.invoke_action("form-confirm-high".into());
+    assert!(
+        ui.get_form_status()
+            .contains("Some pages could not be read"),
+        "{}",
+        ui.get_form_status()
+    );
+    assert!(
+        !state.borrow().forms.test_confirmation_is_chosen(),
+        "a partial scan must not choose a batch"
+    );
+}
+
+#[test]
+fn detection_done_resumes_a_pending_review_step() {
+    let (_window, ui, state) = browser_review_form_on_three_pages();
+    select_browser_row(&state, &ui, "account_email");
+    let (document, operation) = {
+        let state = state.borrow();
+        (state.document.document, state.editor.operation)
+    };
+    state
+        .borrow_mut()
+        .forms
+        .test_set_pending_action("form-review-next");
+    ui.set_file_busy(true);
+    let done = Event::DetectionDone {
+        document,
+        operation,
+        count: 0,
+        review_pages: vec![1],
+        cached_pages: 0,
+    };
+    assert!(state.borrow_mut().form_event(&ui, &done));
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        None,
+        "detection completion must resume the pending review step"
+    );
+    assert_eq!(
+        ui.get_form_name().as_str(),
+        "member_phone",
+        "detection must resume the queued review step, not start a new one"
+    );
+}
+
+#[test]
+fn form_issues_done_resumes_a_pending_review_step() {
+    let (_window, ui, state) = browser_review_form_on_three_pages();
+    select_browser_row(&state, &ui, "account_email");
+    let (document, revision) = {
+        let state = state.borrow();
+        (state.document.document, state.editor.revision)
+    };
+    state
+        .borrow_mut()
+        .forms
+        .test_set_pending_action("form-review-next");
+    state.borrow_mut().forms.test_set_held_check("form-print");
+    ui.set_file_busy(true);
+    let done = Event::FormIssues {
+        document,
+        revision,
+        issues: vec![],
+        scanned: 1,
+        complete: true,
+        truncated: false,
+    };
+    assert!(state.borrow_mut().form_event(&ui, &done));
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        None,
+        "check completion must resume the pending review step"
+    );
+}
+
+#[test]
+fn delete_clears_an_idless_pending_selection() {
+    let (_window, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        s.forms
+            .records
+            .values()
+            .flatten()
+            .any(|field| field.spec.name == "account_email")
+    });
+    let (document, email, full) = {
+        let state = state.borrow();
+        let id = |name: &str| {
+            state
+                .forms
+                .browser
+                .values()
+                .find(|field| field.spec.name == name)
+                .expect("the browser field")
+                .id
+        };
+        (
+            state.document.document,
+            id("account_email"),
+            id("full_name"),
+        )
+    };
+    let changed = || pdf_engine::Event::Changed {
+        document,
+        operation: 0,
+        revision: 0,
+        generation: 0,
+        info: pdf_engine::DocumentInfo {
+            can_form: true,
+            has_form: true,
+            can_edit: true,
+            signed: false,
+            pages: 2,
+            first_page: viewer_core::PageSize {
+                width: 612.,
+                height: 792.,
+            },
+            can_copy: true,
+            can_annotate: true,
+            can_assemble: true,
+        },
+        dirty: true,
+        can_undo: true,
+        can_redo: false,
+        focus_page: None,
+    };
+
+    // A field created after the last review scan is missing from the catalog.
+    // The page records still know its name, so the delete must clear the
+    // idless pending target from them before the page reloads.
+    state.borrow_mut().forms.browser.remove(&email);
+    state
+        .borrow_mut()
+        .forms
+        .test_set_pending_selection(0, "account_email");
+    state.borrow_mut().forms.test_set_deleting(vec![email]);
+    assert!(state.borrow_mut().form_event(&ui, &changed()));
+    assert!(
+        !state.borrow().forms.test_has_pending(),
+        "a deleted target in the page records must clear the pending selection"
+    );
+
+    // A catalog target clears at once as well, not when the page reloads.
+    state
+        .borrow_mut()
+        .forms
+        .test_set_pending_selection(0, "full_name");
+    state.borrow_mut().forms.test_set_deleting(vec![full]);
+    assert!(state.borrow_mut().form_event(&ui, &changed()));
+    assert!(
+        !state.borrow().forms.test_has_pending(),
+        "a deleted catalog target must clear the pending selection"
+    );
+}
+
+#[test]
+fn check_cancel_resumes_a_pending_review_step() {
+    let (_window, ui, state) = browser_review_form_on_three_pages();
+    select_browser_row(&state, &ui, "account_email");
+    state
+        .borrow_mut()
+        .forms
+        .test_set_pending_action("form-review-next");
+    state.borrow_mut().forms.test_set_held_check("form-print");
+    ui.set_file_busy(true);
+    ui.invoke_action("form-check-cancel".into());
+    assert!(
+        !ui.get_file_busy(),
+        "cancel must release the check busy state"
+    );
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        None,
+        "cancel must resume the pending review step"
+    );
+}
+
+#[test]
+fn incomplete_check_resumes_a_pending_review_step() {
+    let (_window, ui, state) = browser_review_form_on_three_pages();
+    select_browser_row(&state, &ui, "account_email");
+    let (document, revision) = {
+        let state = state.borrow();
+        (state.document.document, state.editor.revision)
+    };
+    state
+        .borrow_mut()
+        .forms
+        .test_set_pending_action("form-review-next");
+    state.borrow_mut().forms.test_set_held_check("form-print");
+    ui.set_file_busy(true);
+    let done = Event::FormIssues {
+        document,
+        revision,
+        issues: vec![],
+        scanned: 1,
+        complete: false,
+        truncated: false,
+    };
+    assert!(state.borrow_mut().form_event(&ui, &done));
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        None,
+        "the incomplete hold must resume the pending review step"
+    );
+}
+
+#[test]
+fn check_problems_resume_a_pending_review_step() {
+    let (_window, ui, state) = browser_review_form_on_three_pages();
+    select_browser_row(&state, &ui, "account_email");
+    let (document, revision) = {
+        let state = state.borrow();
+        (state.document.document, state.editor.revision)
+    };
+    state
+        .borrow_mut()
+        .forms
+        .test_set_pending_action("form-review-next");
+    state.borrow_mut().forms.test_set_held_check("form-print");
+    ui.set_file_busy(true);
+    let done = Event::FormIssues {
+        document,
+        revision,
+        issues: vec![viewer_core::FormIssue {
+            id: viewer_core::FieldRef {
+                field: 0,
+                widget: 0,
+                page: 0,
+            },
+            name: "account_email".into(),
+            label: "Account · Email".into(),
+            problem: viewer_core::FormProblem::MissingRequired,
+            detail: String::new(),
+        }],
+        scanned: 1,
+        complete: true,
+        truncated: false,
+    };
+    assert!(state.borrow_mut().form_event(&ui, &done));
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        None,
+        "the check result must resume the pending review step"
+    );
+}
+
+#[test]
+fn review_next_is_not_dropped_during_an_ordinary_page_load() {
+    let (_window, ui, state) = browser_review_form_on_three_pages();
+    select_browser_row(&state, &ui, "account_email");
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&1)
+    });
+    ui.invoke_action("form-next".into());
+    assert_eq!(
+        state
+            .borrow()
+            .forms
+            .test_navigation()
+            .map(|(_, page, _, _)| page),
+        Some(1),
+        "ordinary Next waits for the page 2 fields"
+    );
+    ui.invoke_action("form-review-next".into());
+    assert_eq!(
+        state
+            .borrow()
+            .forms
+            .test_navigation()
+            .map(|(_, page, _, _)| page),
+        Some(1),
+        "review Next must not skip the page that is loading"
+    );
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        Some("form-review-next"),
+        "the review press must wait for the page"
+    );
+    state.borrow_mut().form_refresh(&ui, &[1]);
+    wait(&mut state.borrow_mut(), &ui, |_, ui| {
+        ui.get_form_selected() && ui.get_form_name() == "member_phone"
+    });
 }
 
 #[test]
