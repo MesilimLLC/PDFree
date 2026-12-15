@@ -1745,7 +1745,7 @@ export component AppWindow inherits Window {
                                 focus-pending: root.form-value-focus-pending || root.form-list-focus;
                                 focus-taken => { root.form-value-focus-pending = false; }
                                 focus-enter => { root.form-list-focus = true; }
-                            focus-leave => { root.form-list-focus = false; }
+                                focus-leave => { root.form-list-focus = false; }
                                 label: root.form-text.selected + " " + (root.form-label == "" ? root.form-text.selected_field : root.form-label);
                                 checked <=> root.form-checked;
                                 enabled: root.form-editable && !root.file-busy;
