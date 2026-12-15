@@ -64,51 +64,73 @@ pub fn field_name(field: &FormField) -> &str {
     &field.spec.name
 }
 
-/// Return one matching row target per logical field. Label-only radio rows
-/// follow the historical representative member's label; sibling export
-/// values remain available for validating the group's answer.
-fn label_matches<'a>(fields: &'a [FormField], page: usize, label: &str) -> Vec<&'a FormField> {
-    let mut radio_groups = std::collections::BTreeSet::new();
-    let mut representatives = Vec::new();
-    for field in fields.iter().filter(|field| field.spec.page == page) {
-        if field.spec.kind != FieldKind::Radio {
-            if field_label(field) == label {
-                representatives.push(field);
+#[derive(Default)]
+struct LabelMatches {
+    complete: Vec<usize>,
+    fillable: Vec<usize>,
+}
+
+/// Index page/label matches once for the synchronous import planner. Radio
+/// rows use the first exchangeable member, matching export behavior, while
+/// `complete` retains blocked fields for legacy row-order diagnostics.
+fn label_match_index(
+    fields: &[FormField],
+) -> std::collections::BTreeMap<(usize, String), LabelMatches> {
+    let mut all = std::collections::BTreeMap::<(usize, String), Vec<usize>>::new();
+    let mut first_radio = std::collections::BTreeMap::<(usize, i32), usize>::new();
+    let mut fillable_radio = std::collections::BTreeMap::<(usize, i32), usize>::new();
+    for (index, field) in fields.iter().enumerate() {
+        all.entry((field.spec.page, field_label(field).to_string()))
+            .or_default()
+            .push(index);
+        if field.spec.kind == FieldKind::Radio {
+            let key = (field.spec.page, field.id.field);
+            first_radio.entry(key).or_insert(index);
+            if exchangeable(field) {
+                fillable_radio.entry(key).or_insert(index);
             }
-            continue;
-        }
-        if !radio_groups.insert(field.id.field) {
-            continue;
-        }
-        // Match the member that export would choose, even when an earlier
-        // locked sibling has a different label. Keep a blocked fallback when
-        // no member of the group can be exported.
-        let first_member = fields.iter().find(|candidate| {
-            candidate.spec.page == page
-                && candidate.spec.kind == FieldKind::Radio
-                && candidate.id.field == field.id.field
-        });
-        let representative = fields
-            .iter()
-            .find(|candidate| {
-                candidate.spec.page == page
-                    && candidate.spec.kind == FieldKind::Radio
-                    && candidate.id.field == field.id.field
-                    && exchangeable(candidate)
-            })
-            .or(first_member);
-        if representative.is_some_and(|candidate| field_label(candidate) == label) {
-            representatives.push(representative.unwrap());
         }
     }
-    if !representatives.is_empty() {
-        return representatives;
+
+    let mut preferred = std::collections::BTreeMap::<(usize, String), Vec<usize>>::new();
+    let mut seen_radio = std::collections::BTreeSet::new();
+    for (index, field) in fields.iter().enumerate() {
+        if field.spec.kind != FieldKind::Radio {
+            preferred
+                .entry((field.spec.page, field_label(field).to_string()))
+                .or_default()
+                .push(index);
+            continue;
+        }
+        let key = (field.spec.page, field.id.field);
+        if !seen_radio.insert(key) {
+            continue;
+        }
+        let Some(representative) = fillable_radio.get(&key).or_else(|| first_radio.get(&key))
+        else {
+            continue;
+        };
+        let representative = *representative;
+        let representative_field = &fields[representative];
+        preferred
+            .entry((
+                representative_field.spec.page,
+                field_label(representative_field).to_string(),
+            ))
+            .or_default()
+            .push(representative);
     }
-    // Older label-only files can name a non-representative option. Keep that
-    // route when no group's export representative has the requested label.
-    fields
-        .iter()
-        .filter(|field| field.spec.page == page && field_label(field) == label)
+
+    all.into_iter()
+        .map(|(key, all_indices)| {
+            let complete = preferred.remove(&key).unwrap_or(all_indices);
+            let fillable = complete
+                .iter()
+                .copied()
+                .filter(|index| exchangeable(&fields[*index]))
+                .collect();
+            (key, LabelMatches { complete, fillable })
+        })
         .collect()
 }
 
@@ -501,12 +523,14 @@ pub fn import(fields: &[FormField], text: &str) -> Result<SheetImport, String> {
     // How many rows with this page and label were matched already.
     let mut taken: std::collections::BTreeMap<(usize, String), usize> =
         std::collections::BTreeMap::new();
-    let mut seen_names: std::collections::BTreeSet<(usize, String)> =
-        std::collections::BTreeSet::new();
-    let mut seen_fields: std::collections::BTreeSet<(usize, crate::forms::FieldRef)> =
-        std::collections::BTreeSet::new();
+    let mut seen_names: std::collections::BTreeMap<(usize, String), i32> =
+        std::collections::BTreeMap::new();
+    let mut parent_edits: std::collections::BTreeMap<i32, (SheetProblem, FormValue)> =
+        std::collections::BTreeMap::new();
+    let mut conflicting_parents = std::collections::BTreeSet::new();
     let mut radio_groups: std::collections::BTreeMap<i32, usize> =
         std::collections::BTreeMap::new();
+    let label_index = label_match_index(fields);
     // A values file written before read-only rows were exported contains
     // only fillable rows. Detect that shape per page/label so old files keep
     // their occurrence order while new files keep blocked rows in place.
@@ -580,27 +604,29 @@ pub fn import(fields: &[FormField], text: &str) -> Result<SheetImport, String> {
             // consumed by an earlier row.
             let key = (page - 1, label.clone());
             let occurrence = *taken.get(&key).unwrap_or(&0);
-            let all_for_label = || label_matches(fields, page - 1, &label);
-            let total = all_for_label().len();
-            let fillable_total = all_for_label().iter().filter(|f| exchangeable(f)).count();
+            let matches = label_index.get(&(page - 1, label.clone()));
+            let total = matches.map_or(0, |matches| matches.complete.len());
+            let fillable_total = matches.map_or(0, |matches| matches.fillable.len());
             let legacy = label_counts
                 .get(&(page - 1, label.clone()))
                 .copied()
                 .unwrap_or_default()
                 <= fillable_total;
-            let field = if legacy && fillable_total < total {
-                all_for_label()
-                    .into_iter()
-                    .filter(|f| exchangeable(f))
-                    .nth(occurrence)
-                    .or_else(|| all_for_label().into_iter().nth(occurrence))
+            let field_index = if legacy && fillable_total < total {
+                matches.and_then(|matches| {
+                    matches
+                        .fillable
+                        .get(occurrence)
+                        .or_else(|| matches.complete.get(occurrence))
+                        .copied()
+                })
             } else {
-                all_for_label().into_iter().nth(occurrence)
+                matches.and_then(|matches| matches.complete.get(occurrence).copied())
             };
-            if field.is_some() {
+            if field_index.is_some() {
                 taken.insert(key, occurrence + 1);
             }
-            field
+            field_index.map(|index| &fields[index])
         };
         let Some(field) = field else {
             let shown = if by_name { &name } else { &label };
@@ -618,23 +644,26 @@ pub fn import(fields: &[FormField], text: &str) -> Result<SheetImport, String> {
             });
             continue;
         }
-        let field_key = (page - 1, field.id);
-        if !seen_fields.insert(field_key) {
-            plan.unmatched.push(SheetProblem {
-                line: row.line,
-                detail: format!("page {page} · {shown} (more than one row)"),
-            });
-            continue;
-        }
         if by_name {
-            if seen_names.contains(&(page - 1, name.clone())) {
+            let key = (page - 1, name.clone());
+            if seen_names
+                .get(&key)
+                .is_some_and(|parent| *parent != field.id.field)
+            {
                 plan.unmatched.push(SheetProblem {
                     line: row.line,
                     detail: format!("page {page} · {name} (more than one row)"),
                 });
                 continue;
             }
-            seen_names.insert((page - 1, name.clone()));
+            seen_names.entry(key).or_insert(field.id.field);
+        }
+        if value_col >= row.cells.len() {
+            plan.invalid.push(SheetProblem {
+                line: row.line,
+                detail: format!("page {page} · {shown}: missing Value cell"),
+            });
+            continue;
         }
         let buttons = if matches!(field.spec.kind, FieldKind::Checkbox | FieldKind::Radio) {
             button_choices(fields, field)
@@ -643,6 +672,44 @@ pub fn import(fields: &[FormField], text: &str) -> Result<SheetImport, String> {
         };
         match field_value(field, &raw_cell(value_col), &buttons) {
             Ok(value) => {
+                if field.spec.kind != FieldKind::Radio {
+                    let parent = field.id.field;
+                    if conflicting_parents.contains(&parent) {
+                        plan.invalid.push(SheetProblem {
+                            line: row.line,
+                            detail: format!(
+                                "page {page} · {shown}: conflicting rows target the same field"
+                            ),
+                        });
+                        continue;
+                    }
+                    if let Some((first_problem, previous)) = parent_edits.get(&parent) {
+                        if previous == &value {
+                            continue;
+                        }
+                        plan.invalid.push(first_problem.clone());
+                        plan.invalid.push(SheetProblem {
+                            line: row.line,
+                            detail: format!(
+                                "page {page} · {shown}: conflicting rows target the same field"
+                            ),
+                        });
+                        conflicting_parents.insert(parent);
+                        continue;
+                    }
+                    let conflict = SheetProblem {
+                        line: row.line,
+                        detail: format!(
+                            "page {page} · {shown}: conflicting rows target the same field"
+                        ),
+                    };
+                    plan.values.push(FormValueEdit {
+                        id: field.id,
+                        value: value.clone(),
+                    });
+                    parent_edits.insert(parent, (conflict, value));
+                    continue;
+                }
                 // Radio widgets share one logical group value. Keep one edit
                 // per group, and prefer a real selected member over an
                 // unchanged Off row.
@@ -673,5 +740,7 @@ pub fn import(fields: &[FormField], text: &str) -> Result<SheetImport, String> {
             }),
         }
     }
+    plan.values
+        .retain(|edit| !conflicting_parents.contains(&edit.id.field));
     Ok(plan)
 }

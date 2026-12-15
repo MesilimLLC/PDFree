@@ -513,7 +513,12 @@ pub(super) fn run(
             queue.replace(Vec::new());
             document_id = open.document;
             source_path = open.path.clone().unwrap_or_default();
-            source_stamp = crate::digital_signatures::SourceStamp::read(&source_path).ok();
+            // When a bounded snapshot is available, both the cache key and
+            // MuPDF derive from exactly these bytes. If not, open the path
+            // without a revision-zero cache identity.
+            let source_snapshot =
+                crate::digital_signatures::SourceStamp::read_snapshot(&source_path).ok();
+            source_stamp = source_snapshot.as_ref().map(|(stamp, _)| stamp.clone());
             revision_zero_stamp = source_stamp.clone();
             session_password = open.password.clone();
             notes_queue.clear();
@@ -524,9 +529,12 @@ pub(super) fn run(
                     let path = path.to_str().ok_or_else(|| {
                         EngineError::InvalidDocument("Path is not valid Unicode".into())
                     })?;
-                    let mut doc = Document::open(path)
-                        .and_then(PdfDocument::try_from)
-                        .map_err(|e| EngineError::InvalidDocument(e.to_string()))?;
+                    let mut doc = if let Some((_, bytes)) = source_snapshot.as_ref() {
+                        PdfDocument::from_bytes(bytes)
+                    } else {
+                        Document::open(path).and_then(PdfDocument::try_from)
+                    }
+                    .map_err(|e| EngineError::InvalidDocument(e.to_string()))?;
                     if doc
                         .needs_password()
                         .map_err(|e| EngineError::InvalidDocument(e.to_string()))?
