@@ -1,4 +1,4 @@
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "linux"))]
 use pdf_engine::{EditCommand, Engine, Event, SecretPassword, SigningRequest, verify_signature};
 use std::{path::PathBuf, process::Command, time::Duration};
 use viewer_core::{FieldKind, FieldSpec, FormEdit, TextRect};
@@ -14,13 +14,14 @@ fn wait(e: &Engine, done: impl Fn(&Event) -> bool) -> Event {
     }
 }
 fn command(args: &[&str]) {
-    let output = Command::new(
-        std::env::var_os("PDFREE_OPENSSL")
-            .unwrap_or_else(|| "C:/Program Files/Git/usr/bin/openssl.exe".into()),
-    )
-    .args(args)
-    .output()
-    .unwrap();
+    let binary = std::env::var_os("PDFREE_OPENSSL").unwrap_or_else(|| {
+        if cfg!(windows) {
+            "C:/Program Files/Git/usr/bin/openssl.exe".into()
+        } else {
+            "openssl".into()
+        }
+    });
+    let output = Command::new(binary).args(args).output().unwrap();
     assert!(
         output.status.success(),
         "{}",
@@ -202,13 +203,14 @@ fn run(encrypted: bool) {
     };
     assert!(integrity.integrity_verified);
     assert!(!integrity.certificate_trust_evaluated);
+    #[cfg(target_os = "linux")]
+    assert_eq!(integrity.signer, "PDFree Test Signer");
     assert_eq!(std::fs::read(&unsigned).unwrap(), original);
     assert!(std::fs::read(&signed).unwrap().starts_with(&original));
-    assert!(
-        verify_signature(&signed, field.id.field, password)
-            .unwrap()
-            .integrity_verified
-    );
+    let verified = verify_signature(&signed, field.id.field, password).unwrap();
+    assert!(verified.integrity_verified);
+    #[cfg(target_os = "linux")]
+    assert_eq!(verified.signer, "PDFree Test Signer");
     // Independent cryptographic implementation, using byte ranges parsed from the PDF.
     let mut pdf = mupdf::Document::open(signed.to_str().unwrap())
         .and_then(mupdf::pdf::PdfDocument::try_from)

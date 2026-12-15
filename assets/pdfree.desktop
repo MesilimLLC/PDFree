@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=PDFree
+GenericName=PDF Reader and Editor
+Comment=Read and edit PDF documents
+Exec=pdfree %f
+TryExec=pdfree
+Icon=pdfree
+Terminal=false
+StartupNotify=true
+Categories=Office;Viewer;
+MimeType=application/pdf;

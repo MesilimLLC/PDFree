@@ -9,6 +9,401 @@ use slint::platform::{
 use std::{cell::RefCell, rc::Rc, time::Instant};
 
 #[test]
+fn deck_shortcut_returns_to_find_input() {
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window: MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer),
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(680., 480.));
+    ui.show().unwrap();
+    let state = Rc::new(RefCell::new(State::new(
+        Trace::new(Instant::now(), None).unwrap(),
+        false,
+    )));
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_action(move |action| {
+        callback
+            .borrow_mut()
+            .action(&weak.upgrade().unwrap(), action.as_str());
+    });
+    state
+        .borrow_mut()
+        .open(&ui, fixture("interactive-merge.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |_, ui| ui.get_ready());
+    ui.invoke_action("find".into());
+    press_key(&ui, "a".into());
+    assert_eq!(ui.get_search_query(), "a");
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Control.into(),
+    });
+    press_key(&ui, "k".into());
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
+    assert!(ui.get_deck_visible());
+    press_key(&ui, Key::Escape.into());
+    assert!(!ui.get_deck_visible());
+    assert!(ui.get_search_visible());
+    press_key(&ui, "b".into());
+    assert_eq!(ui.get_search_query(), "ab");
+}
+
+#[test]
+fn page_tools_keep_errors_local_and_clear_armed_note() {
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window: MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer),
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(680., 480.));
+    ui.show().unwrap();
+    let mut state = State::new(Trace::new(Instant::now(), None).unwrap(), false);
+    state.open(&ui, fixture("interactive-merge.pdf"));
+    wait(&mut state, &ui, |_, ui| ui.get_ready());
+    ui.set_file_message("Existing reader status".into());
+    state.action(&ui, "annotate-note");
+    assert!(ui.get_note_placement());
+    assert_eq!(ui.get_file_message(), "Existing reader status");
+    state.action(&ui, "page-tools");
+    assert!(ui.get_page_tools_visible());
+    assert!(!ui.get_note_placement());
+    assert!(ui.get_page_tools_message().is_empty());
+    ui.set_page_range("5000".into());
+    state.action(&ui, "rotate-left");
+    assert!(!ui.get_page_tools_message().is_empty());
+    assert_eq!(ui.get_file_message(), "Existing reader status");
+    state.action(&ui, "close-page-tools");
+    assert!(!ui.get_page_tools_visible());
+    assert!(ui.get_page_tools_message().is_empty());
+
+    for reduced in [false, true] {
+        ui.set_reduced_motion(reduced);
+        let generation = state.viewport.generation;
+        state.action(&ui, "annotate-note");
+        let rect = state.viewport.layout.pages[0];
+        state.page_point(&ui, 0, 30., 40.);
+        assert!(ui.get_note_visible());
+        assert!(ui.get_note_anchor_visible());
+        assert!((ui.get_note_anchor_x() - rect.x - 30.).abs() < 0.01);
+        assert!((ui.get_note_anchor_y() - rect.y - 40.).abs() < 0.01);
+        assert_eq!(state.viewport.generation, generation);
+        state.action(&ui, "cancel-note");
+        assert!(!ui.get_note_visible());
+        assert!(!ui.get_note_anchor_visible());
+        assert!(!ui.get_dirty_document());
+    }
+}
+
+#[test]
+fn first_field_starts_at_page_one_and_scan_result_keeps_its_scope() {
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window: MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer),
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180., 850.));
+    ui.show().unwrap();
+    let mut state = State::new(Trace::new(Instant::now(), None).unwrap(), false);
+    state.open(&ui, fixture("interactive-merge.pdf"));
+    wait(&mut state, &ui, |_, ui| ui.get_ready());
+    state.navigate(&ui, 1);
+    ui.set_form_mode(1);
+    state.action(&ui, "form-first");
+    wait(&mut state, &ui, |_, ui| ui.get_form_selected());
+    assert_eq!(ui.get_current_page_number(), 1);
+
+    let text_field = state
+        .forms
+        .records
+        .values()
+        .flatten()
+        .position(|field| field.editable && field.spec.kind.is_text())
+        .expect("fixture has an editable text field") as i32;
+    state.form_select(&ui, text_field);
+    let changed_text = "Saved before first-field navigation";
+    ui.set_form_value(changed_text.into());
+    state.navigate(&ui, 1);
+    state.action(&ui, "form-first");
+    // The dirty field must commit before the traversal starts: the window is
+    // busy and the viewport has not jumped to page one yet.
+    assert!(
+        ui.get_file_busy(),
+        "dirty field commit should start before first-field navigation"
+    );
+    assert_eq!(
+        state.viewport.reading_page, 1,
+        "viewport must not move until the commit completes"
+    );
+    wait(&mut state, &ui, |state, ui| {
+        !ui.get_file_busy()
+            && ui.get_current_page_number() == 1
+            && state
+                .forms
+                .records
+                .values()
+                .flatten()
+                .any(|field| field.value.text() == changed_text)
+    });
+
+    state.forms.detection_scope = Some("page 1".into());
+    ui.set_form_scan_scope(2);
+    state.form_event(
+        &ui,
+        &Event::DetectionDone {
+            document: state.document.document,
+            operation: state.editor.operation,
+            count: 0,
+            review_pages: Vec::new(),
+            cached_pages: 0,
+        },
+    );
+    assert_eq!(ui.get_detection_status(), "No new fields found · page 1.");
+    assert!(!ui.get_form_status().contains("No new fields"));
+}
+
+#[test]
+fn form_first_selects_a_field_from_an_uncached_page() {
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window: MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer),
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180., 850.));
+    ui.show().unwrap();
+    let mut state = State::new(Trace::new(Instant::now(), None).unwrap(), false);
+    state.open(&ui, fixture("interactive-merge.pdf"));
+    wait(&mut state, &ui, |_, ui| ui.get_ready());
+    assert!(!ui.get_file_busy());
+    assert!(ui.get_page_count() > 1);
+
+    ui.set_form_mode(1);
+    state.form_refresh(&ui, &[0]);
+    wait(&mut state, &ui, |state, _| {
+        state
+            .forms
+            .records
+            .get(&0)
+            .is_some_and(|fields| !fields.is_empty())
+    });
+    let mut later_field = state.forms.records[&0][0].clone();
+    // Use a 20-page document with only its first three pages cached, then put
+    // the first field on page six to exercise multiple async continuations.
+    ui.set_form_mode(0);
+    state.open(&ui, fixture("office.pdf"));
+    wait(&mut state, &ui, |_, ui| {
+        ui.get_ready() && ui.get_page_count() == 20
+    });
+    ui.set_form_mode(1);
+    later_field.id.page = 5;
+    later_field.spec.page = 5;
+    state.forms.records.clear();
+    for page in 0..3 {
+        state.forms.records.insert(page, Vec::new());
+    }
+    state.action(&ui, "form-first");
+    for page in 3..5 {
+        state.form_refresh(&ui, &[page]);
+        wait(&mut state, &ui, |state, _| {
+            state.forms.records.contains_key(&page)
+        });
+    }
+    // The uncached traversal must move the viewport to the page holding the
+    // next field before that page's records arrive.
+    assert_eq!(
+        state.viewport.reading_page, 5,
+        "first-field traversal should navigate to page six"
+    );
+    state.form_refresh(&ui, &[5]);
+    let last_page_forms = Event::Forms {
+        document: state.document.document,
+        revision: state.editor.revision,
+        page: 5,
+        fields: vec![later_field.clone()],
+    };
+    assert!(state.form_event(&ui, &last_page_forms));
+
+    assert!(ui.get_form_selected());
+    assert_eq!(
+        state.viewport.reading_page, 5,
+        "first field should be selected on page six"
+    );
+    assert_eq!(ui.get_form_name().as_str(), later_field.spec.name.as_str());
+}
+
+#[test]
+fn motion_settings_route_from_deck_and_obey_windows() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window,
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(680., 480.));
+    ui.show().unwrap();
+    let mut state = State::new(Trace::new(Instant::now(), None).unwrap(), false);
+    state.action(&ui, "command-deck");
+    state.update_deck(&ui, "motion settings");
+    assert!(ui.get_deck_rows().row_data(0).unwrap().available);
+    let action = state.accept_deck(&ui, 0).unwrap();
+    assert_eq!(action, "motion-settings");
+    state.action(&ui, action);
+    assert!(ui.get_motion_settings_visible());
+    assert!(!ui.get_deck_visible());
+    state.action(&ui, "toggle-theme");
+    assert!(!ui.get_dark_mode(), "modal blocks background actions");
+
+    ui.set_reduced_motion(false);
+    assert!(ui.get_step_motion());
+    ui.set_motion_mode(1);
+    assert!(!ui.get_step_motion());
+    ui.set_motion_mode(2);
+    assert!(!ui.get_step_motion());
+    ui.set_motion_mode(0);
+    assert!(ui.get_step_motion());
+    ui.set_reduced_motion(true);
+    assert!(!ui.get_step_motion());
+    press_key(&ui, Key::Escape.into());
+    assert!(!ui.get_motion_settings_visible());
+    assert!(ui.get_help_title().is_empty());
+}
+
+#[test]
+fn stepped_zoom_commits_before_preview_and_cancels_without_queueing() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window,
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180., 850.));
+    ui.show().unwrap();
+    ui.set_reduced_motion(false);
+    let mut state = State::new(Trace::new(Instant::now(), None).unwrap(), false);
+    state.open(&ui, fixture("thousand.pdf"));
+    wait(&mut state, &ui, |state, ui| {
+        ui.get_ready()
+            && motion::ZoomSnapshot::capture(ui, &state.viewport.layout, 0, ui.get_document_width())
+                .is_some()
+    });
+    let before = state.viewport.zoom;
+    let generation = state.viewport.generation;
+    state.action(&ui, "zoom-in");
+    assert_eq!(state.viewport.zoom, before * 1.25);
+    assert_eq!(ui.get_zoom_percent(), (before * 125.).round() as i32);
+    assert!(state.viewport.generation > generation);
+    assert!(ui.get_zoom_preview_active());
+    assert!((1..=24).contains(&ui.get_zoom_preview_tiles().row_count()));
+    wait(&mut state, &ui, |state, ui| {
+        motion::ZoomSnapshot::capture(ui, &state.viewport.layout, 0, ui.get_document_width())
+            .is_some()
+    });
+    state.action(&ui, "zoom-out");
+    assert!((state.viewport.zoom - before).abs() < 0.001);
+    assert!(
+        !ui.get_zoom_preview_active(),
+        "zoom-out must not paint a clipped snapshot over newly revealed areas"
+    );
+
+    wait(&mut state, &ui, |state, ui| {
+        motion::ZoomSnapshot::capture(ui, &state.viewport.layout, 0, ui.get_document_width())
+            .is_some()
+    });
+    let real_tiles = ui.get_tiles();
+    let tile = real_tiles.row_data(0).unwrap();
+    ui.set_tiles(ModelRc::new(VecModel::from(vec![tile; 25])));
+    assert!(
+        motion::ZoomSnapshot::capture(&ui, &state.viewport.layout, 0, ui.get_document_width())
+            .is_none()
+    );
+    ui.set_tiles(real_tiles);
+    state.action(&ui, "zoom-in");
+    assert!(ui.get_zoom_preview_active());
+    state.reader_pointer(&ui, 30., 30., 0);
+    assert!(!ui.get_zoom_preview_active());
+    assert_eq!(ui.get_zoom_preview_tiles().row_count(), 0);
+
+    state.reader_pointer(&ui, 0., 0., 3);
+    ui.set_motion_mode(1);
+    state.action(&ui, "zoom-out");
+    assert!(!ui.get_zoom_preview_active());
+    ui.set_motion_mode(0);
+    wait(&mut state, &ui, |state, ui| {
+        motion::ZoomSnapshot::capture(ui, &state.viewport.layout, 0, ui.get_document_width())
+            .is_some()
+    });
+    state.action(&ui, "zoom-in");
+    assert!(ui.get_zoom_preview_active());
+    state.unload(&ui);
+    assert!(!ui.get_zoom_preview_active());
+    assert_eq!(ui.get_zoom_preview_tiles().row_count(), 0);
+}
+
+#[test]
+fn scroll_refresh_reuses_layout_and_keeps_visible_tiles_current() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window,
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    let mut viewport = crate::app::ViewportManager::new();
+    viewport.sizes = vec![viewer_core::PageSize::new(612., 792.); 1_000];
+    let mut view = viewer_core::Viewport {
+        width: 1180.,
+        height: 850.,
+        scroll_x: 0.,
+        scroll_y: 0.,
+        zoom: 1.,
+        dpi: 1.,
+    };
+    assert!(viewport.refresh_layout(&ui, &view));
+    let allocation = viewport.layout.pages.as_ptr();
+    let generation = viewport.generation;
+
+    view.scroll_y = viewport.layout.pages[742].y;
+    assert!(viewport.refresh_layout(&ui, &view));
+    assert_eq!(viewport.layout.pages.as_ptr(), allocation);
+    assert_eq!(viewport.generation, generation);
+    assert_eq!(*viewport.layout.visible_pages(view).start(), 742);
+    assert!(
+        viewport
+            .layout
+            .requests(1, viewport.generation, view, 0)
+            .iter()
+            .any(|request| request.key.page == 742 && request.generation == generation)
+    );
+    assert!(!viewport.refresh_layout(&ui, &view));
+
+    viewport.sizes[742] = viewer_core::PageSize::new(612., 900.);
+    viewport.dirty = true;
+    assert!(viewport.refresh_layout(&ui, &view));
+    assert_eq!(viewport.generation, generation);
+    assert_eq!(viewport.layout.pages[742].height, 1200.);
+
+    view.width += 20.;
+    assert!(viewport.refresh_layout(&ui, &view));
+    assert_eq!(viewport.generation, generation);
+
+    view.dpi = 1.25;
+    assert!(viewport.refresh_layout(&ui, &view));
+    assert_eq!(viewport.generation, generation);
+
+    viewport.zoom = 1.25;
+    view.zoom = 1.25;
+    assert!(viewport.refresh_layout(&ui, &view));
+    assert!(viewport.generation > generation);
+}
+
+#[test]
 fn forms_drawing_filling_and_type_conversion_use_native_history() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -1140,8 +1535,14 @@ fn detect_fields_on_flat_printed_form_are_shown_and_fillable() {
     let second = state.borrow().editor.printed[0].clone();
     assert!(second.exists(), "second print copy missing: {second:?}");
     assert_ne!(second, first, "print copies must not reuse leftover names");
-    let _ = std::fs::remove_file(first);
-    let _ = std::fs::remove_file(second);
+    let _ = std::fs::remove_file(&first);
+    let _ = std::fs::remove_file(&second);
+    #[cfg(target_os = "linux")]
+    {
+        let _ = std::fs::remove_dir(first.parent().unwrap());
+        let _ = std::fs::remove_dir(second.parent().unwrap());
+        state.borrow_mut().editor.print_directory = None;
+    }
 }
 
 #[test]
@@ -1184,18 +1585,20 @@ fn detect_fields_on_operating_agreement_selected_pages_are_shown() {
     wait(&mut state.borrow_mut(), &ui, |_, u| {
         !u.get_file_busy()
             && !u.get_form_detecting()
-            && u.get_form_status().starts_with("No new fields found")
+            && u.get_detection_status().starts_with("No new fields found")
     });
     // Now select all seven pages and detect the printed blanks.
     ui.set_form_scan_pages("1-7".into());
     ui.invoke_action("form-detect".into());
     wait(&mut state.borrow_mut(), &ui, |_, u| {
-        !u.get_file_busy() && !u.get_form_detecting() && u.get_form_status().starts_with("Created ")
+        !u.get_file_busy()
+            && !u.get_form_detecting()
+            && u.get_detection_status().starts_with("Created ")
     });
     assert!(
-        ui.get_form_status().starts_with("Created 14 fields"),
+        ui.get_detection_status().starts_with("Created 14 fields"),
         "the selected page range must add the printed blanks: {}",
-        ui.get_form_status()
+        ui.get_detection_status()
     );
     assert_eq!(ui.get_form_scan_scope(), 1);
     assert_eq!(ui.get_form_scan_pages().as_str(), "1-7");
@@ -1269,12 +1672,12 @@ fn reopening_the_same_file_reuses_detection_cache() {
     wait(&mut state.borrow_mut(), &ui, |_, u| {
         !u.get_file_busy()
             && !u.get_form_detecting()
-            && u.get_form_status().starts_with("No new fields found")
+            && u.get_detection_status().starts_with("No new fields found")
     });
     assert!(
-        !ui.get_form_status().contains("Reused cached"),
+        !ui.get_detection_status().contains("Reused cached"),
         "{}: the first run must not use the cache",
-        ui.get_form_status()
+        ui.get_detection_status()
     );
     state.borrow_mut().open(&ui, path);
     wait(&mut state.borrow_mut(), &ui, |_, u| u.get_ready());
@@ -1283,13 +1686,13 @@ fn reopening_the_same_file_reuses_detection_cache() {
     wait(&mut state.borrow_mut(), &ui, |_, u| {
         !u.get_file_busy()
             && !u.get_form_detecting()
-            && u.get_form_status().contains("Reused cached results")
+            && u.get_detection_status().contains("Reused cached results")
     });
     assert!(
-        ui.get_form_status()
+        ui.get_detection_status()
             .contains("no page recognition was needed"),
         "{}",
-        ui.get_form_status()
+        ui.get_detection_status()
     );
 }
 
@@ -1787,10 +2190,12 @@ fn undo_and_redo_of_page_changes_keep_the_scrolled_view() {
     wait(&mut state.borrow_mut(), &ui, |_, u| {
         u.get_ready() && u.get_page_count() == 20
     });
-    let position = slint::LogicalPosition::new(
-        1180. - ui.get_view_width() / 2.,
-        850. - 32. - ui.get_view_height() / 2.,
-    );
+    let position = || {
+        slint::LogicalPosition::new(
+            ui.get_view_x() + ui.get_view_width() / 2.,
+            ui.get_view_y() + ui.get_view_height() / 2.,
+        )
+    };
 
     // Insert a page after the last page, then move away from it. The change
     // is below the view, so undo and redo must keep the exact scroll.
@@ -1800,9 +2205,10 @@ fn undo_and_redo_of_page_changes_keep_the_scrolled_view() {
     assert_eq!(ui.get_page_count(), 21);
     state.borrow_mut().navigate(&ui, 10);
     state.borrow_mut().tick(&ui);
+    settle_view(&state, &ui, &window, &mut buffer);
     let insert_top = ui.get_scroll_y();
     ui.window().dispatch_event(WindowEvent::PointerScrolled {
-        position,
+        position: position(),
         delta_x: 0.,
         delta_y: -180.,
     });
@@ -1848,11 +2254,13 @@ fn undo_and_redo_of_page_changes_keep_the_scrolled_view() {
     state.borrow_mut().action(&ui, "delete-pages");
     edit_action(&state, &ui, "confirm-delete-pages");
     assert_eq!(ui.get_page_count(), 20);
+    state.borrow_mut().action(&ui, "close-page-tools");
     state.borrow_mut().navigate(&ui, 10);
     state.borrow_mut().tick(&ui);
+    settle_view(&state, &ui, &window, &mut buffer);
     let delete_top = ui.get_scroll_y();
     ui.window().dispatch_event(WindowEvent::PointerScrolled {
-        position,
+        position: position(),
         delta_x: 0.,
         delta_y: -180.,
     });
@@ -2645,9 +3053,17 @@ fn editing_flows(state: &Rc<RefCell<State>>, ui: &AppWindow, window: &Rc<Minimal
     assert!(!ui.get_pending_open());
     state.borrow_mut().action(ui, "page-tools");
     assert!(ui.get_page_tools_visible());
+    ui.set_motion_settings_visible(true);
+    ui.set_help_title("Motion settings".into());
     assert!(!state.borrow_mut().request_close(ui));
     assert!(ui.get_pending_open() && ui.get_pending_close());
     assert!(!ui.get_page_tools_visible());
+    assert!(!ui.get_motion_settings_visible());
+    assert!(ui.get_help_title().is_empty());
+    state.borrow_mut().action(ui, "pending-cancel");
+    assert!(!ui.get_pending_open() && ui.get_dirty_document());
+    assert!(!state.borrow_mut().request_close(ui));
+    assert!(ui.get_pending_open() && ui.get_pending_close());
     state.borrow_mut().action(ui, "pending-save");
     wait(&mut state.borrow_mut(), ui, |_, ui| {
         !ui.get_file_busy() && !ui.get_pending_open()
@@ -2675,6 +3091,10 @@ fn editing_flows(state: &Rc<RefCell<State>>, ui: &AppWindow, window: &Rc<Minimal
     edit_action(state, ui, "blank-page");
     assert_eq!(ui.get_page_count(), 21);
     assert_eq!(ui.get_page_entry(), "2");
+    assert!(
+        ui.get_page_tools_message()
+            .contains("Close Manage pages, then press Ctrl+S")
+    );
     state.borrow_mut().action(ui, "page-tools");
     ui.set_page_range("2".into());
     edit_action(state, ui, "rotate-right");
@@ -2691,7 +3111,10 @@ fn editing_flows(state: &Rc<RefCell<State>>, ui: &AppWindow, window: &Rc<Minimal
     assert!(ui.get_delete_pages_preview().is_empty());
     ui.set_page_range("1-21".into());
     state.borrow_mut().action(ui, "delete-pages");
-    assert!(ui.get_file_message().contains("Keep at least one page"));
+    assert!(
+        ui.get_page_tools_message()
+            .contains("Keep at least one page")
+    );
     ui.set_page_range("3,3".into());
     state.borrow_mut().action(ui, "delete-pages");
     assert_eq!(ui.get_delete_pages_preview(), "3");

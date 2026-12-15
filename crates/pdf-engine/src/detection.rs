@@ -20,6 +20,54 @@ type Result<T> = std::result::Result<T, String>;
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
+struct OcrRuntime {
+    executable: PathBuf,
+    tessdata: Option<PathBuf>,
+}
+
+fn ocr_runtime() -> Result<OcrRuntime> {
+    let executable_dir = std::env::current_exe()
+        .map_err(err)?
+        .parent()
+        .ok_or("Missing executable folder")?
+        .join("ocr");
+    let configured_dir = std::env::var_os("PDFREE_OCR_DIR").map(PathBuf::from);
+
+    #[cfg(windows)]
+    {
+        let dir = configured_dir.unwrap_or(executable_dir);
+        let executable = dir.join("tesseract.exe");
+        let tessdata = dir.join("tessdata");
+        if !executable.is_file() || !tessdata.join("eng.traineddata").is_file() {
+            return Err("Offline English OCR is unavailable. Use the complete portable package, or place fields manually.".into());
+        }
+        Ok(OcrRuntime {
+            executable,
+            tessdata: Some(tessdata),
+        })
+    }
+
+    #[cfg(not(windows))]
+    {
+        let dir = configured_dir.unwrap_or(executable_dir);
+        let tessdata = dir.join("tessdata");
+        let tessdata = tessdata
+            .join("eng.traineddata")
+            .is_file()
+            .then(|| dir.join("tessdata"));
+        let packaged_executable = dir.join("tesseract");
+        let executable = if packaged_executable.is_file() {
+            packaged_executable
+        } else {
+            PathBuf::from("tesseract")
+        };
+        Ok(OcrRuntime {
+            executable,
+            tessdata,
+        })
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Word {
     text: String,
@@ -499,7 +547,15 @@ impl Scratch {
                     .map_err(err)?
                     .as_nanos()
             ));
-            match fs::create_dir(&path) {
+            let builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            let builder = {
+                use std::os::unix::fs::DirBuilderExt;
+                let mut builder = builder;
+                builder.mode(0o700);
+                builder
+            };
+            match builder.create(&path) {
                 Ok(()) => return Ok(Self(path)),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(err(e)),
@@ -513,19 +569,18 @@ impl Drop for Scratch {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
+#[cfg(all(test, unix))]
+#[test]
+fn ocr_scratch_directories_are_private_at_creation() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = Scratch::new().unwrap();
+    let mode = fs::metadata(&scratch.0).unwrap().permissions().mode();
+    assert_eq!(mode & 0o077, 0);
+}
+
 fn ocr(input: &PageInput, factor: u32, psm: &str, cancel: &AtomicBool) -> Result<Vec<Word>> {
-    let exe_dir = std::env::current_exe()
-        .map_err(err)?
-        .parent()
-        .ok_or("Missing executable folder")?
-        .join("ocr");
-    let dir = std::env::var_os("PDFREE_OCR_DIR")
-        .map(PathBuf::from)
-        .unwrap_or(exe_dir);
-    let exe = dir.join("tesseract.exe");
-    if !exe.is_file() || !dir.join("tessdata/eng.traineddata").is_file() {
-        return Err("Offline English OCR is unavailable. Use the complete portable package, or place fields manually.".into());
-    }
+    let runtime = ocr_runtime()?;
     let scratch = Scratch::new()?;
     let image = scratch.0.join("page.png");
     let output = scratch.0.join("result");
@@ -554,7 +609,7 @@ fn ocr(input: &PageInput, factor: u32, psm: &str, cancel: &AtomicBool) -> Result
     }
     let stdout = File::create(scratch.0.join("stdout")).map_err(err)?;
     let stderr = File::create(scratch.0.join("stderr")).map_err(err)?;
-    let mut cmd = Command::new(exe);
+    let mut cmd = Command::new(runtime.executable);
     cmd.arg(&image)
         .arg(&output)
         .args([
@@ -564,14 +619,15 @@ fn ocr(input: &PageInput, factor: u32, psm: &str, cancel: &AtomicBool) -> Result
             psm,
             "--dpi",
             &((input.scale * 72. / factor as f32).round() as u32).to_string(),
-            "--tessdata-dir",
         ])
-        .arg(dir.join("tessdata"))
-        .arg("tsv")
         .env("OMP_THREAD_LIMIT", "1")
         .stdin(Stdio::null())
         .stdout(stdout)
         .stderr(stderr);
+    if let Some(tessdata) = runtime.tessdata {
+        cmd.arg("--tessdata-dir").arg(tessdata);
+    }
+    cmd.arg("tsv");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

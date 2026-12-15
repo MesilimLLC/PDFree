@@ -1,13 +1,54 @@
 //! Persisted UI preferences: sidebar visibility/widths and colour scheme.
-//! Stored as JSON under `%LOCALAPPDATA%\PDFree\ui-settings.json` (falling back
-//! to the current directory when LOCALAPPDATA is unset). Failures to read or
-//! write are ignored so a read-only profile never blocks the viewer.
+//! Stored as JSON in the platform's user configuration directory. Failures to
+//! read or write are ignored so a read-only profile never blocks the viewer.
 
 use crate::{AppWindow, DeckRow};
 use slint::{Model, ModelRc, SharedString, VecModel};
 
 const RECENT_LIMIT: usize = 10;
 use std::path::PathBuf;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum MotionMode {
+    #[default]
+    FollowSystem,
+    Interface,
+    Off,
+}
+
+impl MotionMode {
+    fn from_value(value: Option<&str>) -> Self {
+        match value {
+            Some("interface") => Self::Interface,
+            Some("off") => Self::Off,
+            _ => Self::FollowSystem,
+        }
+    }
+
+    fn value(self) -> &'static str {
+        match self {
+            Self::FollowSystem => "follow-system",
+            Self::Interface => "interface",
+            Self::Off => "off",
+        }
+    }
+
+    fn index(self) -> i32 {
+        match self {
+            Self::FollowSystem => 0,
+            Self::Interface => 1,
+            Self::Off => 2,
+        }
+    }
+
+    fn from_index(index: i32) -> Self {
+        match index {
+            1 => Self::Interface,
+            2 => Self::Off,
+            _ => Self::FollowSystem,
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct UiSettings {
@@ -17,6 +58,7 @@ pub struct UiSettings {
     pub bookmarks_width: f32,
     pub form_width: f32,
     pub dark_mode: bool,
+    pub motion_mode: MotionMode,
     pub high_contrast: bool,
     pub locale: String,
     pub recents_enabled: bool,
@@ -32,6 +74,7 @@ impl Default for UiSettings {
             bookmarks_width: 230.0,
             form_width: 300.0,
             dark_mode: false,
+            motion_mode: MotionMode::FollowSystem,
             high_contrast: false,
             locale: "en-US".into(),
             recents_enabled: false,
@@ -40,15 +83,47 @@ impl Default for UiSettings {
     }
 }
 
-fn settings_path() -> PathBuf {
+fn settings_path() -> Option<PathBuf> {
+    #[cfg(windows)]
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("PDFree").join("ui-settings.json")
+        .or_else(|| std::env::current_dir().ok())?;
+    #[cfg(target_os = "linux")]
+    let base = linux_config_home(
+        std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    )?;
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_dir().ok())?;
+    #[cfg(windows)]
+    let app_dir = "PDFree";
+    #[cfg(not(windows))]
+    let app_dir = "pdfree";
+    Some(base.join(app_dir).join("ui-settings.json"))
+}
+
+#[cfg(target_os = "linux")]
+fn linux_config_home(
+    xdg_config_home: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+    xdg_config_home
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| {
+            home.map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .map(|path| path.join(".config"))
+        })
 }
 
 pub fn load() -> UiSettings {
-    let Ok(text) = std::fs::read_to_string(settings_path()) else {
+    let Some(path) = settings_path() else {
+        return UiSettings::default();
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
         return UiSettings::default();
     };
     decode(&text)
@@ -59,6 +134,11 @@ fn decode(text: &str) -> UiSettings {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
         return defaults;
     };
+    decode_value(&value)
+}
+
+fn decode_value(value: &serde_json::Value) -> UiSettings {
+    let defaults = UiSettings::default();
     let number = |key: &str, fallback: f32| {
         value
             .get(key)
@@ -79,6 +159,7 @@ fn decode(text: &str) -> UiSettings {
         bookmarks_width: number("bookmarks_width", defaults.bookmarks_width).clamp(160.0, 420.0),
         form_width: number("form_width", defaults.form_width).clamp(240.0, 480.0),
         dark_mode: flag("dark_mode", defaults.dark_mode),
+        motion_mode: MotionMode::from_value(value.get("motion_mode").and_then(|v| v.as_str())),
         high_contrast: flag("high_contrast", defaults.high_contrast),
         locale: value
             .get("locale")
@@ -108,23 +189,29 @@ fn decode(text: &str) -> UiSettings {
 }
 
 pub fn save(settings: &UiSettings) {
-    let path = settings_path();
+    let Some(path) = settings_path() else {
+        return;
+    };
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let value = serde_json::json!({
+    let _ = std::fs::write(&path, encode(settings).to_string());
+}
+
+fn encode(settings: &UiSettings) -> serde_json::Value {
+    serde_json::json!({
         "sidebar_visible": settings.sidebar_visible,
         "bookmarks_visible": settings.bookmarks_visible,
         "sidebar_width": settings.sidebar_width,
         "bookmarks_width": settings.bookmarks_width,
         "form_width": settings.form_width,
         "dark_mode": settings.dark_mode,
+        "motion_mode": settings.motion_mode.value(),
         "high_contrast": settings.high_contrast,
         "locale": settings.locale,
         "recents_enabled": settings.recents_enabled,
         "recent_paths": settings.recent_paths,
-    });
-    let _ = std::fs::write(&path, value.to_string());
+    })
 }
 
 pub fn apply(ui: &AppWindow, settings: &UiSettings) {
@@ -134,6 +221,7 @@ pub fn apply(ui: &AppWindow, settings: &UiSettings) {
     ui.set_bookmarks_width(settings.bookmarks_width);
     ui.set_form_width(settings.form_width);
     ui.set_dark_mode(settings.dark_mode);
+    ui.set_motion_mode(settings.motion_mode.index());
     ui.set_high_contrast(settings.high_contrast);
     let locale = viewer_core::Locale::from_code(&settings.locale);
     ui.set_form_locale(
@@ -162,6 +250,7 @@ pub fn snapshot(ui: &AppWindow) -> UiSettings {
         bookmarks_width: ui.get_bookmarks_width(),
         form_width: ui.get_form_width(),
         dark_mode: ui.get_dark_mode(),
+        motion_mode: MotionMode::from_index(ui.get_motion_mode()),
         high_contrast: ui.get_high_contrast(),
         locale: crate::i18n::locale_for_index(ui.get_form_locale())
             .code()
@@ -245,6 +334,37 @@ pub fn remember(ui: &AppWindow, path: &std::path::Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn motion_preferences_round_trip() {
+        for motion_mode in [
+            MotionMode::FollowSystem,
+            MotionMode::Interface,
+            MotionMode::Off,
+        ] {
+            let settings = UiSettings {
+                motion_mode,
+                ..UiSettings::default()
+            };
+            assert_eq!(decode_value(&encode(&settings)).motion_mode, motion_mode);
+            assert_eq!(MotionMode::from_index(motion_mode.index()), motion_mode);
+        }
+        assert_eq!(
+            decode(r#"{"motion_mode":"windows"}"#).motion_mode,
+            MotionMode::FollowSystem
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_config_home_requires_absolute_paths() {
+        use std::ffi::OsStr;
+        assert_eq!(
+            linux_config_home(Some(OsStr::new("relative")), Some(OsStr::new("/home/test"))),
+            Some(PathBuf::from("/home/test/.config"))
+        );
+        assert_eq!(linux_config_home(None, None), None);
+    }
 
     #[test]
     fn malformed_values_fall_back_or_clamp() {
