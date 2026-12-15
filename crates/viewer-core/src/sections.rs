@@ -10,6 +10,7 @@ use crate::{TextRect, names};
 
 /// Separates a row or section from a column in a table label.
 pub const SEPARATOR: &str = " · ";
+const TABLE_ROW_TOLERANCE: f32 = 3.0;
 
 /// Join a row or section with a column.
 pub fn label(section: &str, column: &str) -> String {
@@ -47,6 +48,35 @@ fn area(r: TextRect) -> f32 {
     (r.right - r.left).max(0.) * (r.bottom - r.top).max(0.)
 }
 
+fn horizontal_gap(a: TextRect, b: TextRect) -> f32 {
+    (a.left - b.right).max(b.left - a.right).max(0.)
+}
+
+fn vertical_gap(a: TextRect, b: TextRect) -> f32 {
+    (a.top - b.bottom).max(b.top - a.bottom).max(0.)
+}
+
+fn numbered_section(section: &str) -> Option<(&str, u32)> {
+    let (prefix, number) = section.rsplit_once(' ')?;
+    (!prefix.is_empty())
+        .then(|| number.parse().ok().map(|number| (prefix, number)))
+        .flatten()
+}
+
+fn sequence_resets(current: &str, candidate: &str, downward: bool) -> bool {
+    let (Some((current_prefix, current_number)), Some((candidate_prefix, candidate_number))) =
+        (numbered_section(current), numbered_section(candidate))
+    else {
+        return false;
+    };
+    !current_prefix.eq_ignore_ascii_case(candidate_prefix)
+        || if downward {
+            candidate_number < current_number
+        } else {
+            candidate_number > current_number
+        }
+}
+
 /// Copy the selected field into the other rows of its table where that row
 /// does not yet have a field for the same column. The row anchor is the
 /// highest field in a row, so a field keeps its vertical offset in the row.
@@ -60,88 +90,144 @@ pub fn repeated(fields: &[FormField], selected: &FieldSpec, used: &[String]) -> 
         return Vec::new();
     }
     let on_page = |field: &&FormField| field.spec.page == selected.page;
+    let height = selected.rect.bottom - selected.rect.top;
+    // Seed from fields in the selected logical row. Their rectangles can be
+    // vertically offset (for example, a multiline row), so top equality is
+    // too strict. Keep the row horizontally connected to the selected cell
+    // to avoid pulling in a side-by-side table with the same section label.
+    let row_vertical_gap = (height * 2.).max(TABLE_ROW_TOLERANCE * 12.);
+    let row_horizontal_gap = (height * 4.).max(TABLE_ROW_TOLERANCE * 24.);
+    let mut selected_row: Vec<&FormField> = Vec::new();
+    let mut row_rects = vec![selected.rect];
+    loop {
+        let mut added = false;
+        for field in fields.iter().filter(on_page) {
+            if selected_row.iter().any(|member| member.id == field.id)
+                || !split(&field.spec.label)
+                    .is_some_and(|(field_section, _)| field_section == section)
+                || vertical_gap(field.spec.rect, selected.rect) > row_vertical_gap
+                || !row_rects
+                    .iter()
+                    .any(|rect| horizontal_gap(*rect, field.spec.rect) <= row_horizontal_gap)
+            {
+                continue;
+            }
+            row_rects.push(field.spec.rect);
+            selected_row.push(field);
+            added = true;
+        }
+        if !added {
+            break;
+        }
+    }
+    let mut table_left = selected.rect.left;
+    let mut table_right = selected.rect.right;
+    let mut table_top = selected.rect.top;
+    let mut table_bottom = selected.rect.bottom;
+    for field in &selected_row {
+        table_left = table_left.min(field.spec.rect.left);
+        table_right = table_right.max(field.spec.rect.right);
+        table_top = table_top.min(field.spec.rect.top);
+        table_bottom = table_bottom.max(field.spec.rect.bottom);
+    }
+    let selected_anchor = selected_row
+        .iter()
+        .filter_map(|field| {
+            let (field_section, _) = split(&field.spec.label)?;
+            (field_section == section).then_some(field.spec.rect.top)
+        })
+        .min_by(f32::total_cmp)
+        .unwrap_or(selected.rect.top);
+    let offset = selected.rect.top - selected_anchor;
+    let row_gap = (height * 3.).max(TABLE_ROW_TOLERANCE * 12.);
+    let mut top_section = section.to_string();
+    loop {
+        let next = fields
+            .iter()
+            .filter(on_page)
+            .filter(|field| {
+                split(&field.spec.label).is_some()
+                    && field.spec.rect.right > table_left
+                    && field.spec.rect.left < table_right
+                    && field.spec.rect.top < table_top
+                    && field.spec.rect.bottom >= table_top - row_gap
+            })
+            .max_by(|a, b| a.spec.rect.bottom.total_cmp(&b.spec.rect.bottom));
+        let Some(field) = next else { break };
+        let (candidate_section, _) = split(&field.spec.label).unwrap();
+        if sequence_resets(&top_section, candidate_section, false) {
+            break;
+        }
+        let pair = split(&field.spec.label).unwrap();
+        let repeated_pair = fields.iter().filter(on_page).any(|existing| {
+            existing.spec.rect.right > table_left
+                && existing.spec.rect.left < table_right
+                && existing.spec.rect.bottom > table_top
+                && existing.spec.rect.top < table_bottom
+                && split(&existing.spec.label) == Some(pair)
+        });
+        if repeated_pair {
+            break;
+        }
+        if field.spec.rect.top < table_top {
+            table_top = field.spec.rect.top;
+            top_section = candidate_section.to_string();
+        }
+    }
+    let mut bottom_section = section.to_string();
+    loop {
+        let next = fields
+            .iter()
+            .filter(on_page)
+            .filter(|field| {
+                split(&field.spec.label).is_some()
+                    && field.spec.rect.right > table_left
+                    && field.spec.rect.left < table_right
+                    && field.spec.rect.bottom > table_bottom
+                    && field.spec.rect.top <= table_bottom + row_gap
+            })
+            .min_by(|a, b| a.spec.rect.top.total_cmp(&b.spec.rect.top));
+        let Some(field) = next else { break };
+        let (candidate_section, _) = split(&field.spec.label).unwrap();
+        if sequence_resets(&bottom_section, candidate_section, true) {
+            break;
+        }
+        let pair = split(&field.spec.label).unwrap();
+        let repeated_pair = fields.iter().filter(on_page).any(|existing| {
+            existing.spec.rect.right > table_left
+                && existing.spec.rect.left < table_right
+                && existing.spec.rect.bottom > table_top
+                && existing.spec.rect.top < table_bottom
+                && split(&existing.spec.label) == Some(pair)
+        });
+        if repeated_pair {
+            break;
+        }
+        if field.spec.rect.bottom > table_bottom {
+            table_bottom = field.spec.rect.bottom;
+            bottom_section = candidate_section.to_string();
+        }
+    }
+    let in_table = |field: &&FormField| {
+        on_page(field)
+            && field.spec.rect.right > table_left
+            && field.spec.rect.left < table_right
+            && field.spec.rect.bottom > table_top
+            && field.spec.rect.top < table_bottom
+    };
     let anchor = |wanted: &str| {
         fields
             .iter()
-            .filter(on_page)
+            .filter(in_table)
             .filter_map(|field| {
                 let (field_section, _) = split(&field.spec.label)?;
                 (field_section == wanted).then_some(field.spec.rect.top)
             })
             .min_by(f32::total_cmp)
     };
-    let Some(selected_anchor) = anchor(section) else {
-        return Vec::new();
-    };
-    let offset = selected.rect.top - selected_anchor;
-    let height = selected.rect.bottom - selected.rect.top;
-    // Keep a copy inside the selected table. Two tables on one page can use
-    // the same member names, and those names alone do not identify a table.
-    // Start with the selected row, then grow through nearby rows that overlap
-    // its horizontal span. Another table below with the same x-ranges but a
-    // separate vertical gap is not part of this table.
-    let (table_left, table_right) = fields
-        .iter()
-        .filter(on_page)
-        .filter(|field| {
-            split(&field.spec.label).is_some_and(|(field_section, _)| field_section == section)
-        })
-        .fold(
-            (f32::INFINITY, f32::NEG_INFINITY),
-            |(left, right), field| {
-                (
-                    left.min(field.spec.rect.left),
-                    right.max(field.spec.rect.right),
-                )
-            },
-        );
-    let mut table_top = fields
-        .iter()
-        .filter(on_page)
-        .filter(|field| {
-            split(&field.spec.label).is_some_and(|(field_section, _)| field_section == section)
-        })
-        .map(|field| field.spec.rect.top)
-        .fold(f32::INFINITY, f32::min);
-    let mut table_bottom = fields
-        .iter()
-        .filter(on_page)
-        .filter(|field| {
-            split(&field.spec.label).is_some_and(|(field_section, _)| field_section == section)
-        })
-        .map(|field| field.spec.rect.bottom)
-        .fold(f32::NEG_INFINITY, f32::max);
-    let row_gap = (height * 4.).max(36.);
-    loop {
-        let mut grown = false;
-        for field in fields.iter().filter(on_page) {
-            if field.spec.rect.right <= table_left || field.spec.rect.left >= table_right {
-                continue;
-            }
-            if field.spec.rect.top < table_top && field.spec.rect.bottom >= table_top - row_gap {
-                table_top = table_top.min(field.spec.rect.top);
-                grown = true;
-            }
-            if field.spec.rect.bottom > table_bottom
-                && field.spec.rect.top <= table_bottom + row_gap
-            {
-                table_bottom = table_bottom.max(field.spec.rect.bottom);
-                grown = true;
-            }
-        }
-        if !grown {
-            break;
-        }
-    }
     let mut sections = fields
         .iter()
-        .filter(on_page)
-        .filter(|field| {
-            field.spec.rect.right > table_left
-                && field.spec.rect.left < table_right
-                && field.spec.rect.bottom > table_top
-                && field.spec.rect.top < table_bottom
-        })
+        .filter(in_table)
         .filter_map(|field| split(&field.spec.label).map(|(section, _)| section.to_string()))
         .collect::<Vec<_>>();
     sections.sort();
@@ -152,7 +238,7 @@ pub fn repeated(fields: &[FormField], selected: &FieldSpec, used: &[String]) -> 
         if target == section {
             continue;
         }
-        let already = fields.iter().filter(on_page).any(|field| {
+        let already = fields.iter().filter(in_table).any(|field| {
             split(&field.spec.label).is_some_and(|(field_section, field_column)| {
                 field_section == target && field_column == column
             })
@@ -265,14 +351,60 @@ mod tests {
         let fields = vec![
             field("Member 1 · Name", 100., 1),
             field("Member 1 · Amount", 100., 2),
-            field("Member 2 · Amount", 200., 3),
+            field("Member 2 · Amount", 160., 3),
         ];
         let specs = repeated(&fields, &fields[0].spec, &[]);
         assert_eq!(specs.len(), 1);
         assert_eq!(specs[0].label, "Member 2 · Name");
-        assert_eq!(specs[0].rect.top, 200.);
+        assert_eq!(specs[0].rect.top, 160.);
         assert_eq!(specs[0].rect.left, 200.);
         assert_eq!(specs[0].name, "p1_member_2_name");
+    }
+
+    #[test]
+    fn repeat_uses_logical_row_and_stops_at_a_stacked_table_reset() {
+        let fields = vec![
+            field("Member 1 · Name", 100., 1),
+            field("Member 1 · Amount", 110., 2),
+            field("Member 2 · Name", 160., 3),
+            field("Member 1 · Name", 220., 4),
+            field("Member 1 · Amount", 220., 5),
+            field("Member 2 · Amount", 280., 6),
+        ];
+        let specs = repeated(&fields, &fields[1].spec, &[]);
+        assert_eq!(specs.len(), 1);
+        assert_eq!(specs[0].label, "Member 2 · Amount");
+        assert_eq!(specs[0].rect.top, 170.);
+    }
+
+    #[test]
+    fn repeat_does_not_use_a_stacked_table_to_satisfy_a_missing_cell() {
+        let fields = vec![
+            field("Member 1 · Name", 100., 1),
+            field("Member 2 · Name", 160., 2),
+            field("Member 2 · Amount", 160., 3),
+            field("Member 1 · Amount", 220., 4),
+            field("Member 2 · Amount", 280., 5),
+        ];
+        let specs = repeated(&fields, &fields[2].spec, &[]);
+        assert_eq!(specs.len(), 1);
+        assert_eq!(specs[0].label, "Member 1 · Amount");
+        assert_eq!(specs[0].rect.top, 100.);
+    }
+
+    #[test]
+    fn repeat_stops_at_a_stacked_table_with_a_different_section_prefix() {
+        let fields = vec![
+            field("Member 1 · Name", 100., 1),
+            field("Member 1 · Amount", 100., 2),
+            field("Member 2 · Amount", 160., 3),
+            field("Witness 1 · Amount", 220., 4),
+            field("Witness 2 · Amount", 280., 5),
+        ];
+        let specs = repeated(&fields, &fields[0].spec, &[]);
+        assert_eq!(specs.len(), 1);
+        assert_eq!(specs[0].label, "Member 2 · Name");
+        assert_eq!(specs[0].rect.top, 160.);
     }
 
     #[test]

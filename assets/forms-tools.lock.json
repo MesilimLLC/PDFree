@@ -9,6 +9,11 @@
     "url": "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0/eng.traineddata",
     "sha256": "7D4322BD2A7749724879683FC3912CB542F19906C83BCC1A52132556427170B2"
   },
+  "spanish": {
+    "version": "tessdata_fast-4.1.0",
+    "url": "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0/spa.traineddata",
+    "sha256": "6F2E04D02774A18F01BED44B1111F2CD7F3BA7AC9DC4373CD3F898A40EA6B464"
+  },
   "signatureFont": {
     "name": "Caveat",
     "source": "https://github.com/google/fonts/tree/main/ofl/caveat",

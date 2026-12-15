@@ -222,8 +222,10 @@ pub enum Event {
         /// False when a page could not be read, so `count` and `catalog` are
         /// only a lower bound.
         complete: bool,
-        /// Pages whose geometry was read successfully. Used to keep stale
-        /// catalog entries only for pages a partial scan could not see.
+        /// True when the field catalog exceeded its bounded size.
+        truncated: bool,
+        /// Pages whose complete field list is represented in `catalog`.
+        /// Catalog entries from other pages are only partial.
         pages: Vec<usize>,
     },
     /// Every fillable field of the document, for the values file.

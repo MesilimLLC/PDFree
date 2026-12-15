@@ -21,7 +21,7 @@ const MAX_ISSUE_ROWS: usize = 50;
 
 // A values file is a small data file. Reading a larger one on the UI thread
 // would freeze the window.
-const MAX_VALUES_FILE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_VALUES_FILE_BYTES: u64 = viewer_core::sheet::MAX_SHEET_BYTES as u64;
 
 fn issue_detail(locale: viewer_core::Locale, issue: &FormIssue) -> String {
     match issue.problem {
@@ -317,6 +317,7 @@ fn merge_catalog(
     complete: bool,
     scanned_pages: &[usize],
 ) -> BTreeMap<FieldRef, FormField> {
+    let scanned_pages = scanned_pages.iter().copied().collect::<BTreeSet<_>>();
     let mut merged: BTreeMap<FieldRef, FormField> = catalog
         .iter()
         .cloned()
@@ -425,6 +426,8 @@ struct PendingSelection {
     // True when the editor may take keyboard focus. A browser row keeps
     // focus on the row so the list stays in view.
     focus: bool,
+    // A keyboard move/resize restores focus to the same page handle.
+    handle_focus: Option<bool>,
 }
 
 #[derive(Default)]
@@ -838,7 +841,7 @@ impl State {
             } else if self.forms.browser_partial {
                 format!(
                     "{base} {}",
-                    crate::i18n::status(locale, "Some pages could not be read.")
+                    crate::i18n::status(locale, "The field list may be incomplete.")
                 )
             } else {
                 base
@@ -865,6 +868,11 @@ impl State {
         let Some(spec) = self.forms.browser.get(&id).map(|field| field.spec.clone()) else {
             return;
         };
+        // Browser navigation deliberately keeps focus on the row. Clear any
+        // value-control latch left by keyboard editing the previously selected
+        // field so a rebuilt editor cannot take focus from the browser.
+        ui.set_form_list_focus(false);
+        ui.set_form_value_focus_pending(false);
         let loaded = self
             .forms
             .records
@@ -891,6 +899,7 @@ impl State {
                 id: Some(id),
                 reveal: true,
                 focus: false,
+                handle_focus: None,
             });
             let copy = crate::i18n::text(crate::i18n::locale_for_index(ui.get_form_locale()));
             self.form_error(
@@ -1016,6 +1025,7 @@ impl State {
             id: Some(issue.id),
             reveal: true,
             focus: true,
+            handle_focus: None,
         });
         self.navigate(ui, issue.id.page);
         self.forms.wanted.clear();
@@ -1253,13 +1263,24 @@ impl State {
         self.request_form_values();
     }
     fn form_pending(&mut self, page: usize, name: String, widget: Option<i32>, reveal: bool) {
+        self.form_pending_focus(page, name, widget, reveal, reveal);
+    }
+    fn form_pending_focus(
+        &mut self,
+        page: usize,
+        name: String,
+        widget: Option<i32>,
+        reveal: bool,
+        focus: bool,
+    ) {
         self.forms.pending = Some(PendingSelection {
             page,
             name,
             widget,
             id: None,
             reveal,
-            focus: reveal,
+            focus,
+            handle_focus: None,
         });
     }
     pub(super) fn completion_check_running(&self) -> bool {
@@ -1792,10 +1813,13 @@ impl State {
                     } else {
                         "Off".into()
                     };
-                    if let Some(row) = self.forms.browser.get_mut(&f.id) {
-                        row.value = FormValue::Text(text.clone());
-                    }
-                    self.form_pending(f.spec.page, f.spec.name, Some(f.id.widget), false);
+                    self.form_pending_focus(
+                        f.spec.page,
+                        f.spec.name.clone(),
+                        Some(f.id.widget),
+                        false,
+                        true,
+                    );
                     self.form_submit(
                         ui,
                         FormEdit::SetValue {
@@ -1809,10 +1833,13 @@ impl State {
                 if let Some(f) = self.selected_form()
                     && let Some(v) = f.export_values.get(ui.get_form_choice() as usize)
                 {
-                    if let Some(row) = self.forms.browser.get_mut(&f.id) {
-                        row.value = FormValue::Text(v.clone());
-                    }
-                    self.form_pending(f.spec.page, f.spec.name.clone(), Some(f.id.widget), false);
+                    self.form_pending_focus(
+                        f.spec.page,
+                        f.spec.name.clone(),
+                        Some(f.id.widget),
+                        false,
+                        true,
+                    );
                     self.form_submit(
                         ui,
                         FormEdit::SetValue {
@@ -2036,6 +2063,7 @@ impl State {
                     id: None,
                     reveal,
                     focus,
+                    handle_focus: None,
                 });
             }
             return;
@@ -2602,9 +2630,10 @@ impl State {
         if !f.authorable {
             return;
         }
-        // Keyboard deltas are PDF units, not screen pixels. Convert them to
-        // the current zoom so one unit moves even at 100% zoom.
+        // The UI sends logical pixels. Scale them to PDF points so a keyboard
+        // step stays visually consistent at every zoom level.
         let scale = self.viewport.zoom * 96. / 72.;
+        let (dx, dy) = (dx / scale, dy / scale);
         let mut spec = f.spec;
         let mut r = spec.rect;
         if resize {
@@ -2624,7 +2653,15 @@ impl State {
         ui.set_form_draft_y(spec.rect.top * scale);
         ui.set_form_draft_w((spec.rect.right - spec.rect.left) * scale);
         ui.set_form_draft_h((spec.rect.bottom - spec.rect.top) * scale);
-        self.form_pending(spec.page, spec.name.clone(), None, false);
+        self.forms.pending = Some(PendingSelection {
+            page: spec.page,
+            name: spec.name.clone(),
+            widget: Some(f.id.widget),
+            id: Some(f.id),
+            reveal: false,
+            focus: false,
+            handle_focus: Some(resize),
+        });
         self.form_submit(ui, FormEdit::Update { id: f.id, spec });
     }
     pub fn form_drag(
@@ -2883,6 +2920,7 @@ impl State {
                         id: Some(id),
                         reveal: true,
                         focus: false,
+                        handle_focus: None,
                     });
                     self.forms.wanted.clear();
                     self.form_zoom_to(ui, id.page, rect);
@@ -2999,21 +3037,28 @@ impl State {
                 }
                 if let Some(path) = self.forms.values_export.take() {
                     let rows = viewer_core::sheet::export_rows(fields);
-                    let mut message =
-                        match std::fs::write(&path, viewer_core::sheet::export(fields)) {
-                            Ok(()) => format!(
-                                "Exported {} to {}.",
-                                plural(rows, "value", "values"),
-                                path.file_name().unwrap_or_default().to_string_lossy()
-                            ),
-                            Err(error) => {
-                                self.form_error(
-                                    ui,
-                                    format!("Could not write {}: {error}", path.display()),
-                                );
-                                return true;
-                            }
-                        };
+                    let csv = viewer_core::sheet::export(fields);
+                    if csv.len() > MAX_VALUES_FILE_BYTES as usize {
+                        self.form_error(
+                            ui,
+                            "The values file is larger than the 4 MiB import limit; the destination was not changed.",
+                        );
+                        return true;
+                    }
+                    let mut message = match std::fs::write(&path, csv) {
+                        Ok(()) => format!(
+                            "Exported {} to {}.",
+                            plural(rows, "value", "values"),
+                            path.file_name().unwrap_or_default().to_string_lossy()
+                        ),
+                        Err(error) => {
+                            self.form_error(
+                                ui,
+                                format!("Could not write {}: {error}", path.display()),
+                            );
+                            return true;
+                        }
+                    };
                     if !*complete {
                         message.push_str(" Some pages could not be read.");
                     }
@@ -3174,13 +3219,14 @@ impl State {
                 count,
                 catalog,
                 complete,
+                truncated,
                 pages,
             } if *document == self.document.document && *revision == self.editor.revision => {
                 ui.set_form_review_count(*count as i32);
                 ui.set_form_review_partial(!*complete);
-                self.merge_browser_catalog(catalog, *complete, pages);
+                self.merge_browser_catalog(catalog, *complete && !*truncated, pages);
                 self.forms.browser_loaded = true;
-                self.forms.browser_partial = !*complete;
+                self.forms.browser_partial = !*complete || *truncated;
                 self.rebuild_browser(ui);
                 true
             }
@@ -3250,7 +3296,14 @@ impl State {
                     // internal restore loads its field without moving a reader
                     // who has scrolled away.
                     if let Some(index) = index {
+                        let handle_focus = pending.handle_focus;
                         self.form_select_inner(ui, index as i32, pending.reveal, pending.focus);
+                        if let Some(resize) = handle_focus {
+                            ui.set_form_handle_focus_kind(if resize { 2 } else { 1 });
+                            ui.set_form_handle_focus_request(
+                                ui.get_form_handle_focus_request().wrapping_add(1),
+                            );
+                        }
                     }
                 }
                 self.form_overlays(ui);
