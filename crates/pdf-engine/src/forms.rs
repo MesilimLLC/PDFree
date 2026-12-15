@@ -100,7 +100,22 @@ pub(crate) fn existing_names(doc: &PdfDocument) -> Result<Vec<String>> {
         }
     }
     let pages = doc.page_count().map_err(err)? as usize;
+    let mut widget_count = 0usize;
     for page in 0..pages {
+        // Some PDFs have widget annotations that are not linked from
+        // AcroForm/Fields. Read their names without constructing previews.
+        let native = doc.load_pdf_page(page as i32).map_err(err)?;
+        for widget in native.widgets() {
+            widget_count += 1;
+            if widget_count > 10_000 {
+                return Err("Form names exceed the safe inspection limit.".into());
+            }
+            if let Some(name) = widget.name().map_err(err)?
+                && !name.is_empty()
+            {
+                names.insert(name);
+            }
+        }
         for field in crate::visual_signatures::fields(doc, page)? {
             names.insert(field.spec.name);
         }

@@ -763,13 +763,56 @@ fn import_rejects_conflicting_rows_for_a_shared_parent_field() {
 
     let plan = sheet::import(
         &[first, second],
-        "Page,Name,Value\r\n1,shared_name,Ada\r\n2,shared_name,Grace\r\n",
+        "Page,Name,Value\r\n1,shared_name,Ada\r\n1,shared_name,Ada\r\n2,shared_name,Grace\r\n",
     )
     .unwrap();
     assert!(plan.values.is_empty());
-    assert_eq!(plan.invalid.len(), 2);
+    assert_eq!(plan.invalid.len(), 3);
     assert_eq!(plan.invalid[0].line, 2);
     assert_eq!(plan.invalid[1].line, 3);
+    assert_eq!(plan.invalid[2].line, 4);
+}
+
+#[test]
+fn radio_rows_reject_conflicts_but_keep_legacy_off_rows() {
+    let mut first = field(
+        0,
+        1,
+        "choice",
+        "First",
+        FieldKind::Radio,
+        FormValue::Text("Off".into()),
+    );
+    first.id.field = 42;
+    first.export_value = "First".into();
+    let mut second = field(
+        0,
+        2,
+        "choice",
+        "Second",
+        FieldKind::Radio,
+        FormValue::Text("Off".into()),
+    );
+    second.id.field = 42;
+    second.export_value = "Second".into();
+    let fields = [first, second];
+
+    let named = sheet::import(
+        &fields,
+        "Page,Name,Value\r\n1,choice,First\r\n1,choice,Second\r\n",
+    )
+    .unwrap();
+    assert!(named.values.is_empty());
+    assert_eq!(named.invalid.len(), 2);
+
+    let legacy = sheet::import(
+        &fields,
+        "Page,Field,Value\r\n1,First,Off\r\n1,Second,Second\r\n",
+    )
+    .unwrap();
+    assert!(legacy.invalid.is_empty());
+    assert_eq!(legacy.values.len(), 1);
+    assert_eq!(legacy.values[0].value, FormValue::Text("Second".into()));
 }
 
 #[test]

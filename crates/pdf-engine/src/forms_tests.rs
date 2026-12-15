@@ -68,6 +68,24 @@ fn a_broken_acroform_still_counts_as_a_form() {
 }
 
 #[test]
+fn existing_names_include_page_widgets_unlinked_from_the_form_tree() {
+    let mut doc = blank();
+    apply(
+        &mut doc,
+        &FormEdit::Create(vec![spec(FieldKind::Text, "orphan_name", 40.)]),
+    )
+    .unwrap();
+    let mut form = root(&doc).unwrap().get_dict("AcroForm").unwrap().unwrap();
+    form.dict_put("Fields", doc.new_array().unwrap()).unwrap();
+    assert!(objects(&doc).unwrap().is_empty());
+    assert!(
+        existing_names(&doc)
+            .unwrap()
+            .contains(&"orphan_name".into())
+    );
+}
+
+#[test]
 fn multiline_fields_keep_their_flag_and_line_breaks() {
     let mut d = blank();
     let mut notes = spec(FieldKind::Multiline, "notes", 40.);
