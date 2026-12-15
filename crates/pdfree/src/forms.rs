@@ -991,6 +991,7 @@ impl Forms {
             id: None,
             reveal: false,
             focus: false,
+            handle_focus: None,
         });
     }
     #[cfg(test)]
