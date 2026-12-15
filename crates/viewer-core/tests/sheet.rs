@@ -79,6 +79,29 @@ fn import_accepts_local_number_and_currency_formats() {
 }
 
 #[test]
+fn import_does_not_reinterpret_overprecise_canonical_numbers_as_grouping() {
+    let mut number = field(
+        0,
+        1,
+        "amount",
+        "Amount",
+        FieldKind::Number,
+        FormValue::Text(String::new()),
+    );
+    number.spec.number_format = "1.234,56".into();
+    number.spec.decimals = 2;
+    let csv = "Page,Name,Value\r\n1,amount,1.239\r\n";
+    let plan = sheet::import(std::slice::from_ref(&number), csv).unwrap();
+    assert!(plan.values.is_empty());
+    assert_eq!(plan.invalid.len(), 1);
+
+    number.spec.decimals = 3;
+    let plan = sheet::import(&[number], csv).unwrap();
+    assert!(plan.invalid.is_empty());
+    assert_eq!(plan.values[0].value, FormValue::Text("1.239".into()));
+}
+
+#[test]
 fn export_uses_clear_names_and_quotes_special_values() {
     let mut read_only = field(
         1,
