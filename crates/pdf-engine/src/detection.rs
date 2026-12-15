@@ -166,12 +166,7 @@ impl Detection {
             // Candidates use clear page-and-label names. Keep them unique
             // against fields that are already in the form, so a rerun on one
             // page cannot merge with an unrelated existing field.
-            let mut used = Vec::new();
-            for page in 0..doc.page_count().map_err(err)? {
-                for field in crate::forms::page(doc, page as usize)? {
-                    used.push(field.spec.name);
-                }
-            }
+            let mut used = crate::forms::existing_names(doc)?;
             // Recheck may have improved labels after the candidate pass.
             // Regenerate names from final labels before enforcing uniqueness.
             for field in &mut self.found {
@@ -2933,6 +2928,32 @@ fn clear_names(found: &mut [DetectedField], used: &mut Vec<String>) {
     }
 }
 
+fn refine_review_field(field: &mut DetectedField, rechecked: &DetectedField) {
+    if field.spec.label == "Field" && rechecked.spec.label != "Field" {
+        field.spec.label = rechecked.spec.label.clone();
+    }
+    match (field.spec.kind, rechecked.spec.kind) {
+        (_, FieldKind::Radio) if !rechecked.spec.group.is_empty() => {
+            field.spec.kind = FieldKind::Radio;
+            field.spec.group = rechecked.spec.group.clone();
+        }
+        (_, FieldKind::Radio) => {
+            // A radio recheck without a group is incomplete; keep the
+            // existing kind rather than creating an invalid radio widget.
+        }
+        (FieldKind::Radio, _) => {
+            // A per-field confidence result cannot dismantle an existing
+            // radio group or promote a sibling without group membership.
+        }
+        (_, kind) => {
+            field.spec.kind = kind;
+            field.spec.group.clear();
+        }
+    }
+    field.confidence.score = rechecked.confidence.score;
+    field.spec.review = field.spec.review || rechecked.spec.review;
+}
+
 fn recheck_crop(input: &PageInput, found: &[DetectedField]) -> (PageInput, (f32, f32)) {
     let uncertain = found
         .iter()
@@ -3051,14 +3072,7 @@ fn recognize(mut input: PageInput, cancel: &AtomicBool) -> Result<Vec<DetectedFi
                 // Preserve the pre-recheck label: the second OCR pass is
                 // only a confidence check, not a source for naming. Keep a
                 // better name only when the original was a bare fallback.
-                if field.spec.label == "Field" && rechecked.spec.label != "Field" {
-                    field.spec.label = rechecked.spec.label.clone();
-                }
-                field.spec.kind = rechecked.spec.kind;
-                field.confidence.score = rechecked.confidence.score;
-                // A field that needed a check keeps that mark; only the review
-                // flow clears it. A better OCR pass may add a review, not remove one.
-                field.spec.review = field.spec.review || rechecked.spec.review;
+                refine_review_field(field, rechecked);
             }
         }
     }
@@ -3116,6 +3130,93 @@ mod tests {
             supplement_ocr: false,
         }
     }
+
+    #[test]
+    fn recheck_never_leaves_a_radio_control_without_a_group() {
+        let detected = |kind, group: &str, score| DetectedField {
+            spec: FieldSpec {
+                page: 0,
+                name: "answer".into(),
+                label: "Answer".into(),
+                kind,
+                rect: TextRect {
+                    left: 10.,
+                    top: 10.,
+                    right: 22.,
+                    bottom: 22.,
+                },
+                required: false,
+                read_only: false,
+                options: vec![],
+                group: group.into(),
+                review: true,
+                date_format: crate::constants::DEFAULT_DATE_FORMAT.into(),
+                number_format: "1,234.56".into(),
+                currency: String::new(),
+                decimals: crate::constants::DEFAULT_DECIMALS,
+            },
+            confidence: DetectionConfidence {
+                score,
+                origin: TextRect {
+                    left: 10.,
+                    top: 10.,
+                    right: 22.,
+                    bottom: 22.,
+                },
+            },
+        };
+
+        let mut checkbox = detected(FieldKind::Checkbox, "", 0.5);
+        refine_review_field(&mut checkbox, &detected(FieldKind::Radio, "choices", 0.95));
+        assert_eq!(checkbox.spec.kind, FieldKind::Radio);
+        assert_eq!(checkbox.spec.group, "choices");
+        assert!(checkbox.spec.validate().is_ok());
+
+        let mut checkbox = detected(FieldKind::Checkbox, "", 0.5);
+        refine_review_field(&mut checkbox, &detected(FieldKind::Radio, "", 0.95));
+        assert_eq!(checkbox.spec.kind, FieldKind::Checkbox);
+        assert!(checkbox.spec.group.is_empty());
+    }
+
+    #[test]
+    fn final_name_pass_does_not_preview_unselected_page_widgets() {
+        let mut doc = PdfDocument::new();
+        doc.new_page((400., 360.)).unwrap();
+        doc.new_page((400., 360.)).unwrap();
+        let specs = (0..513)
+            .map(|index| FieldSpec {
+                page: 1,
+                name: format!("existing_{index}"),
+                label: format!("Existing {index}"),
+                kind: FieldKind::Text,
+                rect: TextRect {
+                    left: 10.,
+                    top: 10.,
+                    right: 100.,
+                    bottom: 30.,
+                },
+                required: false,
+                read_only: false,
+                options: vec![],
+                group: String::new(),
+                review: false,
+                date_format: crate::constants::DEFAULT_DATE_FORMAT.into(),
+                number_format: "1,234.56".into(),
+                currency: String::new(),
+                decimals: crate::constants::DEFAULT_DECIMALS,
+            })
+            .collect();
+        crate::forms::apply(&mut doc, &viewer_core::FormEdit::Create(specs)).unwrap();
+
+        // The selected page is known empty. Naming must inspect the form tree
+        // without trying to preview the 513 widgets on page 2.
+        let mut detection = Detection::new(1, 0, 1, 1, vec![0])
+            .unwrap()
+            .with_cache(HashMap::from([(0, vec![])]));
+        assert!(detection.advance(&doc).unwrap());
+        assert!(detection.found.is_empty());
+    }
+
     #[test]
     fn supplementary_ocr_is_suppressed_by_overlapping_native_geometry() {
         let native = test_word("Name:", 10., 10., 50., 20.);

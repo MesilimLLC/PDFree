@@ -11,7 +11,7 @@ fn field(
 ) -> FormField {
     FormField {
         id: FieldRef {
-            field: 1,
+            field: widget,
             widget,
             page,
         },
@@ -323,6 +323,7 @@ fn radio_group_is_one_row_with_one_key() {
         FieldKind::Radio,
         FormValue::Text("Second".into()),
     );
+    second.id.field = first.id.field;
     second.spec.group = "p1_choice".into();
     second.export_value = "Second".into();
     let fields = [first, second];
@@ -676,13 +677,102 @@ fn import_reports_duplicate_stable_names() {
                1,p1_name,Ada\r\n\
                1,p1_name,Grace\r\n";
     let plan = sheet::import(&fields, csv).unwrap();
-    assert_eq!(plan.values.len(), 1);
-    assert_eq!(plan.values[0].value, FormValue::Text("Ada".into()));
-    assert_eq!(plan.unmatched.len(), 1);
-    assert_eq!(
-        plan.unmatched[0].detail,
-        "page 1 · p1_name (more than one row)"
+    assert!(plan.values.is_empty());
+    assert!(plan.unmatched.is_empty());
+    assert_eq!(plan.invalid.len(), 2);
+    assert_eq!(plan.invalid[0].line, 2);
+    assert_eq!(plan.invalid[1].line, 3);
+}
+
+#[test]
+fn import_coalesces_identical_rows_for_a_shared_parent_field() {
+    let mut first = field(
+        0,
+        1,
+        "shared_name",
+        "Name",
+        FieldKind::Text,
+        FormValue::Text(String::new()),
     );
+    first.id.field = 42;
+    let mut second = field(
+        1,
+        2,
+        "shared_name",
+        "Name",
+        FieldKind::Text,
+        FormValue::Text(String::new()),
+    );
+    second.id.field = 42;
+
+    let plan = sheet::import(
+        &[first, second],
+        "Page,Name,Value\r\n1,shared_name,Ada\r\n2,shared_name,Ada\r\n",
+    )
+    .unwrap();
+    assert_eq!(plan.values.len(), 1);
+    assert!(plan.invalid.is_empty());
+    assert!(plan.unmatched.is_empty());
+    assert_eq!(plan.values[0].id.field, 42);
+    assert_eq!(plan.values[0].value, FormValue::Text("Ada".into()));
+}
+
+#[test]
+fn import_rejects_conflicting_rows_for_a_shared_parent_field() {
+    let mut first = field(
+        0,
+        1,
+        "shared_name",
+        "Name",
+        FieldKind::Text,
+        FormValue::Text(String::new()),
+    );
+    first.id.field = 42;
+    let mut second = field(
+        1,
+        2,
+        "shared_name",
+        "Name",
+        FieldKind::Text,
+        FormValue::Text(String::new()),
+    );
+    second.id.field = 42;
+
+    let plan = sheet::import(
+        &[first, second],
+        "Page,Name,Value\r\n1,shared_name,Ada\r\n2,shared_name,Grace\r\n",
+    )
+    .unwrap();
+    assert!(plan.values.is_empty());
+    assert_eq!(plan.invalid.len(), 2);
+    assert_eq!(plan.invalid[0].line, 2);
+    assert_eq!(plan.invalid[1].line, 3);
+}
+
+#[test]
+fn import_requires_a_value_cell_but_accepts_an_explicit_empty_cell() {
+    let field = field(
+        0,
+        1,
+        "name",
+        "Name",
+        FieldKind::Text,
+        FormValue::Text("Ada".into()),
+    );
+
+    let missing = sheet::import(
+        std::slice::from_ref(&field),
+        "Page,Name,Value\r\n1,name\r\n",
+    )
+    .unwrap();
+    assert!(missing.values.is_empty());
+    assert_eq!(missing.invalid.len(), 1);
+    assert!(missing.invalid[0].detail.contains("missing Value cell"));
+
+    let empty = sheet::import(&[field], "Page,Name,Value\r\n1,name,\r\n").unwrap();
+    assert!(empty.invalid.is_empty());
+    assert_eq!(empty.values.len(), 1);
+    assert_eq!(empty.values[0].value, FormValue::Text(String::new()));
 }
 
 #[test]
@@ -757,6 +847,7 @@ fn import_accepts_button_values_and_normalizes_dates() {
         FieldKind::Radio,
         FormValue::Text("Off".into()),
     );
+    second.id.field = first.id.field;
     second.spec.group = "pick".into();
     second.export_value = "Second".into();
     let when = field(

@@ -4832,8 +4832,15 @@ fn form_language_and_local_number_formats_are_wired() {
                 .any(|f| f.value.text() == "1234.50")
     });
     state.form_select(&ui, 0);
-    assert_eq!(ui.get_form_value(), "1.234,50\u{a0}€");
+    assert_eq!(ui.get_form_value(), "1234.50");
     assert_eq!(ui.get_form_value_preview(), "1.234,50\u{a0}€");
+    let revision = state.editor.revision;
+    state.action(&ui, "form-commit");
+    assert!(
+        !ui.get_file_busy(),
+        "an untouched draft must not be submitted"
+    );
+    assert_eq!(state.editor.revision, revision);
     assert_eq!(ui.get_form_number_format(), "1.234,56");
     assert_eq!(ui.get_form_currency(), "EUR");
 

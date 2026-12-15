@@ -30,6 +30,15 @@ fn transform(r: TextRect, angle: f32, cx: f32, cy: f32) -> TextRect {
     }
     b
 }
+fn fixture_parameters(index: usize) -> (usize, u32) {
+    let category = index % 6;
+    let shift = if (120..144).contains(&index) {
+        20 + (index as u32 / 6 % 4) * 5
+    } else {
+        (index as u32 / 6 % 4) * 5
+    };
+    (category, shift)
+}
 fn fixture(index: usize) -> (PathBuf, Vec<(TextRect, FieldKind)>) {
     if index == 144 {
         let (path, truth, _) = weak_caption_scan_case();
@@ -39,11 +48,10 @@ fn fixture(index: usize) -> (PathBuf, Vec<(TextRect, FieldKind)>) {
         let (path, truth, _) = weak_caption_radio_scan_case();
         return (path, truth);
     }
-    let category = index % 6;
+    let (category, shift) = fixture_parameters(index);
     // Keep the authored layout on the page for every index. The reserved
-    // indices use four repeated vertical positions, not one that pushes the
-    // notes box off the page.
-    let shift = (index / 6) as f32 % 4. * 5.;
+    // indices use a separate shift range from the development fixtures.
+    let shift = shift as f32;
     let height = 620.;
     let width = 440.;
     let mut pdf = text_page(width, height);
@@ -242,6 +250,20 @@ fn fixture(index: usize) -> (PathBuf, Vec<(TextRect, FieldKind)>) {
     assert!(!path.exists());
     pdf.save(path.to_str().unwrap()).unwrap();
     (path, truth)
+}
+
+#[test]
+fn held_out_fixture_layouts_do_not_collide_with_development_cases() {
+    let development = (0..120)
+        .map(fixture_parameters)
+        .collect::<std::collections::HashSet<_>>();
+    let reserved = (120..144)
+        .map(fixture_parameters)
+        .collect::<std::collections::HashSet<_>>();
+    assert!(
+        development.is_disjoint(&reserved),
+        "reserved fixtures must vary layout parameters independently"
+    );
 }
 
 /// Write a hollow PDF circle with four Bezier curves. The scan raster pass
