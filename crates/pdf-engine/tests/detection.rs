@@ -310,6 +310,7 @@ fn spanish_scanned_form_finds_spanish_fields() {
         }
     }
     drop(e);
+    remove_temp_pdf(path);
 }
 fn three_page_form() -> PathBuf {
     pages_form(3)
@@ -446,6 +447,7 @@ fn detection_scans_more_than_100_pages_as_one_edit() {
         }
     }
     drop(e);
+    remove_temp_pdf(path);
 }
 #[test]
 fn changed_file_does_not_reuse_the_old_cache() {
@@ -657,6 +659,7 @@ fn spanish_detection_does_not_reuse_english_page_cache() {
         }
     }
     drop(e);
+    remove_temp_pdf(path);
 }
 
 fn detect_for_disk_cache(engine: &Engine, path: &Path) -> (usize, usize) {
@@ -746,6 +749,8 @@ fn disk_cache_reuses_every_page_in_same_and_new_sessions() {
     assert_eq!(count, PAGES);
     assert_eq!(cached, PAGES, "every cached page must be reused");
     drop(second);
+    remove_temp_pdf(path);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -825,4 +830,6 @@ fn disk_cache_reuses_pages_across_sessions_and_clear_removes_them() {
     assert_eq!(count, 2);
     assert_eq!(cached, 0, "a cleared cache must not be reused");
     drop(third);
+    remove_temp_pdf(path);
+    std::fs::remove_dir_all(dir).unwrap();
 }
