@@ -5911,10 +5911,29 @@ fn review_queue_suggests_types_and_confirms_high_confidence_fields() {
     wait(&mut state.borrow_mut(), &ui, |_, u| {
         u.get_form_name() == "member_signature"
     });
-    // A pending draft is saved first. The high-confidence batch must replay
-    // after Changed clears browser_loaded, not fail with a loading warning.
+    // A pending draft is saved first. A new browser search supersedes the
+    // chosen batch and must also cancel its held continuation.
     ui.invoke_form_select(index("generic_field"));
     ui.set_form_value("saved draft".into());
+    ui.invoke_action("form-confirm-high".into());
+    assert!(ui.get_file_busy(), "the draft save should be in flight");
+    ui.set_form_browser_query("date".into());
+    ui.invoke_action("form-browser-search".into());
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy()
+            && s.forms.records.values().flatten().any(|f| {
+                f.spec.name == "generic_field" && f.spec.review && f.value.text() == "saved draft"
+            })
+            && s.forms.browser_loaded
+            && u.get_form_review_count() == 4
+    });
+    assert!(
+        !ui.get_form_status().contains("Wait for the field list"),
+        "the superseded confirm action must not replay after the draft save"
+    );
+    ui.set_form_browser_query("".into());
+    ui.invoke_action("form-browser-refresh".into());
+    // With no draft in flight, the high-confidence confirmation starts fresh.
     ui.invoke_action("form-confirm-high".into());
     wait(&mut state.borrow_mut(), &ui, |s, u| {
         !u.get_file_busy()
@@ -7592,7 +7611,7 @@ fn browser_focus_returns_to_the_list_when_a_form_load_or_save_fails() {
         page: Some(target.page as usize),
         message: "Could not read the page.".into(),
     };
-    assert!(state.borrow_mut().form_event(&ui, &page_error));
+    assert!(!state.borrow_mut().form_event(&ui, &page_error));
     for _ in 0..20 {
         settle();
         if ui.get_form_browser_focus_row() == target_row {
@@ -7645,6 +7664,195 @@ fn browser_focus_returns_to_the_list_when_a_form_load_or_save_fails() {
 }
 
 #[test]
+fn browser_target_survives_an_unrelated_page_read_failure_during_save() {
+    let (_, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&1)
+    });
+    select_browser_row(&state, &ui, "full_name");
+    ui.set_form_value("Draft name".into());
+    let target = browser_field_row(&browser_field_rows(&ui), "member_phone").clone();
+
+    // Committing the editor field starts a save and records its page as
+    // pending. The browser target is on a different, unloaded page.
+    ui.invoke_form_browser_select(target.page, target.field, target.widget);
+    assert!(ui.get_file_busy());
+    let page_error = Event::ReaderError {
+        document: state.borrow().document.document,
+        operation: "forms",
+        page: Some(0),
+        message: "Could not read the editor page.".into(),
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &page_error));
+
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        !u.get_file_busy() && u.get_form_selected() && u.get_form_name() == "member_phone"
+    });
+    assert_eq!(
+        state.borrow().viewport.current_page,
+        target.page as usize,
+        "the unrelated error must not cancel the browser's page target"
+    );
+}
+
+#[test]
+fn navigation_waits_for_target_forms_and_abandons_failed_targets() {
+    let (_, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&1)
+    });
+    let last_page_zero_field = state
+        .borrow()
+        .forms
+        .records
+        .values()
+        .flatten()
+        .position(|field| field.spec.name == "account_email")
+        .expect("the last field on page 1") as i32;
+    state.borrow_mut().form_select(&ui, last_page_zero_field);
+    state.borrow_mut().action(&ui, "form-next");
+    assert_eq!(ui.get_current_page_number(), 2);
+    assert!(!state.borrow().forms.records.contains_key(&1));
+
+    let document = state.borrow().document.document;
+    let operation = state.borrow().editor.operation;
+    let done = Event::FileDone {
+        document,
+        operation,
+        path: "out.pdf".into(),
+        kind: pdf_engine::FileAction::Save,
+    };
+    state.borrow_mut().form_event(&ui, &done);
+    assert_eq!(
+        ui.get_current_page_number(),
+        2,
+        "FileDone must not advance past a target whose form records have not arrived"
+    );
+
+    let page_error = Event::ReaderError {
+        document,
+        operation: "forms",
+        page: Some(1),
+        message: "Could not read the target page.".into(),
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &page_error));
+    state.borrow_mut().form_event(&ui, &done);
+    assert_eq!(
+        ui.get_current_page_number(),
+        2,
+        "an unrelated later FileDone must not replay navigation for the failed page"
+    );
+
+    let target = browser_field_row(&browser_field_rows(&ui), "member_phone").clone();
+    ui.invoke_form_browser_select(target.page, target.field, target.widget);
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_form_selected() && u.get_form_name() == "member_phone"
+    });
+}
+
+#[test]
+fn failed_browser_page_restores_review_hint_and_can_be_retried() {
+    let (_, ui, state) = browser_three_field_form(true);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    select_browser_row(&state, &ui, "account_email");
+    ui.set_form_label("Date of birth".into());
+    state.borrow_mut().action(&ui, "form-properties");
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy()
+            && s.forms.records.values().flatten().any(|field| {
+                field.spec.name == "account_email"
+                    && field.spec.label == "Date of birth"
+                    && field.spec.review
+            })
+            && u.get_form_review_suggestion() == "Suggested type: Date"
+    });
+
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&1)
+    });
+    let target = browser_field_row(&browser_field_rows(&ui), "member_phone").clone();
+    ui.invoke_form_browser_select(target.page, target.field, target.widget);
+    assert!(
+        ui.get_form_review_suggestion().is_empty(),
+        "a pending selection temporarily hides the old field's suggestion"
+    );
+    // Include the target in the outstanding request before injecting failure.
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    let page_error = Event::ReaderError {
+        document: state.borrow().document.document,
+        operation: "forms",
+        page: Some(target.page as usize),
+        message: "Could not read the page.".into(),
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &page_error));
+    assert_eq!(
+        ui.get_form_review_suggestion(),
+        "Suggested type: Date",
+        "clearing the failed pending selection must refresh review controls"
+    );
+    assert!(
+        !state
+            .borrow()
+            .forms
+            .wanted
+            .contains(&(target.page as usize)),
+        "a failed page must leave the wanted set so a retry is requested"
+    );
+
+    ui.invoke_form_browser_select(target.page, target.field, target.widget);
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    assert!(
+        state
+            .borrow()
+            .forms
+            .wanted
+            .contains(&(target.page as usize))
+    );
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_form_selected() && u.get_form_name() == "member_phone"
+    });
+}
+
+#[test]
+fn find_does_not_focus_an_issue_field_that_loads_later() {
+    let (_, ui, state) = browser_three_field_form(true);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    state.borrow_mut().action(&ui, "form-check");
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        !u.get_form_checking() && u.get_form_issues().row_count() > 0
+    });
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&1)
+    });
+    let issues = ui.get_form_issues();
+    let issue = (0..issues.row_count())
+        .find(|index| {
+            issues
+                .row_data(*index)
+                .is_some_and(|row| row.title.starts_with("Page 2"))
+        })
+        .expect("an issue on the unloaded second page") as i32;
+    state.borrow_mut().form_issue_select(&ui, issue);
+    state.borrow_mut().action(&ui, "find");
+    assert!(ui.get_search_visible());
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_form_selected() && u.get_form_name() == "member_phone"
+    });
+    press_key(&ui, "x".into());
+    assert_eq!(
+        ui.get_search_query(),
+        "x",
+        "the issue field's delayed selection must not take focus from Search"
+    );
+}
+
+#[test]
 fn browser_focus_does_not_return_after_tab_or_a_shortcut_and_a_failure() {
     let (window, ui, state) = browser_three_field_form(false);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
@@ -7689,6 +7897,45 @@ fn browser_focus_does_not_return_after_tab_or_a_shortcut_and_a_failure() {
     let document = state.borrow().document.document;
     let operation = state.borrow().editor.operation;
 
+    // Moving to a different browser row while the selected page is pending
+    // cancels the delayed focus restore for the original row.
+    ui.invoke_form_browser_select(target.page, target.field, target.widget);
+    let rows = ui.get_form_browser_rows();
+    let next_row = (target_row as usize + 1..rows.row_count())
+        .find(|index| rows.row_data(*index).is_some_and(|row| row.kind == 1))
+        .expect("a following field row") as i32;
+    ui.invoke_form_browser_step(target_row, 1);
+    for _ in 0..20 {
+        settle();
+        if ui.get_form_browser_focus_row() == next_row {
+            break;
+        }
+    }
+    assert_eq!(ui.get_form_browser_focus_row(), next_row);
+    let page_error = Event::ReaderError {
+        document,
+        operation: "forms",
+        page: Some(target.page as usize),
+        message: "Could not read the page.".into(),
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &page_error));
+    for _ in 0..20 {
+        settle();
+    }
+    assert_eq!(
+        ui.get_form_browser_focus_row(),
+        next_row,
+        "a failed load must not steal focus from the row the user moved to"
+    );
+
+    ui.invoke_focus_browser_row(target_row);
+    for _ in 0..20 {
+        settle();
+        if ui.get_form_browser_focus_row() == target_row {
+            break;
+        }
+    }
+
     // The target waits for its page. A user who tabs to another control
     // cancels the delayed restore, even when the page read then fails.
     ui.invoke_form_browser_select(target.page, target.field, target.widget);
@@ -7708,7 +7955,7 @@ fn browser_focus_does_not_return_after_tab_or_a_shortcut_and_a_failure() {
         page: Some(target.page as usize),
         message: "Could not read the page.".into(),
     };
-    assert!(state.borrow_mut().form_event(&ui, &page_error));
+    assert!(!state.borrow_mut().form_event(&ui, &page_error));
     for _ in 0..20 {
         settle();
     }
