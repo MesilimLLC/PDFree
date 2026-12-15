@@ -382,6 +382,13 @@ pub struct SheetImport {
     pub invalid: Vec<SheetProblem>,
 }
 
+struct PlannedField {
+    index: usize,
+    value: FormValue,
+    rows: Vec<SheetProblem>,
+    legacy_radio: bool,
+}
+
 /// Every value a button can take: its own on-state, the members of its radio
 /// group, and Off. Buttons keep their states in appearance dictionaries, not
 /// in `/Opt`, so the field records alone do not list them.
@@ -423,15 +430,11 @@ fn field_value(field: &FormField, raw: &str, buttons: &[String]) -> Result<FormV
             text = normalized;
         }
         if kind == FieldKind::Number {
-            // Prefer the explicit decimal syntax used by values files, then
-            // accept a spreadsheet's local display format.
-            let normalized =
-                crate::normalize_canonical_number(&text, field.spec.decimals).or_else(|_| {
-                    crate::normalize_number(&text, &field.spec.number_format, field.spec.decimals)
-                });
-            if let Ok(normalized) = normalized {
-                text = normalized;
-            }
+            text = crate::normalize_number_value(
+                &text,
+                &field.spec.number_format,
+                field.spec.decimals,
+            )?;
         }
         let value = FormValue::Text(text);
         field.spec.validate_value(&value)?;
@@ -525,11 +528,9 @@ pub fn import(fields: &[FormField], text: &str) -> Result<SheetImport, String> {
         std::collections::BTreeMap::new();
     let mut seen_names: std::collections::BTreeMap<(usize, String), i32> =
         std::collections::BTreeMap::new();
-    let mut parent_edits: std::collections::BTreeMap<i32, (SheetProblem, FormValue)> =
+    let mut parent_edits: std::collections::BTreeMap<i32, PlannedField> =
         std::collections::BTreeMap::new();
     let mut conflicting_parents = std::collections::BTreeSet::new();
-    let mut radio_groups: std::collections::BTreeMap<i32, usize> =
-        std::collections::BTreeMap::new();
     let label_index = label_match_index(fields);
     // A values file written before read-only rows were exported contains
     // only fillable rows. Detect that shape per page/label so old files keep
@@ -672,67 +673,61 @@ pub fn import(fields: &[FormField], text: &str) -> Result<SheetImport, String> {
         };
         match field_value(field, &raw_cell(value_col), &buttons) {
             Ok(value) => {
-                if field.spec.kind != FieldKind::Radio {
-                    let parent = field.id.field;
-                    if conflicting_parents.contains(&parent) {
-                        plan.invalid.push(SheetProblem {
-                            line: row.line,
-                            detail: format!(
-                                "page {page} · {shown}: conflicting rows target the same field"
-                            ),
-                        });
-                        continue;
-                    }
-                    if let Some((first_problem, previous)) = parent_edits.get(&parent) {
-                        if previous == &value {
-                            continue;
-                        }
-                        plan.invalid.push(first_problem.clone());
-                        plan.invalid.push(SheetProblem {
-                            line: row.line,
-                            detail: format!(
-                                "page {page} · {shown}: conflicting rows target the same field"
-                            ),
-                        });
-                        conflicting_parents.insert(parent);
-                        continue;
-                    }
-                    let conflict = SheetProblem {
-                        line: row.line,
-                        detail: format!(
-                            "page {page} · {shown}: conflicting rows target the same field"
-                        ),
-                    };
-                    plan.values.push(FormValueEdit {
-                        id: field.id,
-                        value: value.clone(),
-                    });
-                    parent_edits.insert(parent, (conflict, value));
+                let parent = field.id.field;
+                let conflict = SheetProblem {
+                    line: row.line,
+                    detail: format!(
+                        "page {page} · {shown}: conflicting rows target the same field"
+                    ),
+                };
+                if conflicting_parents.contains(&parent) {
+                    plan.invalid.push(conflict);
                     continue;
                 }
-                // Radio widgets share one logical group value. Keep one edit
-                // per group, and prefer a real selected member over an
-                // unchanged Off row.
-                if field.spec.kind == FieldKind::Radio {
-                    let key = field.id.field;
-                    if let Some(index) = radio_groups.get(&key).copied() {
-                        let existing = &mut plan.values[index];
-                        if existing.value.text().eq_ignore_ascii_case("off")
-                            && !value.text().eq_ignore_ascii_case("off")
-                        {
-                            *existing = FormValueEdit {
-                                id: field.id,
-                                value,
-                            };
-                        }
+                if let Some(previous) = parent_edits.get_mut(&parent) {
+                    if previous.value == value {
+                        previous.legacy_radio &= !by_name;
+                        previous.rows.push(conflict);
                         continue;
                     }
-                    radio_groups.insert(key, plan.values.len());
+                    // Older label-only files can contain an Off row for each
+                    // radio member. Keep the selected member's value in that
+                    // format, but reject conflicting named rows or two
+                    // different selections.
+                    if previous.legacy_radio && !by_name {
+                        let was_off = previous.value.text().eq_ignore_ascii_case("off");
+                        let is_off = value.text().eq_ignore_ascii_case("off");
+                        if was_off != is_off {
+                            if was_off {
+                                previous.value = value.clone();
+                                plan.values[previous.index] = FormValueEdit {
+                                    id: field.id,
+                                    value,
+                                };
+                            }
+                            previous.rows.push(conflict);
+                            continue;
+                        }
+                    }
+                    plan.invalid.append(&mut previous.rows);
+                    plan.invalid.push(conflict);
+                    conflicting_parents.insert(parent);
+                    continue;
                 }
+                let index = plan.values.len();
                 plan.values.push(FormValueEdit {
                     id: field.id,
-                    value,
+                    value: value.clone(),
                 });
+                parent_edits.insert(
+                    parent,
+                    PlannedField {
+                        index,
+                        value,
+                        rows: vec![conflict],
+                        legacy_radio: field.spec.kind == FieldKind::Radio && !by_name,
+                    },
+                );
             }
             Err(detail) => plan.invalid.push(SheetProblem {
                 line: row.line,

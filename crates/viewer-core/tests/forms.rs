@@ -25,6 +25,17 @@ fn spec(kind: FieldKind) -> FieldSpec {
 }
 
 #[test]
+fn number_precision_changes_validate_the_stored_canonical_value() {
+    let mut number = spec(FieldKind::Number);
+    number.number_format = "1.234,56".into();
+    number.decimals = 3;
+    let value = FormValue::Text("1.239".into());
+    assert!(number.validate_value(&value).is_ok());
+    number.decimals = 2;
+    assert!(number.validate_value(&value).is_err());
+}
+
+#[test]
 fn completion_check_lists_missing_required_and_invalid_values() {
     use viewer_core::{FieldRef, FormField, FormProblem, page_issues};
     let entry = |name: &str, kind: FieldKind, required: bool, value: FormValue, read_only: bool| {

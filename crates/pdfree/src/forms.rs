@@ -1481,15 +1481,21 @@ impl State {
         }
         // Numbers shown with local grouping, a comma decimal or a currency
         // symbol return to the canonical form before they reach the PDF.
-        if f.spec.kind == FieldKind::Number
-            && let Ok(normalized) = viewer_core::normalize_number(
+        if f.spec.kind == FieldKind::Number {
+            let normalized = match viewer_core::normalize_number_value(
                 ui.get_form_value().as_str(),
                 &f.spec.number_format,
                 f.spec.decimals,
-            )
-            && normalized != ui.get_form_value().as_str()
-        {
-            ui.set_form_value(normalized.into());
+            ) {
+                Ok(normalized) => normalized,
+                Err(error) => {
+                    self.form_error(ui, error);
+                    return true;
+                }
+            };
+            if normalized != ui.get_form_value().as_str() {
+                ui.set_form_value(normalized.into());
+            }
         }
         let value = FormValue::Text(ui.get_form_value().to_string());
         // A date variant of the stored value is not a change, so it must not

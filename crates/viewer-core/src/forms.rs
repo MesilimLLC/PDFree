@@ -2,7 +2,7 @@
 use crate::TextRect;
 use crate::format::{
     Locale, format_number, is_currency, is_date_format, is_number_format, normalize_date,
-    normalize_number,
+    normalize_number_value,
 };
 use std::collections::HashSet;
 
@@ -351,7 +351,7 @@ impl FieldSpec {
         }
         match self.kind {
             FieldKind::Number => {
-                normalize_number(&text, &self.number_format, self.decimals)?;
+                normalize_number_value(&text, &self.number_format, self.decimals)?;
             }
             FieldKind::Date => {
                 if normalize_date(&text, &self.date_format).is_none() {
