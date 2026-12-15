@@ -2325,6 +2325,14 @@ fn heading_above(words: &[Word], r: TextRect) -> Option<String> {
     let mut block: Vec<Vec<&Word>> = vec![];
     let mut last_top: Option<f32> = None;
     for line in lines {
+        if !line
+            .iter()
+            .any(|word| word.rect.right > band_left && word.rect.left < band_right)
+        {
+            // A neighboring column's heading can wrap one line lower. Skip
+            // that line instead of letting it hide this column's heading.
+            continue;
+        }
         let top = line
             .iter()
             .map(|word| word.rect.top)
@@ -2335,12 +2343,6 @@ fn heading_above(words: &[Word], r: TextRect) -> Option<String> {
             .fold(f32::NEG_INFINITY, f32::max);
         if let Some(previous_top) = last_top
             && previous_top - bottom > HEADING_LINE_GAP
-        {
-            break;
-        }
-        if !line
-            .iter()
-            .any(|word| word.rect.right > band_left && word.rect.left < band_right)
         {
             break;
         }
@@ -2415,6 +2417,47 @@ fn rows_are_uniform(column_runs: &[Vec<(TextRect, String)>], row_size: usize) ->
         }
     }
     rows.len() >= 2 && rows.iter().all(|(_, count)| *count == row_size)
+}
+
+/// The controls in the current grid for one column run. A nearby earlier grid
+/// can share the same vertical run; use the run's own row spacing to stop at
+/// the gap between grids.
+fn grid_rows(run: &[(TextRect, String)], row_top: f32) -> Option<Vec<(TextRect, String)>> {
+    let mut tops = run.iter().map(|(rect, _)| rect.top).collect::<Vec<_>>();
+    tops.sort_by(|a, b| a.total_cmp(b));
+    tops.dedup_by(|a, b| (*a - *b).abs() < crate::constants::RADIO_OPTION_ALIGNMENT);
+    let index = tops
+        .iter()
+        .position(|top| (row_top - *top).abs() < crate::constants::RADIO_OPTION_ALIGNMENT)?;
+    let spacing = tops
+        .windows(2)
+        .map(|pair| pair[1] - pair[0])
+        .filter(|gap| *gap > 0.)
+        .fold(f32::INFINITY, f32::min);
+    let mut first = index;
+    while first > 0 {
+        let gap = tops[first] - tops[first - 1];
+        if spacing.is_finite() && gap > spacing * 2. + 2. {
+            break;
+        }
+        first -= 1;
+    }
+    let mut last = index;
+    while last + 1 < tops.len() {
+        let gap = tops[last + 1] - tops[last];
+        if spacing.is_finite() && gap > spacing * 2. + 2. {
+            break;
+        }
+        last += 1;
+    }
+    let low = tops[first] - crate::constants::RADIO_OPTION_ALIGNMENT;
+    let high = tops[last] + crate::constants::RADIO_OPTION_ALIGNMENT;
+    let rows = run
+        .iter()
+        .filter(|(rect, _)| rect.top >= low && rect.top <= high)
+        .cloned()
+        .collect::<Vec<_>>();
+    (!rows.is_empty()).then_some(rows)
 }
 
 /// Return one shared group name and this control's short option label.
@@ -2540,12 +2583,16 @@ fn aligned_option_group(
     let horizontal = cluster(false, r);
     let vertical = cluster(true, r);
     let (vertical, run) = match (horizontal, vertical) {
-        (Some(row), Some(column)) => {
-            // Inspect only this grid's columns. An earlier aligned grid can
-            // share the same left coordinates but is not part of this question.
+        (Some(row), Some(_)) => {
+            // Inspect only this grid's rows. An earlier aligned grid can share
+            // the same left coordinates but is not part of this question.
             let mut column_runs: Vec<Vec<(TextRect, String)>> = vec![];
+            let mut target_column = None;
             for (member, _) in &row {
-                let column_run = cluster(true, *member)?;
+                let column_run = grid_rows(&cluster(true, *member)?, member.top)?;
+                if duplicate_control(*member, r) {
+                    target_column = Some(column_run.clone());
+                }
                 if !column_runs.iter().any(|other| {
                     other.first().is_some_and(|(rect, _)| {
                         (rect.left - member.left).abs() < crate::constants::RADIO_OPTION_ALIGNMENT
@@ -2564,11 +2611,11 @@ fn aligned_option_group(
                         .iter()
                         .map(|(rect, _)| *rect)
                         .min_by(|a, b| a.top.total_cmp(&b.top))
-                        .expect("a cluster has controls")
+                        .expect("a grid column has controls")
                 })
                 .collect::<Vec<_>>();
             if row_spans_questions(words, &tops) {
-                (true, column)
+                (true, target_column?)
             } else if rows_are_uniform(&column_runs, row.len()) {
                 (false, row)
             } else {
@@ -5407,24 +5454,24 @@ mod tests {
             gray: vec![255; 800 * 500],
             scale: 2.,
             words: vec![
-                test_word("Preferred", 100., 20., 160., 32.),
-                test_word("delivery", 164., 20., 210., 32.),
-                test_word("method", 100., 36., 150., 48.),
-                test_word("Preferred", 330., 20., 390., 32.),
-                test_word("billing", 394., 20., 432., 32.),
-                test_word("method", 330., 36., 380., 48.),
+                test_word("Preferred", 100., 20., 140., 32.),
+                test_word("delivery", 144., 20., 170., 32.),
+                test_word("method", 100., 36., 140., 48.),
+                test_word("Preferred", 200., 20., 240., 32.),
+                test_word("billing", 244., 20., 270., 32.),
+                test_word("method", 200., 36., 240., 48.),
                 test_word("Email", 120., 80., 155., 92.),
-                test_word("Monthly", 350., 80., 397., 92.),
+                test_word("Monthly", 220., 80., 267., 92.),
                 test_word("Mail", 120., 115., 146., 127.),
-                test_word("Annual", 350., 115., 391., 127.),
+                test_word("Annual", 220., 115., 261., 127.),
             ],
             vectors: vec![],
             blanks: vec![],
             circles: vec![
                 rect(100., 80., 12., 12.),
-                rect(330., 80., 12., 12.),
+                rect(200., 80., 12., 12.),
                 rect(100., 115., 12., 12.),
-                rect(330., 115., 12., 12.),
+                rect(200., 115., 12., 12.),
             ],
             blocked: vec![],
             name_prefix: "wrapped-headings".into(),
@@ -5456,6 +5503,67 @@ mod tests {
     }
 
     #[test]
+    fn neighboring_wrapped_heading_does_not_hide_a_shorter_heading() {
+        let rect = |x, y, w, h| TextRect {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        let input = PageInput {
+            page: 0,
+            width: 800,
+            height: 500,
+            gray: vec![255; 800 * 500],
+            scale: 2.,
+            words: vec![
+                test_word("Delivery", 100., 20., 140., 32.),
+                test_word("method", 144., 20., 180., 32.),
+                test_word("Billing", 210., 10., 270., 22.),
+                test_word("method", 210., 34., 270., 46.),
+                test_word("Email", 120., 80., 155., 92.),
+                test_word("Monthly", 230., 80., 277., 92.),
+                test_word("Mail", 120., 115., 146., 127.),
+                test_word("Annual", 230., 115., 271., 127.),
+            ],
+            vectors: vec![],
+            blanks: vec![],
+            circles: vec![
+                rect(100., 80., 12., 12.),
+                rect(210., 80., 12., 12.),
+                rect(100., 115., 12., 12.),
+                rect(210., 115., 12., 12.),
+            ],
+            blocked: vec![],
+            name_prefix: "neighbor-wrapped".into(),
+            supplement_ocr: false,
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 4, "{found:?}");
+        assert!(
+            found
+                .iter()
+                .all(|field| field.spec.kind == FieldKind::Radio)
+        );
+        let group = |label: &str| {
+            found
+                .iter()
+                .find(|field| field.spec.label == label)
+                .unwrap()
+                .spec
+                .group
+                .clone()
+        };
+        assert_eq!(group("Email"), group("Mail"));
+        assert_eq!(group("Monthly"), group("Annual"));
+        assert_ne!(
+            group("Email"),
+            group("Monthly"),
+            "a neighboring wrapped line must not hide this column's heading"
+        );
+    }
+
+    #[test]
     fn earlier_aligned_grid_does_not_supply_headings_for_a_later_grid() {
         let rect = |x, y, w, h| TextRect {
             left: x,
@@ -5474,12 +5582,12 @@ mod tests {
                 test_word("B", 250., 40., 260., 52.),
                 test_word("C", 120., 70., 130., 82.),
                 test_word("D", 250., 70., 260., 82.),
-                test_word("Delivery", 100., 260., 160., 272.),
-                test_word("Billing", 230., 260., 290., 272.),
-                test_word("Email", 120., 300., 155., 312.),
-                test_word("Monthly", 250., 300., 297., 312.),
-                test_word("Mail", 120., 330., 146., 342.),
-                test_word("Annual", 250., 330., 291., 342.),
+                test_word("Delivery", 100., 120., 160., 132.),
+                test_word("Billing", 230., 120., 290., 132.),
+                test_word("Email", 120., 150., 155., 162.),
+                test_word("Monthly", 250., 150., 297., 162.),
+                test_word("Mail", 120., 180., 146., 192.),
+                test_word("Annual", 250., 180., 291., 192.),
             ],
             vectors: vec![],
             blanks: vec![],
@@ -5488,10 +5596,10 @@ mod tests {
                 rect(230., 40., 12., 12.),
                 rect(100., 70., 12., 12.),
                 rect(230., 70., 12., 12.),
-                rect(100., 300., 12., 12.),
-                rect(230., 300., 12., 12.),
-                rect(100., 330., 12., 12.),
-                rect(230., 330., 12., 12.),
+                rect(100., 150., 12., 12.),
+                rect(230., 150., 12., 12.),
+                rect(100., 180., 12., 12.),
+                rect(230., 180., 12., 12.),
             ],
             blocked: vec![],
             name_prefix: "two-grids".into(),
