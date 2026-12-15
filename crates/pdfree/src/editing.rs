@@ -846,7 +846,7 @@ impl State {
                 self.viewport.previous_view = None;
                 self.viewport.dirty = true;
                 self.render.render_error = None;
-                ui.invoke_focus_document();
+                ui.invoke_focus_document_programmatic();
                 true
             }
             Event::FileDone {
@@ -892,7 +892,7 @@ impl State {
                     ui.set_file_message(format!("Pages exported to {}", path.display()).into());
                     ui.set_page_tools_visible(false);
                 }
-                ui.invoke_focus_document();
+                ui.invoke_focus_document_programmatic();
                 true
             }
             Event::FileError {

@@ -645,6 +645,10 @@ export component AppWindow inherits Window {
     in-out property <float> form-edit-w;
     in-out property <float> form-edit-h;
     in-out property <bool> form-edit-focus-pending: false;
+    // Set while the application moves focus to the document after an edit.
+    // Focus-loss handlers must not treat that as the reader leaving a form
+    // control and cancel the restore that follows the edit.
+    in-out property <bool> programmatic-focus: false;
     // True while a page-field editor (inside the page, not the form panel)
     // owns focus. Used to make one F6 press move to the panel.
     in-out property <bool> page-editor-focus: false;
@@ -998,6 +1002,11 @@ export component AppWindow inherits Window {
         }
     }
     public function focus-document() { root.page-editor-focus = false; keys.focus(); }
+    public function focus-document-programmatic() {
+        root.programmatic-focus = true;
+        root.focus-document();
+        root.programmatic-focus = false;
+    }
     public function focus-search() { search-entry.focus(); }
     public function focus-rename() { rename-edit.focus(); rename-edit.select-all(); }
     public function focus-note() { note-edit.focus(); }
@@ -1737,13 +1746,13 @@ export component AppWindow inherits Window {
                                 input-type: root.form-password ? InputType.password : InputType.text;
                                 text <=> root.form-value; enabled: root.form-editable && !root.file-busy;
                                 accepted => { root.action("form-commit"); }
-                                changed has-focus => { if !self.has-focus { root.form-blur += 1; root.form-focus-left(); } }
+                                changed has-focus => { if !self.has-focus { root.form-blur += 1; if !root.programmatic-focus { root.form-focus-left(); } } }
                                 key-pressed(event) => { if event.text==Key.Tab {root.action(event.modifiers.shift ? "form-previous" : "form-next");return accept;}return reject; }
                             }
                             if root.form-value-kind==1 && !root.form-password: TextEdit {
                                 accessible-label: root.form-text.value_for + (root.form-label == "" ? root.form-text.selected_field : root.form-label);
                                 height: 110px; text <=> root.form-value; enabled: root.form-editable && !root.file-busy;
-                                changed has-focus => { if !self.has-focus { root.form-blur += 1; root.form-focus-left(); } }
+                                changed has-focus => { if !self.has-focus { root.form-blur += 1; if !root.programmatic-focus { root.form-focus-left(); } } }
                                 key-pressed(event) => { if event.text==Key.Tab { root.form-value = self.text; root.action(event.modifiers.shift ? "form-previous" : "form-next"); return accept; } return reject; }
                             }
                             if root.form-value-kind==4 || root.form-value-kind==5: selected-check := FormCheckBox {
@@ -1751,7 +1760,7 @@ export component AppWindow inherits Window {
                                 focus-pending: root.form-value-focus-pending || root.form-list-focus;
                                 focus-taken => { root.form-value-focus-pending = false; }
                                 focus-enter => { root.form-list-focus = true; }
-                                focus-leave => { root.form-list-focus = false; root.form-focus-left(); }
+                                focus-leave => { root.form-list-focus = false; if !root.programmatic-focus { root.form-focus-left(); } }
                                 label: root.form-text.selected + " " + (root.form-label == "" ? root.form-text.selected_field : root.form-label);
                                 checked <=> root.form-checked;
                                 enabled: root.form-editable && !root.file-busy;
@@ -1764,7 +1773,7 @@ export component AppWindow inherits Window {
                                 changed value-focus => { if value-focus { self.focus(); root.form-value-focus-pending = false; } }
                                 changed request => { if value-focus { self.focus(); root.form-value-focus-pending = false; } }
                                 model: root.form-choice-labels; accessible-label: root.form-text.value_for + (root.form-label == "" ? root.form-text.selected_field : root.form-label); current-index <=> root.form-choice; enabled: root.form-editable && !root.file-busy; selected(value) => { root.action("form-choice"); }
-                                changed has-focus => { root.form-list-focus = self.has-focus; if !self.has-focus { root.form-focus-left(); } }
+                                changed has-focus => { root.form-list-focus = self.has-focus; if !self.has-focus && !root.programmatic-focus { root.form-focus-left(); } }
                             }
 
                             if root.form-value-kind==8: VerticalLayout {
@@ -1947,7 +1956,7 @@ export component AppWindow inherits Window {
                         enabled: !root.file-busy;
                         edited => { root.form-value = self.text; }
                         accepted => { root.form-value = self.text; root.action("form-commit"); }
-                        changed has-focus => { if self.has-focus { root.page-editor-focus = true; } else { root.page-editor-focus = false; root.form-value = self.text; root.form-blur += 1; root.form-focus-left(); } }
+                        changed has-focus => { if self.has-focus { root.page-editor-focus = true; } else { root.page-editor-focus = false; root.form-value = self.text; root.form-blur += 1; if !root.programmatic-focus { root.form-focus-left(); } } }
                         key-pressed(event) => { if event.text==Key.Tab { root.form-value = self.text; root.action(event.modifiers.shift ? "form-previous" : "form-next"); return accept; } return reject; }
                     }
                     if root.form-mode>0 && root.form-selected && root.form-edit-index>=0 && root.form-editable && root.high-contrast && root.form-value-kind==1: FormPageEditorOutline {
@@ -1970,7 +1979,7 @@ export component AppWindow inherits Window {
                         text: root.form-value;
                         enabled: !root.file-busy;
                         edited => { root.form-value = self.text; }
-                        changed has-focus => { if self.has-focus { root.page-editor-focus = true; } else { root.page-editor-focus = false; root.form-value = self.text; root.form-blur += 1; root.form-focus-left(); } }
+                        changed has-focus => { if self.has-focus { root.page-editor-focus = true; } else { root.page-editor-focus = false; root.form-value = self.text; root.form-blur += 1; if !root.programmatic-focus { root.form-focus-left(); } } }
                         key-pressed(event) => { if event.text==Key.Tab { root.form-value = self.text; root.action(event.modifiers.shift ? "form-previous" : "form-next"); return accept; } return reject; }
                     }
                     if root.form-mode>0 && root.form-selected && root.form-edit-index>=0 && root.form-editable && root.high-contrast && root.form-value-kind==6: FormPageEditorOutline {
@@ -2009,7 +2018,7 @@ export component AppWindow inherits Window {
                                     root.form-handle-focus-kind = 0;
                                 }
                             }
-                            changed has-focus => { if !self.has-focus { root.form-focus-left(); } }
+                            focus-lost(reason) => { if reason != FocusReason.programmatic && !root.programmatic-focus { root.form-focus-left(); } }
                             focus-on-click: false;
                             accessible-role: AccessibleRole.button;
                             accessible-label: root.form-text.move_field + (root.form-label == "" ? root.form-text.selected_field : root.form-label);
@@ -2053,7 +2062,7 @@ export component AppWindow inherits Window {
                                     root.form-handle-focus-kind = 0;
                                 }
                             }
-                            changed has-focus => { if !self.has-focus { root.form-focus-left(); } }
+                            focus-lost(reason) => { if reason != FocusReason.programmatic && !root.programmatic-focus { root.form-focus-left(); } }
                             focus-on-click: false;
                             accessible-role: AccessibleRole.button;
                             accessible-label: root.form-text.resize_field + (root.form-label == "" ? root.form-text.selected_field : root.form-label);

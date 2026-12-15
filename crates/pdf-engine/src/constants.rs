@@ -9,9 +9,10 @@ pub const MAX_PAGES: usize = 1_000_000;
 /// old limit and leaves room for short pages.
 pub const MAX_ACTIVE_FORM_PAGES: usize = 64;
 
-/// Maximum number of pages requested in a single forms query. Two spare slots
-/// keep a pending target and the review page beside the active layout.
-pub const MAX_FORM_PAGES: usize = MAX_ACTIVE_FORM_PAGES + 2;
+/// Maximum number of pages requested in a single forms query. Three spare
+/// slots keep a pending target, the review page, and a waiting navigation
+/// target beside the active layout.
+pub const MAX_FORM_PAGES: usize = MAX_ACTIVE_FORM_PAGES + 3;
 
 /// Maximum number of form problems one completion check reports. The list is
 /// meant for a person to work through, so a longer tail adds no value and

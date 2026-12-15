@@ -5988,6 +5988,52 @@ fn form_refresh_keeps_sixty_four_active_pages() {
         }
     }
     assert_eq!(ui.get_form_surfaces().row_count(), 64);
+
+    // A pending selection, the review front, and a waiting navigation target
+    // are three distinct off-view extras. All three must fit beside the full
+    // active layout without evicting its records.
+    {
+        let mut state = state.borrow_mut();
+        state
+            .forms
+            .test_set_pending_selection(64, "pending_page_field");
+        state.forms.test_set_review_pages(&[65]);
+        state.forms.test_set_navigation(Some((false, 66, 1, true)));
+        state.forms.test_set_pending_action("form-enter-next");
+    }
+    state
+        .borrow_mut()
+        .form_refresh(&ui, &(0..64).collect::<Vec<_>>());
+    {
+        let state = state.borrow();
+        let wanted = state.forms.test_wanted();
+        assert_eq!(
+            wanted.len(),
+            67,
+            "all three extras must fit beside the active budget"
+        );
+        for page in 0..64 {
+            assert!(
+                wanted.contains(&page),
+                "active page {page} must stay in the request"
+            );
+            assert!(
+                state.forms.records.contains_key(&page),
+                "active page {page} must keep its form records"
+            );
+        }
+        assert!(wanted.contains(&64), "the pending target stays requested");
+        assert!(wanted.contains(&65), "the review page stays requested");
+        assert!(
+            wanted.contains(&66),
+            "the navigation target stays requested"
+        );
+    }
+    assert_eq!(
+        ui.get_form_surfaces().row_count(),
+        64,
+        "the extra pages must not evict an active overlay"
+    );
 }
 
 #[test]
@@ -8398,6 +8444,100 @@ fn form_focus_left_cancels_a_delayed_focus_restore() {
         ui.get_form_handle_focus_request(),
         before_handle + 1,
         "a handle that kept focus must receive its restore request"
+    );
+}
+
+#[test]
+fn find_clears_a_delayed_list_focus_restore() {
+    let (_window, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    ui.set_form_list_focus(true);
+    state
+        .borrow_mut()
+        .forms
+        .test_set_pending_focus(0, "account_email", true, None);
+
+    state.borrow_mut().action(&ui, "find");
+    assert!(ui.get_search_visible());
+    assert!(!ui.get_form_list_focus(), "Find leaves the option list");
+    assert!(!ui.get_form_value_focus_pending());
+    assert!(!ui.get_form_edit_focus_pending());
+    assert_eq!(
+        state.borrow().forms.test_pending_focus(),
+        Some((false, None)),
+        "Find must drop the delayed focus restore"
+    );
+}
+
+#[test]
+fn programmatic_document_focus_keeps_a_pending_form_restore() {
+    let (_window, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    select_browser_row(&state, &ui, "account_email");
+    state
+        .borrow_mut()
+        .forms
+        .test_set_pending_focus(0, "account_email", true, None);
+
+    // Changed and FileDone move focus to the document before the form
+    // handlers run. That programmatic move must not cancel the restore.
+    ui.invoke_focus_document_programmatic();
+    assert_eq!(
+        state.borrow().forms.test_pending_focus(),
+        Some((true, None)),
+        "the form restore must survive the document focus move"
+    );
+}
+
+#[test]
+fn form_review_clears_an_older_navigation_continuation() {
+    let (_window, ui, state) = browser_review_form_on_three_pages();
+    select_browser_row(&state, &ui, "account_email");
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&1) && !s.forms.records.contains_key(&2)
+    });
+    ui.invoke_action("form-review-next".into());
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        Some("form-enter-next")
+    );
+
+    // The main Review action starts from the queue front. The older Next
+    // continuation must not replay after it selects a field.
+    ui.invoke_action("form-review".into());
+    assert_ne!(
+        state.borrow().forms.test_pending_action(),
+        Some("form-enter-next"),
+        "Review must replace the older navigation continuation"
+    );
+    assert_eq!(
+        ui.get_form_name().as_str(),
+        "account_email",
+        "Review must select the queue-front field"
+    );
+}
+
+#[test]
+fn form_refresh_clears_a_navigation_target_past_the_last_page() {
+    let (_window, ui, state) = browser_review_form_on_three_pages();
+    {
+        let mut state = state.borrow_mut();
+        state
+            .forms
+            .test_set_navigation(Some((false, 9999, 1, true)));
+        state.forms.test_set_pending_action("form-enter-next");
+    }
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    assert_eq!(
+        state.borrow().forms.test_navigation(),
+        None,
+        "an out-of-range target cannot receive a page event"
+    );
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        None,
+        "the stuck continuation must be cleared"
     );
 }
 

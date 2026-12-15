@@ -970,6 +970,14 @@ impl Forms {
         self.navigation
     }
     #[cfg(test)]
+    pub(super) fn test_set_navigation(&mut self, navigation: Option<(bool, usize, usize, bool)>) {
+        self.navigation = navigation;
+    }
+    #[cfg(test)]
+    pub(super) fn test_set_review_pages(&mut self, pages: &[usize]) {
+        self.review_pages = pages.iter().copied().collect();
+    }
+    #[cfg(test)]
     pub(super) fn test_has_pending(&self) -> bool {
         self.pending.is_some()
     }
@@ -2293,30 +2301,33 @@ impl State {
     }
     /// True when a navigation target is already requested or is where the
     /// reader is looking, so its records can still arrive.
-    fn navigation_page_is_requested(&self, page: usize) -> bool {
-        self.forms.wanted.contains(&page)
-            || page == self.viewport.current_page
-            || page == self.viewport.reading_page
-            || self
-                .forms
-                .pending
-                .as_ref()
-                .is_some_and(|pending| pending.page == page)
-            || self.forms.review_pages.front() == Some(&page)
+    fn navigation_page_is_requested(&self, page: usize, page_count: usize) -> bool {
+        page < page_count
+            && (self.forms.wanted.contains(&page)
+                || page == self.viewport.current_page
+                || page == self.viewport.reading_page
+                || self
+                    .forms
+                    .pending
+                    .as_ref()
+                    .is_some_and(|pending| pending.page == page)
+                || self.forms.review_pages.front() == Some(&page))
     }
     /// The page a navigation step waits for while its records are unloaded,
     /// with its review flag. A target that is no longer requested or visible
     /// is stale and must not block the continuation forever.
-    fn waiting_navigation_page(&self) -> Option<(usize, bool)> {
+    fn waiting_navigation_page(&self, page_count: usize) -> Option<(usize, bool)> {
         self.forms.navigation.and_then(|(_, page, _, review)| {
-            (!self.forms.records.contains_key(&page) && self.navigation_page_is_requested(page))
-                .then_some((page, review))
+            (page < page_count
+                && !self.forms.records.contains_key(&page)
+                && self.navigation_page_is_requested(page, page_count))
+            .then_some((page, review))
         })
     }
     /// The page a pending navigation action waits for while its records are
     /// still unloaded. form_refresh requests it even when the active layout
     /// has moved away, so a save cannot strand the continuation.
-    fn pending_navigation_page(&self) -> Option<usize> {
+    fn pending_navigation_page(&self, page_count: usize) -> Option<usize> {
         if !self
             .forms
             .pending_action
@@ -2325,20 +2336,44 @@ impl State {
         {
             return None;
         }
-        self.forms
-            .navigation
-            .and_then(|(_, page, _, _)| (!self.forms.records.contains_key(&page)).then_some(page))
+        self.forms.navigation.and_then(|(_, page, _, _)| {
+            (page < page_count && !self.forms.records.contains_key(&page)).then_some(page)
+        })
     }
     /// Drop a navigation target that is neither loaded nor requested and is
     /// not where the reader is looking. A new action must start from the
     /// current page instead of waiting on a page that will not load.
-    fn discard_unrequested_navigation(&mut self) -> Option<bool> {
+    fn discard_unrequested_navigation(&mut self, page_count: usize) -> Option<bool> {
         let (_, page, _, review) = self.forms.navigation?;
-        if self.forms.records.contains_key(&page) || self.navigation_page_is_requested(page) {
+        if page < page_count
+            && (self.forms.records.contains_key(&page)
+                || self.navigation_page_is_requested(page, page_count))
+        {
             return None;
         }
         self.forms.navigation = None;
         Some(review)
+    }
+    /// Drop a navigation target that no longer exists. The engine filters an
+    /// out-of-range page from the request and emits no Forms event or
+    /// ReaderError, so the continuation must not wait for one.
+    fn clear_out_of_range_navigation(&mut self, page_count: usize) -> bool {
+        let Some((_, page, _, _)) = self.forms.navigation else {
+            return false;
+        };
+        if page < page_count {
+            return false;
+        }
+        self.forms.navigation = None;
+        if self
+            .forms
+            .pending_action
+            .as_deref()
+            .is_some_and(waits_for_navigation_page)
+        {
+            self.forms.pending_action = None;
+        }
+        true
     }
     /// Resume an action that waited for an asynchronous save or page load.
     fn resume_pending_action(&mut self, ui: &AppWindow) {
@@ -2352,10 +2387,11 @@ impl State {
         if ui.get_file_busy() || self.forms.pending.is_some() {
             return;
         }
+        let page_count = ui.get_page_count().max(0) as usize;
         // The target can become unrequested after Event::Changed clears the
         // page request. Keep review mode while dropping that stale target so
         // the continuation starts from the page in front of the reader.
-        if self.discard_unrequested_navigation() == Some(true) {
+        if self.discard_unrequested_navigation(page_count) == Some(true) {
             let review_action = match self.forms.pending_action.as_deref() {
                 Some("form-enter-next") => Some("form-review-next"),
                 Some("form-enter-previous") => Some("form-review-previous"),
@@ -2370,7 +2406,8 @@ impl State {
         };
         // A navigation action needs the target page records. Another page
         // event must not make it skip the target and advance the queue.
-        if waits_for_navigation_page(&action) && self.waiting_navigation_page().is_some() {
+        if waits_for_navigation_page(&action) && self.waiting_navigation_page(page_count).is_some()
+        {
             return;
         }
         self.forms.pending_action = None;
@@ -2751,6 +2788,7 @@ impl State {
         if ui.get_file_busy() {
             return true;
         }
+        let page_count = ui.get_page_count().max(0) as usize;
         match action {
             "form-digital-cancel" => {
                 ui.set_digital_visible(false);
@@ -2954,7 +2992,7 @@ impl State {
                 }
             }
             "form-next" | "form-previous" => {
-                if self.discard_unrequested_navigation().is_some()
+                if self.discard_unrequested_navigation(page_count).is_some()
                     && self
                         .forms
                         .pending_action
@@ -2971,10 +3009,24 @@ impl State {
                 self.form_navigate(ui, action == "form-previous", false, false);
             }
             "form-review" | "form-review-next" | "form-review-previous" => {
+                if action == "form-review" {
+                    // The main Review action starts from the queue front. An
+                    // older Next/Previous continuation must not replay after
+                    // this action selects a field.
+                    if self
+                        .forms
+                        .pending_action
+                        .as_deref()
+                        .is_some_and(waits_for_navigation_page)
+                    {
+                        self.forms.pending_action = None;
+                    }
+                    self.forms.navigation = None;
+                }
                 // A new review action replaces a continuation whose target
                 // is no longer requested, instead of being swallowed by the
                 // page guard below.
-                if self.discard_unrequested_navigation().is_some()
+                if self.discard_unrequested_navigation(page_count).is_some()
                     && self
                         .forms
                         .pending_action
@@ -2988,7 +3040,7 @@ impl State {
                 }
                 self.fill_review_pages();
                 if action != "form-review"
-                    && let Some((_, review)) = self.waiting_navigation_page()
+                    && let Some((_, review)) = self.waiting_navigation_page(page_count)
                 {
                     // A waiting review step must not advance from its
                     // unloaded page. A review press during an ordinary page
@@ -4866,6 +4918,8 @@ impl State {
         if ui.get_form_mode() == 0 {
             return;
         }
+        let page_count = ui.get_page_count().max(0) as usize;
+        self.clear_out_of_range_navigation(page_count);
         // One full-document count per revision; the engine answers asynchronously.
         let request = (self.document.document, self.editor.revision);
         if self.forms.review_requested != Some(request) {
@@ -4880,12 +4934,11 @@ impl State {
             .take(MAX_ACTIVE_FORM_PAGES)
             .collect::<Vec<_>>();
         // The active layout, a pending browser target, the review page, and a
-        // waiting navigation target can be four different pages. Request the
-        // extras first so an active page cannot delay the event that resumes
-        // the continuation. If the engine budget is full, the active tail
-        // gives way; those pages return when the extra target resolves.
+        // waiting navigation target can be four different pages. The engine
+        // budget has a spare slot for each extra, so request them first
+        // without evicting an active page.
         let mut extra = Vec::new();
-        if let Some(page) = self.pending_navigation_page() {
+        if let Some(page) = self.pending_navigation_page(page_count) {
             extra.push(page);
         }
         if let Some(page) = pending_page {
