@@ -272,22 +272,21 @@ impl PreparedRename {
                 if fs::metadata(&backup).is_ok_and(|m| m.len() == 0) {
                     let _ = fs::remove_file(&backup);
                 }
-                // On Unix a failed replacement leaves the original at `target`:
-                // the final rename is the only step that changes it. Roll the
-                // original back to its source name even though the recovery copy
-                // exists. Keep that copy: path and inode checks are racy, and it
-                // may be the only intact copy if the target was modified in
-                // place.
+                // A concurrent writer may have replaced `target`, and an in-place
+                // rewrite preserves its inode, so path/inode checks cannot prove
+                // it still holds the original. Do not move it back over `source`;
+                // keep the recovery copy and report where it is.
                 #[cfg(not(windows))]
                 if backup.exists() && target.exists() {
                     return (
                         baseline,
-                        rollback_rename(
-                            source,
-                            target.clone(),
-                            moved,
-                            format!("Saving annotations failed: {e}"),
-                        ),
+                        Err(CommitFailure {
+                            path: target.clone(),
+                            message: format!(
+                                "Saving failed ({e}). Original recovery copy is at {}. Draft annotations remain available; use Open to recover.",
+                                backup.display()
+                            ),
+                        }),
                     );
                 }
                 // ReplaceFile can leave the original at its backup name on rare failures.
