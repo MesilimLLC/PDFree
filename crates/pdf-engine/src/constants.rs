@@ -158,7 +158,8 @@ pub const DETECTION_DISK_CACHE_BYTES: u64 = 32 * 1024 * 1024;
 /// Maximum bytes for one cached source document. A larger result is not
 /// stored; recognition still succeeds. The same estimate bounds the memory
 /// cache for one source, so four sources stay near 32 MiB. Page pixels and
-/// OCR text are never cached.
+/// raw OCR output are never cached; field labels derived from OCR may be
+/// retained.
 pub const DETECTION_CACHE_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Maximum number of detected fields before aborting.

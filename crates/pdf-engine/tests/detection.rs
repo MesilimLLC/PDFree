@@ -108,6 +108,42 @@ fn remove_temp_pdf(path: PathBuf) {
         last_error.unwrap()
     );
 }
+struct TempPdf(PathBuf);
+impl Drop for TempPdf {
+    fn drop(&mut self) {
+        for _ in 0..40 {
+            match std::fs::remove_file(&self.0) {
+                Ok(()) => return,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::PermissionDenied
+                        || error.raw_os_error() == Some(32) =>
+                {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(_) => return,
+            }
+        }
+    }
+}
+struct TempDir(PathBuf);
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        for _ in 0..40 {
+            match std::fs::remove_dir_all(&self.0) {
+                Ok(()) => return,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::PermissionDenied
+                        || error.raw_os_error() == Some(32) =>
+                {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(_) => return,
+            }
+        }
+    }
+}
 fn run(scanned: bool) {
     let path = sample(scanned);
     let e = Engine::spawn(1);
@@ -189,6 +225,7 @@ fn native_form_detection_creates_fields_as_one_revision() {
 #[test]
 fn spanish_scanned_form_finds_spanish_fields() {
     let path = spanish_sample();
+    let _path = TempPdf(path.clone());
     let e = Engine::spawn(1);
     e.open(1, 1, path.clone());
     loop {
@@ -273,7 +310,6 @@ fn spanish_scanned_form_finds_spanish_fields() {
         }
     }
     drop(e);
-    remove_temp_pdf(path);
 }
 fn three_page_form() -> PathBuf {
     pages_form(3)
@@ -349,6 +385,7 @@ fn detection_processes_a_multi_page_form_in_one_run() {
 #[test]
 fn detection_scans_more_than_100_pages_as_one_edit() {
     let path = pages_form(101);
+    let _path = TempPdf(path.clone());
     let e = Engine::spawn(3);
     e.open(1, 1, path.clone());
     loop {
@@ -409,7 +446,6 @@ fn detection_scans_more_than_100_pages_as_one_edit() {
         }
     }
     drop(e);
-    remove_temp_pdf(path);
 }
 #[test]
 fn changed_file_does_not_reuse_the_old_cache() {
@@ -578,6 +614,7 @@ fn spanish_detection_does_not_reuse_english_page_cache() {
             .as_nanos()
     ));
     doc.save(path.to_str().unwrap()).unwrap();
+    let _path = TempPdf(path.clone());
     let e = Engine::spawn(1);
     e.open(1, 1, path.clone());
     loop {
@@ -620,7 +657,6 @@ fn spanish_detection_does_not_reuse_english_page_cache() {
         }
     }
     drop(e);
-    remove_temp_pdf(path);
 }
 
 fn detect_for_disk_cache(engine: &Engine, path: &Path) -> (usize, usize) {
@@ -690,6 +726,8 @@ fn disk_cache_reuses_every_page_in_same_and_new_sessions() {
             .as_nanos()
     ));
     std::fs::create_dir_all(&dir).unwrap();
+    let _path = TempPdf(path.clone());
+    let _dir = TempDir(dir.clone());
 
     let first = Engine::spawn_with_detection_cache(3, Some(dir.clone()));
     let (count, cached) = detect_all_for_disk_cache(&first, &path, 1, PAGES);
@@ -708,9 +746,6 @@ fn disk_cache_reuses_every_page_in_same_and_new_sessions() {
     assert_eq!(count, PAGES);
     assert_eq!(cached, PAGES, "every cached page must be reused");
     drop(second);
-
-    remove_temp_pdf(path);
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -725,6 +760,8 @@ fn disk_cache_reuses_pages_across_sessions_and_clear_removes_them() {
             .as_nanos()
     ));
     std::fs::create_dir_all(&dir).unwrap();
+    let _path = TempPdf(path.clone());
+    let _dir = TempDir(dir.clone());
 
     let first = Engine::spawn_with_detection_cache(1, Some(dir.clone()));
     let (count, cached) = detect_for_disk_cache(&first, &path);
@@ -788,7 +825,4 @@ fn disk_cache_reuses_pages_across_sessions_and_clear_removes_them() {
     assert_eq!(count, 2);
     assert_eq!(cached, 0, "a cleared cache must not be reused");
     drop(third);
-
-    remove_temp_pdf(path);
-    std::fs::remove_dir_all(dir).unwrap();
 }
