@@ -952,8 +952,16 @@ pub(crate) fn print_copy(
 ) -> Result<PathBuf, String> {
     print_rights(doc)?;
     let mut copy = restore(&serialize(doc)?, password)?;
-    files::publish(doc, &mut copy, source, password, target, current)
+    #[cfg(target_os = "linux")]
+    {
+        files::publish_unencrypted(doc, &mut copy, source, target, current)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        files::publish(doc, &mut copy, source, password, target, current)
+    }
 }
+
 static EXPORT_ID: AtomicU64 = AtomicU64::new(0);
 struct ExportStage(PathBuf);
 impl Drop for ExportStage {

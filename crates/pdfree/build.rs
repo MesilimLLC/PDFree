@@ -1,9 +1,11 @@
 fn main() {
     println!("cargo:rerun-if-changed=pdfree.rc");
     println!("cargo:rerun-if-changed=../../assets/pdfree.ico");
-    embed_resource::compile_for("pdfree.rc", ["pdfree"], embed_resource::NONE)
-        .manifest_required()
-        .expect("embed PDFree executable icon");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        embed_resource::compile_for("pdfree.rc", ["pdfree"], embed_resource::NONE)
+            .manifest_required()
+            .expect("embed PDFree executable icon");
+    }
 
     slint_build::compile_with_config(
         "ui/app.slint",

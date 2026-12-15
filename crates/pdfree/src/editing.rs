@@ -2,6 +2,8 @@ use super::State;
 use crate::{AnnotationItem, AnnotationSurface, AppWindow};
 use pdf_engine::{EditCommand, Event, FileAction, NativeAnnotation};
 use slint::{ComponentHandle, ModelRc, VecModel};
+#[cfg(target_os = "linux")]
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::{collections::BTreeMap, path::PathBuf};
 use viewer_core::{Annotation, Layout, parse_pages, validate_pdf_name};
 #[derive(Clone, Copy)]
@@ -12,7 +14,7 @@ pub enum ToolDialog {
     Split,
 }
 
-fn page_ranges(pages: &[usize]) -> String {
+pub(super) fn page_ranges(pages: &[usize]) -> String {
     let mut out = Vec::new();
     let mut pages = pages.iter().copied().peekable();
     while let Some(first) = pages.next() {
@@ -46,11 +48,14 @@ pub(crate) struct Editor {
     tool_dialog: Option<ToolDialog>,
     dialog_pages: Vec<usize>,
     dialog_page: usize,
+    page_tool_operation: Option<u64>,
     delete_preview: Option<(u64, u64, Vec<usize>)>,
     close: bool,
     // Print copies actually handed to the OS printer (recorded under tests).
     #[cfg(test)]
     pub(super) printed: Vec<PathBuf>,
+    #[cfg(target_os = "linux")]
+    pub(crate) print_directory: Option<PathBuf>,
 }
 impl State {
     pub(super) fn reset_editor(&mut self, ui: &AppWindow) {
@@ -64,6 +69,8 @@ impl State {
         ui.set_file_message("".into());
         ui.set_note_visible(false);
         ui.set_note_placement(false);
+        ui.set_note_anchor_visible(false);
+        ui.set_page_tools_message("".into());
         ui.set_pending_open(false);
         ui.set_pending_close(false);
         ui.set_pending_unload(false);
@@ -136,6 +143,9 @@ impl State {
         ui.set_highlight_visible(false);
         ui.set_note_visible(false);
         ui.set_note_placement(false);
+        ui.set_motion_settings_visible(false);
+        ui.invoke_clear_motion_return();
+        ui.set_help_title("".into());
         ui.set_rename_active(false);
         ui.invoke_focus_modal();
     }
@@ -216,9 +226,30 @@ impl State {
                         self.editor.dialog_page,
                     ),
                 };
-                self.file_started(ui, ok, "Exporting pages…");
+                self.page_tool_started(ui, ok, "Exporting pages…");
             }
         }
+    }
+    fn page_tool_message(&self, ui: &AppWindow, message: impl Into<slint::SharedString>) {
+        if ui.get_page_tools_visible() {
+            ui.set_page_tools_message(message.into());
+        } else {
+            ui.set_file_message(message.into());
+        }
+    }
+    fn page_tool_started(&mut self, ui: &AppWindow, ok: bool, message: &str) {
+        if ok {
+            self.editor.page_tool_operation = Some(self.editor.operation);
+            ui.set_file_busy(true);
+        }
+        self.page_tool_message(
+            ui,
+            if ok {
+                message
+            } else {
+                "A file operation is already running. Try again."
+            },
+        );
     }
     fn file_started(&self, ui: &AppWindow, ok: bool, message: &str) {
         if ok {
@@ -257,48 +288,68 @@ impl State {
             return;
         }
         self.editor.operation += 1;
-        let stem = self
-            .document
-            .path
-            .as_ref()
-            .and_then(|p| p.file_stem())
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "document".into());
-        let directory = std::env::temp_dir().join("pdfree-print");
-        if std::fs::create_dir_all(&directory).is_err() {
-            ui.set_file_message("Could not prepare a print copy in the temp folder.".into());
-            return;
-        }
-        // The operation counter resets when a document is reopened, and print
-        // copies stay on disk for the asynchronous spooler, so probe for a
-        // name that does not collide with an earlier session's copy.
-        let mut target = directory.join(format!("{stem}-print-{}.pdf", self.editor.operation));
-        let mut unique = 1;
-        while std::fs::symlink_metadata(&target).is_ok() {
-            target = directory.join(format!(
-                "{stem}-print-{}-{}.pdf",
-                self.editor.operation, unique
-            ));
-            unique += 1;
-        }
-        self.file_started(
-            ui,
-            self.engine.print_copy(
-                self.document.document,
-                self.editor.revision,
-                self.editor.operation,
-                target,
-            ),
-            "Preparing to print…",
+        #[cfg(target_os = "linux")]
+        let target = match create_print_target() {
+            Ok(path) => {
+                self.editor.print_directory = path.parent().map(PathBuf::from);
+                path
+            }
+            Err(error) => {
+                ui.set_file_message(error.into());
+                return;
+            }
+        };
+        #[cfg(not(target_os = "linux"))]
+        let target = {
+            let stem = self
+                .document
+                .path
+                .as_ref()
+                .and_then(|p| p.file_stem())
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "document".into());
+            let directory = std::env::temp_dir().join("pdfree-print");
+            if std::fs::create_dir_all(&directory).is_err() {
+                ui.set_file_message("Could not prepare a print copy in the temp folder.".into());
+                return;
+            }
+            let mut target = directory.join(format!("{stem}-print-{}.pdf", self.editor.operation));
+            let mut unique = 1;
+            while std::fs::symlink_metadata(&target).is_ok() {
+                target = directory.join(format!(
+                    "{stem}-print-{}-{}.pdf",
+                    self.editor.operation, unique
+                ));
+                unique += 1;
+            }
+            target
+        };
+        let started = self.engine.print_copy(
+            self.document.document,
+            self.editor.revision,
+            self.editor.operation,
+            target,
         );
+        self.file_started(ui, started, "Preparing to print…");
+        #[cfg(target_os = "linux")]
+        if !started {
+            cleanup_print_directory(self.editor.print_directory.take().as_deref());
+        }
     }
+    #[cfg(any(test, not(target_os = "linux")))]
     fn invoke_print(&mut self, path: &std::path::Path) -> Result<(), String> {
         #[cfg(test)]
         {
             self.editor.printed.push(path.to_path_buf());
             Ok(())
         }
-        #[cfg(not(test))]
+        #[cfg(all(not(test), target_os = "linux"))]
+        {
+            let _ = path;
+            // Linux CUPS submission is handled asynchronously from FileDone.
+            Ok(())
+        }
+        #[cfg(all(not(test), not(target_os = "linux")))]
         {
             print_file(path)
         }
@@ -323,6 +374,14 @@ impl State {
         );
     }
     pub(super) fn submit_edit(&mut self, ui: &AppWindow, command: EditCommand) {
+        let page_tool = matches!(
+            &command,
+            EditCommand::Rotate { .. }
+                | EditCommand::Move { .. }
+                | EditCommand::DeletePages { .. }
+                | EditCommand::Insert { .. }
+                | EditCommand::Blank { .. }
+        );
         self.editor.operation += 1;
         let ok = self.engine.edit(
             self.document.document,
@@ -331,9 +390,12 @@ impl State {
             self.viewport.generation + 1,
             command,
         );
-        self.file_started(ui, ok, "Applying change…");
+        if page_tool {
+            self.page_tool_started(ui, ok, "Applying change…");
+        } else {
+            self.file_started(ui, ok, "Applying change…");
+        }
         if ok {
-            ui.set_page_tools_visible(false);
             ui.set_highlight_visible(false);
             ui.set_annotation_list_visible(false);
         }
@@ -406,6 +468,7 @@ impl State {
             "cancel-note" => {
                 ui.set_note_visible(false);
                 ui.set_note_placement(false);
+                ui.set_note_anchor_visible(false);
                 self.editor.note_target = None;
                 ui.invoke_focus_document();
             }
@@ -413,6 +476,7 @@ impl State {
                 self.editor.delete_preview = None;
                 ui.set_delete_pages_preview("".into());
                 ui.set_page_tools_visible(false);
+                ui.set_page_tools_message("".into());
                 ui.invoke_focus_document();
             }
             "cancel-delete-pages" => {
@@ -432,8 +496,9 @@ impl State {
                     {
                         self.submit_edit(ui, EditCommand::DeletePages { pages });
                     } else {
-                        ui.set_file_message(
-                            "The document changed. Review the page range again.".into(),
+                        self.page_tool_message(
+                            ui,
+                            "The document changed. Review the page range again.",
                         );
                     }
                 }
@@ -499,20 +564,26 @@ impl State {
             "print" if ui.get_ready() => self.print(ui),
             "undo" if ui.get_can_undo() => self.submit_edit(ui, EditCommand::Undo),
             "redo" if ui.get_can_redo() => self.submit_edit(ui, EditCommand::Redo),
-            "page-tools" if ui.get_ready() => {
+            "page-tools" if ui.get_ready() && !ui.get_note_visible() => {
+                ui.set_note_placement(false);
+                ui.set_note_anchor_visible(false);
+                ui.set_page_tools_message("".into());
                 ui.set_page_range((self.page_now() + 1).to_string().into());
                 ui.set_move_to((self.page_now() + 1).to_string().into());
                 ui.set_page_tools_visible(true);
                 ui.invoke_focus_page_tools();
             }
-            "annotation-list" if ui.get_ready() => {
+            "annotation-list" if ui.get_ready() && !ui.get_note_visible() => {
+                ui.set_note_placement(false);
+                ui.set_note_anchor_visible(false);
                 ui.set_annotation_list_visible(true);
                 self.edit_overlays(ui);
                 ui.invoke_focus_modal();
             }
             "annotate-note" if ui.get_can_annotate() => {
                 ui.set_note_placement(true);
-                ui.set_file_message("Click a page to place a note.".into());
+                ui.set_note_anchor_visible(false);
+                ui.invoke_focus_document();
             }
             "annotate-highlight" if ui.get_can_annotate() => {
                 if let Some(Annotation::Highlight { page, mut rects }) =
@@ -540,7 +611,7 @@ impl State {
             }
             "rotate-left" | "rotate-right" | "delete-pages" | "extract-pages" => {
                 match parse_pages(ui.get_page_range().as_str(), self.viewport.sizes.len()) {
-                    Err(m) => ui.set_file_message(m.into()),
+                    Err(m) => self.page_tool_message(ui, m),
                     Ok(pages) => match action {
                         "extract-pages" if ui.get_can_copy() && ui.get_can_assemble() => {
                             self.editor.dialog_pages = pages;
@@ -548,9 +619,9 @@ impl State {
                         }
                         "delete-pages" if ui.get_can_assemble() => {
                             if pages.len() == self.viewport.sizes.len() {
-                                ui.set_file_message("Keep at least one page in the PDF.".into());
+                                self.page_tool_message(ui, "Keep at least one page in the PDF.");
                             } else {
-                                ui.set_file_message("".into());
+                                ui.set_page_tools_message("".into());
                                 ui.set_delete_pages_count(pages.len() as i32);
                                 ui.set_delete_pages_preview(page_ranges(&pages).into());
                                 self.editor.delete_preview =
@@ -577,7 +648,7 @@ impl State {
                                     degrees: if action == "rotate-left" { -90 } else { 90 },
                                 },
                             ),
-                        _ => ui.set_file_message("This PDF does not allow that operation.".into()),
+                        _ => self.page_tool_message(ui, "This PDF does not allow that operation."),
                     },
                 }
             }
@@ -590,7 +661,7 @@ impl State {
                             to: to - 1,
                         },
                     ),
-                    _ => ui.set_file_message("Enter a valid destination page number.".into()),
+                    _ => self.page_tool_message(ui, "Enter a valid destination page number."),
                 }
             }
             "blank-page" if ui.get_can_assemble() => self.submit_edit(
@@ -610,7 +681,7 @@ impl State {
             "split-pdf" if ui.get_can_copy() && ui.get_can_assemble() => {
                 let page = self.page_now();
                 if page + 1 >= self.viewport.sizes.len() {
-                    ui.set_file_message("Navigate to a page before the last page to split.".into());
+                    self.page_tool_message(ui, "Navigate to a page before the last page to split.");
                 } else {
                     self.editor.dialog_page = page;
                     self.editor.tool_dialog = Some(ToolDialog::Split);
@@ -644,8 +715,29 @@ impl State {
             ui.set_note_read_only(false);
             ui.set_annotation_editable(false);
             ui.set_note_text("".into());
+            if let Some(rect) = self.viewport.layout.pages.get(page) {
+                ui.set_note_anchor_x(rect.x + x * scale);
+                ui.set_note_anchor_y(rect.y + y * scale);
+                ui.set_note_anchor_visible(true);
+            }
             ui.set_note_visible(true);
             ui.invoke_focus_note();
+        }
+    }
+    /// Keep the note marker on its PDF point when the page layout moves under
+    /// it (window resize or zoom). `note_target` stores page-local points; the
+    /// marker is projected through the current page rectangle and zoom.
+    pub(super) fn refresh_note_anchor(&self, ui: &AppWindow) {
+        if !ui.get_note_anchor_visible() {
+            return;
+        }
+        let Some((page, x, y, _)) = self.editor.note_target else {
+            return;
+        };
+        let scale = self.viewport.zoom * 96.0 / 72.0;
+        if let Some(rect) = self.viewport.layout.pages.get(page) {
+            ui.set_note_anchor_x(rect.x + x * scale);
+            ui.set_note_anchor_y(rect.y + y * scale);
         }
     }
     pub fn annotation_click(&mut self, ui: &AppWindow, index: i32) {
@@ -662,6 +754,7 @@ impl State {
         else {
             return;
         };
+        ui.set_note_anchor_visible(false);
         self.editor.selected = Some((a.annotation.page(), a.ordinal));
         let editable = a.editable && ui.get_can_annotate();
         ui.set_annotation_editable(editable);
@@ -750,8 +843,20 @@ impl State {
                 ui.set_can_undo(*can_undo);
                 ui.set_can_redo(*can_redo);
                 ui.set_note_visible(false);
+                ui.set_note_anchor_visible(false);
                 ui.set_highlight_visible(false);
-                ui.set_file_message("Change applied. Ctrl+S to save.".into());
+                if self.editor.page_tool_operation.take() == Some(*operation) {
+                    self.page_tool_message(
+                        ui,
+                        if ui.get_page_tools_visible() {
+                            "Change applied. Close Manage pages, then press Ctrl+S to save."
+                        } else {
+                            "Change applied. Ctrl+S to save."
+                        },
+                    );
+                } else {
+                    ui.set_file_message("Change applied. Ctrl+S to save.".into());
+                }
                 self.viewport.generation = self.viewport.generation.max(*generation);
                 self.viewport.sizes = vec![info.first_page; info.pages];
                 self.tools.reset(ui);
@@ -780,7 +885,11 @@ impl State {
                 self.viewport.previous_view = None;
                 self.viewport.dirty = true;
                 self.render.render_error = None;
-                ui.invoke_focus_document();
+                if ui.get_page_tools_visible() {
+                    ui.invoke_focus_page_tools();
+                } else {
+                    ui.invoke_focus_document();
+                }
                 true
             }
             Event::FileDone {
@@ -791,6 +900,17 @@ impl State {
             } if *document == self.document.document && *operation == self.editor.operation => {
                 ui.set_file_busy(false);
                 if *kind == FileAction::Print {
+                    #[cfg(all(not(test), target_os = "linux"))]
+                    {
+                        ui.set_file_message("Submitting PDF to CUPS…".into());
+                        let directory = self.editor.print_directory.take();
+                        if let Err(error) =
+                            submit_print_to_cups(ui.as_weak(), path.clone(), directory)
+                        {
+                            ui.set_file_message(error.into());
+                        }
+                    }
+                    #[cfg(any(test, not(target_os = "linux")))]
                     ui.set_file_message(match self.invoke_print(path) {
                         Ok(()) => "Sent to the default printer.".into(),
                         Err(message) => message.into(),
@@ -822,10 +942,18 @@ impl State {
                         self.finish_pending(ui);
                     }
                 } else {
-                    ui.set_file_message(format!("Pages exported to {}", path.display()).into());
-                    ui.set_page_tools_visible(false);
+                    let message = format!("Pages exported to {}", path.display());
+                    if self.editor.page_tool_operation.take() == Some(*operation) {
+                        self.page_tool_message(ui, message);
+                    } else {
+                        ui.set_file_message(message.into());
+                    }
                 }
-                ui.invoke_focus_document();
+                if ui.get_page_tools_visible() {
+                    ui.invoke_focus_page_tools();
+                } else {
+                    ui.invoke_focus_document();
+                }
                 true
             }
             Event::FileError {
@@ -835,7 +963,13 @@ impl State {
             } if *document == self.document.document && *operation == self.editor.operation => {
                 ui.set_file_busy(false);
                 self.editor.continue_after_save = false;
-                ui.set_file_message(message.as_str().into());
+                if self.editor.page_tool_operation.take() == Some(*operation) {
+                    self.page_tool_message(ui, message.as_str());
+                } else if self.forms.detection_scope.is_none() {
+                    ui.set_file_message(message.as_str().into());
+                }
+                #[cfg(target_os = "linux")]
+                cleanup_print_directory(self.editor.print_directory.take().as_deref());
                 true
             }
             _ => false,
@@ -925,10 +1059,213 @@ fn print_file(path: &std::path::Path) -> Result<(), String> {
     }
 }
 
-#[cfg(not(any(windows, test)))]
+#[cfg(all(not(any(windows, target_os = "linux")), not(test)))]
 fn print_file(path: &std::path::Path) -> Result<(), String> {
     Err(format!(
         "Printing is only supported on Windows. The print copy is at {}",
         path.display()
     ))
+}
+
+#[cfg(target_os = "linux")]
+fn create_print_target() -> Result<PathBuf, String> {
+    use std::os::unix::fs::DirBuilderExt;
+
+    static NEXT_PRINT_DIR: AtomicU64 = AtomicU64::new(0);
+    for _ in 0..64 {
+        let id = NEXT_PRINT_DIR.fetch_add(1, Ordering::Relaxed);
+        let directory =
+            std::env::temp_dir().join(format!("pdfree-print-{}-{id}", std::process::id()));
+        let mut builder = std::fs::DirBuilder::new();
+        builder.mode(0o700);
+        match builder.create(&directory) {
+            Ok(()) => return Ok(directory.join("print.pdf")),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(format!("Could not prepare a private print folder: {error}"));
+            }
+        }
+    }
+    Err("Could not reserve a private print folder.".into())
+}
+
+#[cfg(target_os = "linux")]
+fn cleanup_print_directory(directory: Option<&std::path::Path>) {
+    if let Some(directory) = directory {
+        let _ = std::fs::remove_file(directory.join("print.pdf"));
+        let _ = std::fs::remove_dir(directory);
+    }
+}
+
+#[cfg(all(target_os = "linux", not(test)))]
+fn submit_print_to_cups(
+    ui: slint::Weak<AppWindow>,
+    path: PathBuf,
+    directory: Option<PathBuf>,
+) -> Result<(), String> {
+    let cleanup_dir = directory
+        .or_else(|| path.parent().map(PathBuf::from))
+        .ok_or("Print folder is unavailable")?;
+    // Keep normal window close blocked until lp accepts or rejects the job.
+    if let Some(ui) = ui.upgrade() {
+        ui.set_file_busy(true);
+    }
+    let worker_path = path.clone();
+    let worker_directory = cleanup_dir.clone();
+    let worker_ui = ui.clone();
+    let worker = std::thread::Builder::new()
+        .name("pdfree-cups-submit".into())
+        .spawn(move || {
+            let result = submit_to_cups(std::ffi::OsStr::new("lp"), &worker_path);
+            cleanup_print_directory(Some(&worker_directory));
+            let message = match result {
+                Ok(()) => "Sent to the default printer.".to_owned(),
+                Err(error) => error,
+            };
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = worker_ui.upgrade() {
+                    ui.set_file_busy(false);
+                    // Report the print result even if a reader warning replaced
+                    // the transient "Submitting…" text while lp was running.
+                    ui.set_file_message(message.into());
+                }
+            });
+        });
+    if let Err(error) = worker {
+        cleanup_print_directory(Some(&cleanup_dir));
+        if let Some(ui) = ui.upgrade() {
+            ui.set_file_busy(false);
+        }
+        return Err(format!("Could not start the CUPS submission: {error}"));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn submit_to_cups(executable: &std::ffi::OsStr, path: &std::path::Path) -> Result<(), String> {
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+
+    // A hung CUPS client or scheduler must not keep the window unclosable or
+    // block saves forever while `file_busy` is held for this handoff.
+    const TIMEOUT: Duration = Duration::from_secs(30);
+
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+        .map_err(|error| format!("Could not protect the temporary print copy: {error}"))?;
+    let mut child = match std::process::Command::new(executable)
+        .arg(path)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(
+                "CUPS printing is unavailable. Install cups-client and configure a printer.".into(),
+            );
+        }
+        Err(error) => return Err(format!("Could not submit the PDF to CUPS: {error}")),
+    };
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() < TIMEOUT => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                // Only the local lp process was killed; the job may already be
+                // queued, so do not claim it was cancelled.
+                return Err("CUPS did not respond in time; the print job state is unknown.".into());
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("Could not submit the PDF to CUPS: {error}"));
+            }
+        }
+    };
+    let mut detail = String::new();
+    if let Some(mut stderr) = child.stderr.take() {
+        let _ = stderr.read_to_string(&mut detail);
+    }
+    if status.success() {
+        Ok(())
+    } else if detail.trim().is_empty() {
+        Err(format!("CUPS rejected the print job ({status})."))
+    } else {
+        Err(format!("CUPS rejected the print job: {}", detail.trim()))
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod cups_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn test_dir() -> PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let directory = std::env::temp_dir().join(format!(
+            "pdfree-cups-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+        directory
+    }
+
+    fn fake_lp(directory: &std::path::Path, name: &str, script: &str) -> PathBuf {
+        let path = directory.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        path
+    }
+
+    #[test]
+    fn cups_submission_protects_the_copy_and_reports_acceptance() {
+        let directory = test_dir();
+        let path = directory.join("print.pdf");
+        let command = fake_lp(
+            &directory,
+            "lp-success",
+            "test \"$#\" -eq 1 && test -f \"$1\" && test \"$(stat -c %a \"$1\")\" = 600",
+        );
+        std::fs::write(&path, b"print data").unwrap();
+
+        submit_to_cups(command.as_os_str(), &path).unwrap();
+
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        cleanup_print_directory(Some(&directory));
+    }
+
+    #[test]
+    fn cups_submission_reports_missing_clients_and_queue_errors() {
+        let directory = test_dir();
+        let path = directory.join("print.pdf");
+        let rejected = fake_lp(
+            &directory,
+            "lp-reject",
+            "echo 'queue unavailable' >&2; exit 1",
+        );
+        std::fs::write(&path, b"print data").unwrap();
+
+        assert!(
+            submit_to_cups(directory.join("missing-lp").as_os_str(), &path)
+                .unwrap_err()
+                .contains("cups-client")
+        );
+        assert!(
+            submit_to_cups(rejected.as_os_str(), &path)
+                .unwrap_err()
+                .contains("queue unavailable")
+        );
+        cleanup_print_directory(Some(&directory));
+    }
 }
