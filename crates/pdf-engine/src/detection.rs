@@ -2159,82 +2159,108 @@ fn inferred_square_option_group(
     aligned_option_group(rects, words, r, prefix, false, true)
 }
 
-/// The heading phrase above a control, used as a column signature. All words
-/// on the nearest heading line are compared, so headings such as "Preferred
+/// The heading block above a control, used as a column signature. The whole
+/// block is compared, including wrapped lines, so headings such as "Preferred
 /// delivery method" and "Preferred billing method" stay distinct even though
-/// both start with "Preferred".
+/// both start with "Preferred" and may wrap at the same word.
 fn heading_above(words: &[Word], r: TextRect) -> Option<String> {
     const HEADING_WORD_GAP: f32 = 24.;
-    let nearest = words
-        .iter()
-        .filter(|word| {
-            word.rect.bottom <= r.top + crate::constants::RADIO_GROUP_TOP_DIFF
-                && r.top - word.rect.bottom < crate::constants::RADIO_GROUP_TOP_MAX
-                && word.rect.right > r.left - 20.
-                && word.rect.left < r.right + 20.
-        })
-        .min_by(|a, b| (r.top - a.rect.bottom).total_cmp(&(r.top - b.rect.bottom)))?;
-    let mut line: Vec<&Word> = words
-        .iter()
-        .filter(|word| word.rect.top < nearest.rect.bottom && word.rect.bottom > nearest.rect.top)
-        .collect();
-    line.sort_by(|a, b| a.rect.left.total_cmp(&b.rect.left));
-    let index = line.iter().position(|word| std::ptr::eq(*word, nearest))?;
-    // Expand across normal inter-word spacing, but stop at the gap that
-    // separates side-by-side column headings.
-    let mut first = index;
-    while first > 0 && line[first].rect.left - line[first - 1].rect.right <= HEADING_WORD_GAP {
-        first -= 1;
+    const HEADING_LINE_GAP: f32 = 12.;
+    let band_left = r.left - 20.;
+    let band_right = r.right + 20.;
+    let mut lines: Vec<Vec<&Word>> = vec![];
+    for word in words.iter().filter(|word| {
+        word.rect.bottom <= r.top + crate::constants::RADIO_GROUP_TOP_DIFF
+            && r.top - word.rect.bottom < crate::constants::RADIO_GROUP_TOP_MAX
+    }) {
+        let line = lines.iter_mut().find(|line| {
+            line.iter().any(|other| {
+                word.rect.top < other.rect.bottom + crate::constants::RADIO_GROUP_TOP_DIFF
+                    && word.rect.bottom > other.rect.top - crate::constants::RADIO_GROUP_TOP_DIFF
+            })
+        });
+        match line {
+            Some(line) => line.push(word),
+            None => lines.push(vec![word]),
+        }
     }
-    let mut last = index;
-    while last + 1 < line.len()
-        && line[last + 1].rect.left - line[last].rect.right <= HEADING_WORD_GAP
-    {
-        last += 1;
+    lines.sort_by(|a, b| {
+        let bottom = |line: &[&Word]| {
+            line.iter()
+                .map(|word| word.rect.bottom)
+                .fold(f32::NEG_INFINITY, f32::max)
+        };
+        bottom(b).total_cmp(&bottom(a))
+    });
+    let mut block: Vec<Vec<&Word>> = vec![];
+    let mut last_top: Option<f32> = None;
+    for line in lines {
+        let top = line
+            .iter()
+            .map(|word| word.rect.top)
+            .fold(f32::INFINITY, f32::min);
+        let bottom = line
+            .iter()
+            .map(|word| word.rect.bottom)
+            .fold(f32::NEG_INFINITY, f32::max);
+        if let Some(previous_top) = last_top
+            && previous_top - bottom > HEADING_LINE_GAP
+        {
+            break;
+        }
+        if !line
+            .iter()
+            .any(|word| word.rect.right > band_left && word.rect.left < band_right)
+        {
+            break;
+        }
+        last_top = Some(top);
+        block.push(line);
     }
-    let text = line[first..=last]
-        .iter()
-        .map(|word| word.text.trim())
-        .filter(|text| !text.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_ascii_lowercase();
+    if block.is_empty() {
+        return None;
+    }
+    let mut parts = vec![];
+    for mut line in block.into_iter().rev() {
+        line.sort_by(|a, b| a.rect.left.total_cmp(&b.rect.left));
+        let mut first = line
+            .iter()
+            .position(|word| word.rect.right > band_left && word.rect.left < band_right)?;
+        let mut last = line
+            .iter()
+            .rposition(|word| word.rect.right > band_left && word.rect.left < band_right)?;
+        // Expand across normal inter-word spacing, but stop at the gap that
+        // separates side-by-side column headings.
+        while first > 0 && line[first].rect.left - line[first - 1].rect.right <= HEADING_WORD_GAP {
+            first -= 1;
+        }
+        while last + 1 < line.len()
+            && line[last + 1].rect.left - line[last].rect.right <= HEADING_WORD_GAP
+        {
+            last += 1;
+        }
+        for word in &line[first..=last] {
+            let text = word.text.trim();
+            if !text.is_empty() {
+                parts.push(text.to_string());
+            }
+        }
+    }
+    let text = parts.join(" ").to_ascii_lowercase();
     (!text.is_empty()).then_some(text)
 }
 
 /// A row whose columns have different headings spans two questions. In that
-/// case the columns, not the row, are the radio groups. Only the top control
-/// of each column can own a heading; the nearest words above a lower row are
-/// the previous row's option labels, not column headings.
-fn row_spans_questions(
-    words: &[Word],
-    controls: &[(TextRect, String)],
-    run: &[(TextRect, String)],
-) -> bool {
-    let mut columns: Vec<TextRect> = vec![];
-    for (rect, _) in controls {
-        if !run.iter().any(|(member, _)| {
-            (rect.left - member.left).abs() < crate::constants::RADIO_OPTION_ALIGNMENT
-        }) {
-            continue;
-        }
-        if let Some(top) = columns
-            .iter_mut()
-            .find(|top| (rect.left - top.left).abs() < crate::constants::RADIO_OPTION_ALIGNMENT)
-        {
-            if rect.top < top.top {
-                *top = *rect;
-            }
-        } else {
-            columns.push(*rect);
-        }
-    }
+/// case the columns, not the row, are the radio groups. `columns` must hold
+/// the top control of each column in the current grid, so the nearest words
+/// above a lower row are the previous row's option labels, not headings.
+fn row_spans_questions(words: &[Word], columns: &[TextRect]) -> bool {
     if columns.len() < 2 {
         return false;
     }
     let mut headings = std::collections::BTreeSet::new();
     for rect in columns {
-        let Some(heading) = heading_above(words, rect) else {
+        let Some(heading) = heading_above(words, *rect) else {
             return false;
         };
         headings.insert(heading);
@@ -2242,26 +2268,23 @@ fn row_spans_questions(
     headings.len() >= 2
 }
 
-/// True when every row sharing this row's columns has the same number of
-/// controls. A complete grid can group each row; a partial L shape cannot.
-fn rows_are_uniform(controls: &[(TextRect, String)], run: &[(TextRect, String)]) -> bool {
+/// True when every row in the current grid has the same number of controls.
+/// A complete grid can group each row; a partial L shape cannot.
+fn rows_are_uniform(column_runs: &[Vec<(TextRect, String)>], row_size: usize) -> bool {
     let mut rows: Vec<(f32, usize)> = vec![];
-    for (rect, _) in controls {
-        if !run.iter().any(|(member, _)| {
-            (rect.left - member.left).abs() < crate::constants::RADIO_OPTION_ALIGNMENT
-        }) {
-            continue;
-        }
-        if let Some((_, count)) = rows
-            .iter_mut()
-            .find(|(top, _)| (rect.top - *top).abs() < crate::constants::RADIO_OPTION_ALIGNMENT)
-        {
-            *count += 1;
-        } else {
-            rows.push((rect.top, 1));
+    for run in column_runs {
+        for (rect, _) in run {
+            if let Some((_, count)) = rows
+                .iter_mut()
+                .find(|(top, _)| (rect.top - *top).abs() < crate::constants::RADIO_OPTION_ALIGNMENT)
+            {
+                *count += 1;
+            } else {
+                rows.push((rect.top, 1));
+            }
         }
     }
-    rows.len() >= 2 && rows.iter().all(|(_, count)| *count == run.len())
+    rows.len() >= 2 && rows.iter().all(|(_, count)| *count == row_size)
 }
 
 /// Return one shared group name and this control's short option label.
@@ -2387,11 +2410,43 @@ fn aligned_option_group(
     let horizontal = cluster(false, r);
     let vertical = cluster(true, r);
     let (vertical, run) = match (horizontal, vertical) {
-        (Some(row), Some(column)) if row_spans_questions(words, &controls, &row) => (true, column),
-        (Some(row), Some(_)) if rows_are_uniform(&controls, &row) => (false, row),
-        // A partial grid (an L shape) has no consistent grouping, so leave the
-        // controls separate instead of merging unrelated questions.
-        (Some(_), Some(_)) => return None,
+        (Some(row), Some(column)) => {
+            // Inspect only this grid's columns. An earlier aligned grid can
+            // share the same left coordinates but is not part of this question.
+            let mut column_runs: Vec<Vec<(TextRect, String)>> = vec![];
+            for (member, _) in &row {
+                let column_run = cluster(true, *member)?;
+                if !column_runs.iter().any(|other| {
+                    other.first().is_some_and(|(rect, _)| {
+                        (rect.left - member.left).abs() < crate::constants::RADIO_OPTION_ALIGNMENT
+                    })
+                }) {
+                    column_runs.push(column_run);
+                }
+            }
+            if column_runs.len() != row.len() {
+                return None;
+            }
+            let tops = column_runs
+                .iter()
+                .map(|column_run| {
+                    column_run
+                        .iter()
+                        .map(|(rect, _)| *rect)
+                        .min_by(|a, b| a.top.total_cmp(&b.top))
+                        .expect("a cluster has controls")
+                })
+                .collect::<Vec<_>>();
+            if row_spans_questions(words, &tops) {
+                (true, column)
+            } else if rows_are_uniform(&column_runs, row.len()) {
+                (false, row)
+            } else {
+                // A partial grid (an L shape) has no consistent grouping, so
+                // leave the controls separate instead of merging questions.
+                return None;
+            }
+        }
         (Some(row), None)
             if row
                 .iter()
@@ -6114,6 +6169,189 @@ mod tests {
             group("Email"),
             group("Monthly"),
             "headings that share their first word must still separate the questions"
+        );
+    }
+
+    #[test]
+    fn wrapped_column_headings_keep_side_by_side_questions_separate() {
+        let rect = |x, y, w, h| TextRect {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        let input = PageInput {
+            page: 0,
+            width: 800,
+            height: 500,
+            gray: vec![255; 800 * 500],
+            scale: 2.,
+            words: vec![
+                test_word("Preferred", 100., 20., 160., 32.),
+                test_word("delivery", 164., 20., 210., 32.),
+                test_word("method", 100., 36., 150., 48.),
+                test_word("Preferred", 330., 20., 390., 32.),
+                test_word("billing", 394., 20., 432., 32.),
+                test_word("method", 330., 36., 380., 48.),
+                test_word("Email", 120., 80., 155., 92.),
+                test_word("Monthly", 350., 80., 397., 92.),
+                test_word("Mail", 120., 115., 146., 127.),
+                test_word("Annual", 350., 115., 391., 127.),
+            ],
+            vectors: vec![],
+            blanks: vec![],
+            circles: vec![
+                rect(100., 80., 12., 12.),
+                rect(330., 80., 12., 12.),
+                rect(100., 115., 12., 12.),
+                rect(330., 115., 12., 12.),
+            ],
+            blocked: vec![],
+            name_prefix: "wrapped-headings".into(),
+            supplement_ocr: false,
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 4, "{found:?}");
+        assert!(
+            found
+                .iter()
+                .all(|field| field.spec.kind == FieldKind::Radio)
+        );
+        let group = |label: &str| {
+            found
+                .iter()
+                .find(|field| field.spec.label == label)
+                .unwrap()
+                .spec
+                .group
+                .clone()
+        };
+        assert_eq!(group("Email"), group("Mail"));
+        assert_eq!(group("Monthly"), group("Annual"));
+        assert_ne!(
+            group("Email"),
+            group("Monthly"),
+            "a wrapped heading block must still separate the questions"
+        );
+    }
+
+    #[test]
+    fn earlier_aligned_grid_does_not_supply_headings_for_a_later_grid() {
+        let rect = |x, y, w, h| TextRect {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        let input = PageInput {
+            page: 0,
+            width: 800,
+            height: 500,
+            gray: vec![255; 800 * 500],
+            scale: 2.,
+            words: vec![
+                test_word("A", 120., 40., 130., 52.),
+                test_word("B", 250., 40., 260., 52.),
+                test_word("C", 120., 70., 130., 82.),
+                test_word("D", 250., 70., 260., 82.),
+                test_word("Delivery", 100., 260., 160., 272.),
+                test_word("Billing", 230., 260., 290., 272.),
+                test_word("Email", 120., 300., 155., 312.),
+                test_word("Monthly", 250., 300., 297., 312.),
+                test_word("Mail", 120., 330., 146., 342.),
+                test_word("Annual", 250., 330., 291., 342.),
+            ],
+            vectors: vec![],
+            blanks: vec![],
+            circles: vec![
+                rect(100., 40., 12., 12.),
+                rect(230., 40., 12., 12.),
+                rect(100., 70., 12., 12.),
+                rect(230., 70., 12., 12.),
+                rect(100., 300., 12., 12.),
+                rect(230., 300., 12., 12.),
+                rect(100., 330., 12., 12.),
+                rect(230., 330., 12., 12.),
+            ],
+            blocked: vec![],
+            name_prefix: "two-grids".into(),
+            supplement_ocr: false,
+        };
+        let found = candidates(&input, &input.words);
+        let group = |label: &str| {
+            found
+                .iter()
+                .find(|field| field.spec.label == label)
+                .unwrap()
+                .spec
+                .group
+                .clone()
+        };
+        assert_eq!(group("Email"), group("Mail"));
+        assert_eq!(group("Monthly"), group("Annual"));
+        assert_ne!(
+            group("Email"),
+            group("Monthly"),
+            "a later grid must use its own headings, not an earlier grid's top row"
+        );
+    }
+
+    #[test]
+    fn distant_control_does_not_disable_a_valid_radio_grid() {
+        let rect = |x, y, w, h| TextRect {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        let input = PageInput {
+            page: 0,
+            width: 800,
+            height: 500,
+            gray: vec![255; 800 * 500],
+            scale: 2.,
+            words: vec![
+                test_word("Yes", 120., 60., 140., 72.),
+                test_word("No", 250., 60., 266., 72.),
+                test_word("Email", 120., 95., 155., 107.),
+                test_word("Phone", 250., 95., 288., 107.),
+                test_word("Stray", 120., 400., 160., 412.),
+            ],
+            vectors: vec![],
+            blanks: vec![],
+            circles: vec![
+                rect(100., 60., 12., 12.),
+                rect(230., 60., 12., 12.),
+                rect(100., 95., 12., 12.),
+                rect(230., 95., 12., 12.),
+                rect(100., 400., 12., 12.),
+            ],
+            blocked: vec![],
+            name_prefix: "distant-control".into(),
+            supplement_ocr: false,
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 4, "{found:?}");
+        assert!(
+            found
+                .iter()
+                .all(|field| field.spec.kind == FieldKind::Radio)
+        );
+        let group = |label: &str| {
+            found
+                .iter()
+                .find(|field| field.spec.label == label)
+                .unwrap()
+                .spec
+                .group
+                .clone()
+        };
+        assert_eq!(group("Yes"), group("No"));
+        assert_eq!(group("Email"), group("Phone"));
+        assert_ne!(
+            group("Yes"),
+            group("Email"),
+            "a distant control must not turn a valid grid into checkboxes"
         );
     }
 
