@@ -21,6 +21,53 @@ hash_file() {
     fi
 }
 
+# Linux CI uses the distribution's Tesseract. Keep the pinned model in the
+# private directory so the detector uses the same English data on each host.
+if [[ "$(uname -s)-$(uname -m)" == Linux-x86_64 ]] && command -v tesseract >/dev/null; then
+    command -v python3 >/dev/null || { echo 'python3 is required.' >&2; exit 1; }
+    command -v curl >/dev/null || { echo 'curl is required.' >&2; exit 1; }
+    read -r model_url model_sha < <(python3 - "$lock" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as source:
+    resource = json.load(source)["english"]
+print(resource["url"], resource["sha256"].lower())
+PY
+)
+    [[ "$model_url" == https://* && "$model_sha" =~ ^[0-9a-f]{64}$ ]] || exit 1
+    mkdir -p "$ocr_dir/tessdata/configs"
+    model="$ocr_dir/tessdata/eng.traineddata"
+    if [[ ! -f "$model" ]] || [[ $(hash_file "$model") != "$model_sha" ]]; then
+        temporary=$(mktemp "$ocr_dir/tessdata/.eng.XXXXXX")
+        trap 'rm -f -- "$temporary"' EXIT
+        curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 "$model_url" -o "$temporary"
+        [[ $(hash_file "$temporary") == "$model_sha" ]] || { echo 'English model checksum mismatch.' >&2; exit 1; }
+        mv -f -- "$temporary" "$model"
+        trap - EXIT
+    fi
+    read -r spanish_url spanish_sha < <(python3 - "$lock" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as source:
+    resource = json.load(source)["spanish"]
+print(resource["url"], resource["sha256"].lower())
+PY
+)
+    [[ "$spanish_url" == https://* && "$spanish_sha" =~ ^[0-9a-f]{64}$ ]] || exit 1
+    spanish_model="$ocr_dir/tessdata/spa.traineddata"
+    if [[ ! -f "$spanish_model" ]] || [[ $(hash_file "$spanish_model") != "$spanish_sha" ]]; then
+        temporary=$(mktemp "$ocr_dir/tessdata/.spa.XXXXXX")
+        trap 'rm -f -- "$temporary"' EXIT
+        curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 "$spanish_url" -o "$temporary"
+        [[ $(hash_file "$temporary") == "$spanish_sha" ]] || { echo 'Spanish model checksum mismatch.' >&2; exit 1; }
+        mv -f -- "$temporary" "$spanish_model"
+        trap - EXIT
+    fi
+    printf 'tessedit_create_tsv 1\n' > "$ocr_dir/tessdata/configs/tsv"
+    ln -sfn "$(command -v tesseract)" "$ocr_dir/tesseract"
+    cd "$root"
+    PDFREE_OCR_DIR="$ocr_dir" cargo test -p pdf-engine --test detection --test detection_quality -- --test-threads=1
+    exit
+fi
+
 if [[ ! -x "$ocr_dir/env/bin/tesseract" ]]; then
     command -v curl >/dev/null || { echo 'curl is required.' >&2; exit 1; }
     case "$(uname -s)-$(uname -m)" in
