@@ -423,15 +423,11 @@ fn field_value(field: &FormField, raw: &str, buttons: &[String]) -> Result<FormV
             text = normalized;
         }
         if kind == FieldKind::Number {
-            // Prefer the explicit decimal syntax used by values files, then
-            // accept a spreadsheet's local display format.
-            let normalized =
-                crate::normalize_canonical_number(&text, field.spec.decimals).or_else(|_| {
-                    crate::normalize_number(&text, &field.spec.number_format, field.spec.decimals)
-                });
-            if let Ok(normalized) = normalized {
-                text = normalized;
-            }
+            text = crate::normalize_number_value(
+                &text,
+                &field.spec.number_format,
+                field.spec.decimals,
+            )?;
         }
         let value = FormValue::Text(text);
         field.spec.validate_value(&value)?;
