@@ -8146,6 +8146,204 @@ fn file_done_does_not_replay_review_previous_before_the_page_loads() {
 }
 
 #[test]
+fn changed_form_requests_the_page_a_review_step_still_needs() {
+    let (_window, ui, state) = browser_review_form_on_three_pages();
+    select_browser_row(&state, &ui, "account_email");
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&1) && !s.forms.records.contains_key(&2)
+    });
+    let (email, phone) = {
+        let state = state.borrow();
+        let field = |name: &str| {
+            state
+                .forms
+                .browser
+                .values()
+                .find(|field| field.spec.name == name)
+                .unwrap_or_else(|| panic!("the {name} field"))
+                .clone()
+        };
+        (field("account_email"), field("member_phone"))
+    };
+    ui.invoke_action("form-review-next".into());
+    assert_eq!(
+        state
+            .borrow()
+            .forms
+            .test_navigation()
+            .map(|(_, page, _, _)| page),
+        Some(1),
+        "review Next waits for the page 2 fields"
+    );
+
+    // The reader leaves the page that was loading. A save's Changed event
+    // clears the page records and the request built from the active layout.
+    state.borrow_mut().navigate(&ui, 0);
+    state
+        .borrow_mut()
+        .forms
+        .test_set_pending_action("form-review-next");
+    let document = state.borrow().document.document;
+    assert!(state.borrow_mut().form_event(&ui, &changed_event(document)));
+    assert!(!state.borrow().forms.records.contains_key(&1));
+    assert!(
+        state.borrow().forms.test_wanted().is_empty(),
+        "Changed must clear the previous request"
+    );
+
+    // The continuation still needs page 2, so the rebuilt request must
+    // include it even though the active layout no longer does.
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    assert!(
+        state.borrow().forms.test_wanted().contains(&1),
+        "the page a review step waits for must stay requested"
+    );
+
+    // The selected field's own page still has to reload after Changed. Its
+    // Forms event clears the pending selection but must not resume the
+    // review step before the target page arrives.
+    let (document, revision) = {
+        let state = state.borrow();
+        (state.document.document, state.editor.revision)
+    };
+    assert!(state.borrow_mut().form_event(
+        &ui,
+        &Event::Forms {
+            document,
+            revision,
+            page: 0,
+            fields: vec![email],
+        }
+    ));
+    assert!(!state.borrow().forms.test_has_pending());
+
+    // FileDone cannot replay the step before the page arrives.
+    let (document, operation) = {
+        let state = state.borrow();
+        (state.document.document, state.editor.operation)
+    };
+    let done = Event::FileDone {
+        document,
+        operation,
+        path: "out.pdf".into(),
+        kind: pdf_engine::FileAction::Save,
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &done));
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        Some("form-review-next"),
+        "the review action must stay pending until its page arrives"
+    );
+
+    // The requested page resumes the queue instead of leaving it stuck.
+    assert!(state.borrow_mut().form_event(
+        &ui,
+        &Event::Forms {
+            document,
+            revision,
+            page: 1,
+            fields: vec![phone],
+        }
+    ));
+    assert_eq!(
+        ui.get_form_name().as_str(),
+        "member_phone",
+        "the waiting review step must resume on the loaded page"
+    );
+    assert_eq!(state.borrow().forms.test_pending_action(), None);
+    assert_eq!(state.borrow().forms.test_navigation(), None);
+}
+
+#[test]
+fn review_next_replaces_a_target_changed_left_unrequested() {
+    let (_window, ui, state) = browser_review_form_on_three_pages();
+    select_browser_row(&state, &ui, "account_email");
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&1) && !s.forms.records.contains_key(&2)
+    });
+    let (email, phone) = {
+        let state = state.borrow();
+        let field = |name: &str| {
+            state
+                .forms
+                .browser
+                .values()
+                .find(|field| field.spec.name == name)
+                .unwrap_or_else(|| panic!("the {name} field"))
+                .clone()
+        };
+        (field("account_email"), field("member_phone"))
+    };
+    ui.invoke_action("form-review-next".into());
+    assert_eq!(
+        state
+            .borrow()
+            .forms
+            .test_navigation()
+            .map(|(_, page, _, _)| page),
+        Some(1)
+    );
+
+    state.borrow_mut().navigate(&ui, 0);
+    state
+        .borrow_mut()
+        .forms
+        .test_set_pending_action("form-review-next");
+    let document = state.borrow().document.document;
+    assert!(state.borrow_mut().form_event(&ui, &changed_event(document)));
+    assert!(state.borrow().forms.test_wanted().is_empty());
+
+    // The target is no longer requested. A new press must replace the stale
+    // continuation instead of being swallowed by the page guard.
+    ui.invoke_action("form-review-next".into());
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        Some("form-enter-next"),
+        "a new review press must start a fresh navigation"
+    );
+    assert_eq!(
+        state
+            .borrow()
+            .forms
+            .test_navigation()
+            .map(|(_, page, _, _)| page),
+        Some(1)
+    );
+
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    let (document, revision) = {
+        let state = state.borrow();
+        (state.document.document, state.editor.revision)
+    };
+    assert!(state.borrow_mut().form_event(
+        &ui,
+        &Event::Forms {
+            document,
+            revision,
+            page: 0,
+            fields: vec![email],
+        }
+    ));
+    assert!(state.borrow_mut().form_event(
+        &ui,
+        &Event::Forms {
+            document,
+            revision,
+            page: 1,
+            fields: vec![phone],
+        }
+    ));
+    assert_eq!(
+        ui.get_form_name().as_str(),
+        "member_phone",
+        "the replacement review step must resume on its page"
+    );
+    assert_eq!(state.borrow().forms.test_pending_action(), None);
+}
+
+#[test]
 fn partial_review_scan_blocks_the_high_confidence_batch() {
     let (_window, ui, state) = browser_review_form_on_three_pages();
     {

@@ -2259,12 +2259,54 @@ impl State {
             self.request_form_values();
         }
     }
+    /// True when a navigation target is already requested or is where the
+    /// reader is looking, so its records can still arrive.
+    fn navigation_page_is_requested(&self, page: usize) -> bool {
+        self.forms.wanted.contains(&page)
+            || page == self.viewport.current_page
+            || page == self.viewport.reading_page
+            || self
+                .forms
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.page == page)
+            || self.forms.review_pages.front() == Some(&page)
+    }
     /// The page a navigation step waits for while its records are unloaded,
-    /// with its review flag.
+    /// with its review flag. A target that is no longer requested or visible
+    /// is stale and must not block the continuation forever.
     fn waiting_navigation_page(&self) -> Option<(usize, bool)> {
         self.forms.navigation.and_then(|(_, page, _, review)| {
-            (!self.forms.records.contains_key(&page)).then_some((page, review))
+            (!self.forms.records.contains_key(&page) && self.navigation_page_is_requested(page))
+                .then_some((page, review))
         })
+    }
+    /// The page a pending navigation action waits for while its records are
+    /// still unloaded. form_refresh requests it even when the active layout
+    /// has moved away, so a save cannot strand the continuation.
+    fn pending_navigation_page(&self) -> Option<usize> {
+        if !self
+            .forms
+            .pending_action
+            .as_deref()
+            .is_some_and(waits_for_navigation_page)
+        {
+            return None;
+        }
+        self.forms
+            .navigation
+            .and_then(|(_, page, _, _)| (!self.forms.records.contains_key(&page)).then_some(page))
+    }
+    /// Drop a navigation target that is neither loaded nor requested and is
+    /// not where the reader is looking. A new action must start from the
+    /// current page instead of waiting on a page that will not load.
+    fn discard_unrequested_navigation(&mut self) -> Option<bool> {
+        let (_, page, _, review) = self.forms.navigation?;
+        if self.forms.records.contains_key(&page) || self.navigation_page_is_requested(page) {
+            return None;
+        }
+        self.forms.navigation = None;
+        Some(review)
     }
     /// Resume an action that waited for an asynchronous save or page load.
     fn resume_pending_action(&mut self, ui: &AppWindow) {
@@ -2277,6 +2319,19 @@ impl State {
         }
         if ui.get_file_busy() || self.forms.pending.is_some() {
             return;
+        }
+        // The target can become unrequested after Event::Changed clears the
+        // page request. Keep review mode while dropping that stale target so
+        // the continuation starts from the page in front of the reader.
+        if self.discard_unrequested_navigation() == Some(true) {
+            let review_action = match self.forms.pending_action.as_deref() {
+                Some("form-enter-next") => Some("form-review-next"),
+                Some("form-enter-previous") => Some("form-review-previous"),
+                _ => None,
+            };
+            if let Some(action) = review_action {
+                self.forms.pending_action = Some(action.into());
+            }
         }
         let Some(action) = self.forms.pending_action.clone() else {
             return;
@@ -2867,6 +2922,15 @@ impl State {
                 }
             }
             "form-next" | "form-previous" => {
+                if self.discard_unrequested_navigation().is_some()
+                    && self
+                        .forms
+                        .pending_action
+                        .as_deref()
+                        .is_some_and(waits_for_navigation_page)
+                {
+                    self.forms.pending_action = None;
+                }
                 if self.form_commit_then(ui, action) {
                     return true;
                 }
@@ -2875,6 +2939,18 @@ impl State {
                 self.form_navigate(ui, action == "form-previous", false, false);
             }
             "form-review" | "form-review-next" | "form-review-previous" => {
+                // A new review action replaces a continuation whose target
+                // is no longer requested, instead of being swallowed by the
+                // page guard below.
+                if self.discard_unrequested_navigation().is_some()
+                    && self
+                        .forms
+                        .pending_action
+                        .as_deref()
+                        .is_some_and(waits_for_navigation_page)
+                {
+                    self.forms.pending_action = None;
+                }
                 if self.form_commit_then(ui, action) {
                     return true;
                 }
@@ -4771,23 +4847,28 @@ impl State {
             .copied()
             .take(MAX_ACTIVE_FORM_PAGES)
             .collect::<Vec<_>>();
-        // The active layout, a pending browser target, and the review page can
-        // be three different pages. The engine request has room for all of
-        // them, so an active page does not lose its records and overlays.
-        if let Some(page) = pending_page
-            && !wanted.contains(&page)
-        {
-            wanted.push(page);
+        // The active layout, a pending browser target, the review page, and a
+        // waiting navigation target can be four different pages. Request the
+        // extras first so an active page cannot delay the event that resumes
+        // the continuation. If the engine budget is full, the active tail
+        // gives way; those pages return when the extra target resolves.
+        let mut extra = Vec::new();
+        if let Some(page) = self.pending_navigation_page() {
+            extra.push(page);
         }
-        // A review continuation can point at a page outside the active view.
-        // Request its records first so an earlier active page cannot delay the
-        // page event that resumes the queue.
+        if let Some(page) = pending_page {
+            extra.push(page);
+        }
         if let Some(front) = self.forms.review_pages.front().copied() {
-            if let Some(index) = wanted.iter().position(|page| *page == front) {
+            extra.push(front);
+        }
+        for page in extra {
+            if let Some(index) = wanted.iter().position(|candidate| *candidate == page) {
                 wanted.remove(index);
             }
-            wanted.insert(0, front);
+            wanted.insert(0, page);
         }
+        wanted.truncate(pdf_engine::MAX_FORM_PAGES);
         debug_assert!(wanted.len() <= pdf_engine::MAX_FORM_PAGES);
         if wanted != self.forms.wanted {
             self.remember_values();
