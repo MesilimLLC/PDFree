@@ -741,8 +741,8 @@ fn kind_matches_filter(kind: FieldKind, filter: i32) -> bool {
         || kind_index(kind) + 1 == filter
 }
 
-/// Lowercase and remove accents for search. Both the field text and the query
-/// use this form, so "numero" finds "Número" and "número" finds "Numero".
+/// Lowercase and fold supported accents and letter mappings for search.
+/// The field text and query both use this form.
 fn fold_text(value: &str) -> String {
     let mut folded = String::with_capacity(value.len());
     for original in value.chars() {
@@ -861,7 +861,7 @@ enum Confirmation {
 #[derive(Default)]
 pub(crate) struct Forms {
     pub(super) records: BTreeMap<usize, Vec<FormField>>,
-    wanted: Vec<usize>,
+    pub(super) wanted: Vec<usize>,
     selected: Option<FieldRef>,
     // Fields checked for one batch delete. This is separate from the row
     // that is open in the editor, so reviewing can continue while the
@@ -1715,10 +1715,13 @@ impl State {
         }
     }
 
-    /// A user moved focus to another control. Drop a delayed browser focus
-    /// request so a later page event cannot take focus back.
+    /// A user moved focus away from the browser. Drop delayed browser and
+    /// pending-selection focus requests so a later event cannot take it back.
     pub fn form_browser_focus_left(&mut self) {
         self.forms.browser_focus_pending = None;
+        if let Some(pending) = &mut self.forms.pending {
+            pending.focus = false;
+        }
     }
     /// A user moved focus out of a form editor, value control, or page handle.
     /// Drop the delayed focus restore so FileDone cannot take focus back.
@@ -1798,6 +1801,9 @@ impl State {
         let Some(next) = next else {
             return;
         };
+        // A delayed restore for the previously requested row must not take
+        // focus back after the user moves to another row.
+        self.forms.browser_focus_pending = None;
         scroll_browser_row_into_view(ui, next, ui.get_form_browser_visible_height());
         update_browser_window(ui);
         ui.invoke_focus_browser_row(next as i32);
@@ -4863,7 +4869,15 @@ impl State {
                 // left the browser selection, focus, or review action waiting.
                 self.apply_pending_selection(ui, None);
                 self.apply_browser_focus_pending(ui);
-                self.resume_pending_action(ui);
+                // Page navigation must wait for the target's form records.
+                // FileDone can arrive before its asynchronous Forms event.
+                let navigation_ready = self
+                    .forms
+                    .navigation
+                    .is_none_or(|(_, page, _, _)| self.forms.records.contains_key(&page));
+                if navigation_ready {
+                    self.resume_pending_action(ui);
+                }
                 false
             }
             Event::FileError {
@@ -4932,14 +4946,13 @@ impl State {
                 message,
             } if *document == self.document.document && *operation == "forms" => {
                 // A failed form page read is a ReaderError, not a FileError.
-                // Drop it from the request and clear a queue-front continuation.
+                let review_failed = self.forms.pending_action.as_deref() == Some("form-review")
+                    && page.is_some()
+                    && self.forms.review_pages.front().copied() == *page;
                 if let Some(failed_page) = *page {
                     self.forms.wanted.retain(|wanted| *wanted != failed_page);
                     if self.forms.review_pages.front() == Some(&failed_page) {
                         self.forms.review_pages.pop_front();
-                        if self.forms.pending_action.as_deref() == Some("form-review") {
-                            self.forms.pending_action = None;
-                        }
                     }
                 }
                 let focus = self
@@ -4949,27 +4962,47 @@ impl State {
                 if focus.is_some() {
                     self.forms.browser_focus_pending = None;
                 }
-                if self.forms.pending.as_ref().map(|pending| pending.page) == *page {
+                let pending_failed =
+                    self.forms.pending.as_ref().map(|pending| pending.page) == *page;
+                if pending_failed {
                     self.forms.pending = None;
+                }
+                if self
+                    .forms
+                    .browser_pending
+                    .as_ref()
+                    .is_some_and(|(id, _)| Some(id.page) == *page)
+                {
                     self.forms.browser_pending = None;
+                }
+                if self
+                    .forms
+                    .pending_properties
+                    .as_ref()
+                    .is_some_and(|spec| Some(spec.page) == *page)
+                {
                     self.forms.pending_properties = None;
                     // Let the next click request the failed page again.
                 }
-                // A navigation continuation for this page cannot resume.
-                if self
+                let navigation_failed = self
                     .forms
                     .navigation
-                    .is_some_and(|(_, target, _, _)| Some(target) == *page)
-                {
+                    .is_some_and(|(_, target, _, _)| Some(target) == *page);
+                if navigation_failed {
                     self.forms.navigation = None;
-                    if self
+                }
+                // Navigation continuations cannot resume after their target
+                // fails. Main Review has no navigation target, so clear it
+                // when its queue-front read fails as well.
+                let page_action_failed = (navigation_failed
+                    && self
                         .forms
                         .pending_action
                         .as_deref()
-                        .is_some_and(waits_for_navigation_page)
-                    {
-                        self.forms.pending_action = None;
-                    }
+                        .is_some_and(waits_for_navigation_page))
+                    || review_failed;
+                if page_action_failed {
+                    self.forms.pending_action = None;
                 }
                 if ui.get_file_busy() {
                     if focus.is_some() {
@@ -4978,8 +5011,9 @@ impl State {
                 } else {
                     self.restore_browser_focus_after_failure(ui, focus);
                 }
+                self.set_review_controls(ui);
                 self.form_error(ui, message.clone());
-                true
+                false
             }
             _ => false,
         }
@@ -5302,6 +5336,8 @@ mod field_map_tests {
         assert_eq!(fold_text("Número de teléfono"), "numero de telefono");
         assert_eq!(fold_text("NÚMERO"), "numero");
         assert_eq!(fold_text("Numero\u{0301}"), "numero");
+        assert_eq!(fold_text("\u{0218}tefan"), "\u{0219}tefan");
+        assert_ne!(fold_text("stefan"), fold_text("\u{0218}tefan"));
         assert_eq!(fold_text("Ærø Ø"), "aero o");
         assert_eq!(fold_text("Straße"), "strasse");
     }
@@ -5385,6 +5421,20 @@ mod field_map_tests {
             Some(FieldKind::Date)
         );
         // "Lugar de nacimiento" is a place, not a date.
+        assert_eq!(
+            suggested_kind(
+                &review_spec("Lugar de nacimiento", FieldKind::Text),
+                viewer_core::Locale::EsEs
+            ),
+            None
+        );
+        assert_eq!(
+            suggested_kind(
+                &review_spec("Fecha de nacimiento", FieldKind::Text),
+                viewer_core::Locale::EnUs
+            ),
+            None
+        );
         assert_eq!(
             suggested_kind(
                 &review_spec("Lugar de nacimiento", FieldKind::Text),
