@@ -37,6 +37,13 @@ fn waits_for_navigation_page(action: &str) -> bool {
     )
 }
 
+/// Actions that hold a form navigation continuation. A newer navigation
+/// action replaces any of these, including the main Review action waiting on
+/// an unloaded queue front.
+fn is_navigation_continuation(action: &str) -> bool {
+    action == "form-review" || waits_for_navigation_page(action)
+}
+
 /// Pick the next or previous review page. When the current page is not in the
 /// queue, choose by document order and wrap at the ends.
 fn adjacent_review_page(pages: &[usize], current: usize, previous: bool) -> Option<usize> {
@@ -2992,12 +2999,12 @@ impl State {
                 }
             }
             "form-next" | "form-previous" => {
-                if self.discard_unrequested_navigation(page_count).is_some()
-                    && self
-                        .forms
-                        .pending_action
-                        .as_deref()
-                        .is_some_and(waits_for_navigation_page)
+                self.discard_unrequested_navigation(page_count);
+                if self
+                    .forms
+                    .pending_action
+                    .as_deref()
+                    .is_some_and(is_navigation_continuation)
                 {
                     self.forms.pending_action = None;
                 }
@@ -3017,11 +3024,16 @@ impl State {
                         .forms
                         .pending_action
                         .as_deref()
-                        .is_some_and(waits_for_navigation_page)
+                        .is_some_and(is_navigation_continuation)
                     {
                         self.forms.pending_action = None;
                     }
                     self.forms.navigation = None;
+                }
+                if action != "form-review"
+                    && self.forms.pending_action.as_deref() == Some("form-review")
+                {
+                    self.forms.pending_action = None;
                 }
                 // A new review action replaces a continuation whose target
                 // is no longer requested, instead of being swallowed by the

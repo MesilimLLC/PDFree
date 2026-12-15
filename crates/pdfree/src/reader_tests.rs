@@ -8473,7 +8473,8 @@ fn find_clears_a_delayed_list_focus_restore() {
 fn programmatic_document_focus_keeps_a_pending_form_restore() {
     let (_window, ui, state) = browser_three_field_form(false);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
-    select_browser_row(&state, &ui, "account_email");
+    let callback = state.clone();
+    ui.on_form_focus_left(move || callback.borrow_mut().form_focus_left());
     state
         .borrow_mut()
         .forms
@@ -8481,11 +8482,21 @@ fn programmatic_document_focus_keeps_a_pending_form_restore() {
 
     // Changed and FileDone move focus to the document before the form
     // handlers run. That programmatic move must not cancel the restore.
-    ui.invoke_focus_document_programmatic();
+    ui.set_programmatic_focus(true);
+    ui.invoke_form_focus_left_user();
     assert_eq!(
         state.borrow().forms.test_pending_focus(),
         Some((true, None)),
         "the form restore must survive the document focus move"
+    );
+
+    // The same callback still cancels when the reader actually leaves.
+    ui.set_programmatic_focus(false);
+    ui.invoke_form_focus_left_user();
+    assert_eq!(
+        state.borrow().forms.test_pending_focus(),
+        Some((false, None)),
+        "a user focus move must cancel the restore"
     );
 }
 
@@ -8519,13 +8530,43 @@ fn form_review_clears_an_older_navigation_continuation() {
 }
 
 #[test]
+fn a_new_navigation_action_clears_a_queued_review() {
+    let (_window, ui, state) = browser_review_form_on_three_pages();
+
+    // Review can wait on an unloaded queue front with no navigation target.
+    state
+        .borrow_mut()
+        .forms
+        .test_set_pending_action("form-review");
+    state.borrow_mut().forms.test_set_navigation(None);
+    ui.invoke_action("form-next".into());
+    assert_ne!(
+        state.borrow().forms.test_pending_action(),
+        Some("form-review"),
+        "ordinary Next must replace the queued Review action"
+    );
+
+    state
+        .borrow_mut()
+        .forms
+        .test_set_pending_action("form-review");
+    state.borrow_mut().forms.test_set_navigation(None);
+    ui.invoke_action("form-review-next".into());
+    assert_ne!(
+        state.borrow().forms.test_pending_action(),
+        Some("form-review"),
+        "Review Next must replace the queued Review action"
+    );
+}
+
+#[test]
 fn form_refresh_clears_a_navigation_target_past_the_last_page() {
     let (_window, ui, state) = browser_review_form_on_three_pages();
     {
         let mut state = state.borrow_mut();
         state
             .forms
-            .test_set_navigation(Some((false, 9999, 1, true)));
+            .test_set_navigation(Some((false, ui.get_page_count() as usize, 1, true)));
         state.forms.test_set_pending_action("form-enter-next");
     }
     state.borrow_mut().form_refresh(&ui, &[0]);
