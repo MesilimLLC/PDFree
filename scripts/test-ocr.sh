@@ -166,42 +166,6 @@ import json, sys
 print(json.load(open(sys.argv[1]))["runtime_files"]["tessdata/configs/tsv"].lower())
 PY
 )
-model="$ocr_dir/tessdata/eng.traineddata"
-have=
-if [[ -f "$model" ]]; then
-    have=$(hash_file "$model")
-fi
-if [[ "$have" != "$model_sha" ]]; then
-    echo "Downloading the pinned English OCR model..."
-    command -v curl >/dev/null || { echo 'curl is required.' >&2; exit 1; }
-    curl -LfsS "$model_url" -o "$model"
-    have=$(hash_file "$model")
-fi
-if [[ "$have" != "$model_sha" ]]; then
-    echo "English model checksum mismatch: $model" >&2
-    exit 1
-fi
-read -r spanish_url spanish_sha < <(python3 - "$lock" <<'PY'
-import json, sys
-lock = json.load(open(sys.argv[1]))
-print(lock["spanish"]["url"], lock["spanish"]["sha256"].lower())
-PY
-)
-spanish_model="$ocr_dir/tessdata/spa.traineddata"
-have=
-if [[ -f "$spanish_model" ]]; then
-    have=$(hash_file "$spanish_model")
-fi
-if [[ "$have" != "$spanish_sha" ]]; then
-    echo "Downloading the pinned Spanish OCR model..."
-    command -v curl >/dev/null || { echo 'curl is required.' >&2; exit 1; }
-    curl -LfsS "$spanish_url" -o "$spanish_model"
-    have=$(hash_file "$spanish_model")
-fi
-if [[ "$have" != "$spanish_sha" ]]; then
-    echo "Spanish model checksum mismatch: $spanish_model" >&2
-    exit 1
-fi
 if [[ ! -f "$ocr_dir/tessdata/configs/tsv" ]]; then
     echo "Missing the tsv config in $ocr_dir/tessdata/configs." >&2
     exit 1

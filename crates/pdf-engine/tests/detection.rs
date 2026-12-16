@@ -4,6 +4,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+
 fn sample(scanned: bool) -> PathBuf {
     sample_named(scanned, "")
 }
@@ -73,14 +74,16 @@ fn sample_with(scanned: bool, suffix: &str, content: &str) -> PathBuf {
         p.dict_put("Contents", stream).unwrap();
         doc = scan;
     }
-    let name = if suffix.is_empty() {
-        format!("pdfree-detect-{}-{scanned}.pdf", std::process::id())
-    } else {
-        format!(
-            "pdfree-detect-{}-{scanned}-{suffix}.pdf",
-            std::process::id()
-        )
-    };
+    static NEXT_SAMPLE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let sample_id = NEXT_SAMPLE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let name = format!(
+        "pdfree-detect-{}-{scanned}-{timestamp}-{sample_id}-{suffix}.pdf",
+        std::process::id()
+    );
     let p = std::env::temp_dir().join(name);
     assert!(!p.exists());
     doc.save(p.to_str().unwrap()).unwrap();
