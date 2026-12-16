@@ -2,20 +2,28 @@ use pdf_engine::{Engine, Event, FileAction};
 use std::{path::PathBuf, time::Duration};
 use viewer_core::{Annotation, TextRect};
 
+static NEXT_TEMP_DIRECTORY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn workspace() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 fn directory() -> PathBuf {
-    let path = std::env::temp_dir().join(format!(
-        "pdfree-edit-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir(&path).unwrap();
-    path
+    loop {
+        let path = std::env::temp_dir().join(format!(
+            "pdfree-edit-{}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+            NEXT_TEMP_DIRECTORY.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        match std::fs::create_dir(&path) {
+            Ok(()) => return path,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => panic!("failed to create isolated test directory: {error}"),
+        }
+    }
 }
 fn cleanup(path: PathBuf) {
     let resolved = std::fs::canonicalize(&path).unwrap();

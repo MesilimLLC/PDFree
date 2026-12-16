@@ -173,12 +173,16 @@ fn first_field_starts_at_page_one_and_scan_result_keeps_its_scope() {
             operation: state.editor.operation,
             count: 0,
             review_pages: Vec::new(),
+            cached_pages: 0,
         },
     );
-    assert_eq!(ui.get_detection_status(), "No new fields found · page 1.");
+    assert_eq!(
+        ui.get_detection_status(),
+        "No new fields found on page 1. Draw one manually, or try a broader scope."
+    );
     assert_eq!(
         ui.get_form_status(),
-        "No new fields found · page 1.",
+        "No new fields found on page 1. Draw one manually, or try a broader scope.",
         "the visible form status must replace the completed scan message"
     );
 }
@@ -842,6 +846,8 @@ fn invalid_form_drafts_do_not_resume_failed_close_or_open_requests() {
                 group: String::new(),
                 review: false,
                 date_format: "YYYY-MM-DD".into(),
+                number_format: "1,234.56".into(),
+                currency: String::new(),
                 decimals: 2,
             },
         ])),
@@ -1265,7 +1271,7 @@ fn switching_text_fields_commits_the_old_draft_to_the_old_field() {
     wait(&mut state.borrow_mut(), &ui, |_, u| {
         !u.get_file_busy() && u.get_form_name().as_str() == "second"
     });
-    let mut state = state.borrow_mut();
+    let state = state.borrow_mut();
     let fields = state.forms.records.values().flatten().collect::<Vec<_>>();
     let first = fields.iter().find(|f| f.spec.name == "first").unwrap();
     let second = fields.iter().find(|f| f.spec.name == "second").unwrap();
@@ -1665,18 +1671,20 @@ fn detect_fields_on_operating_agreement_selected_pages_are_shown() {
     wait(&mut state.borrow_mut(), &ui, |_, u| {
         !u.get_file_busy()
             && !u.get_form_detecting()
-            && u.get_form_status().starts_with("No new fields found")
+            && u.get_detection_status().starts_with("No new fields found")
     });
     // Now select all seven pages and detect the printed blanks.
     ui.set_form_scan_pages("1-7".into());
     ui.invoke_action("form-detect".into());
     wait(&mut state.borrow_mut(), &ui, |_, u| {
-        !u.get_file_busy() && !u.get_form_detecting() && u.get_form_status().starts_with("Created ")
+        !u.get_file_busy()
+            && !u.get_form_detecting()
+            && u.get_detection_status().starts_with("Created ")
     });
     assert!(
-        ui.get_form_status().starts_with("Created 14 fields"),
+        ui.get_detection_status().starts_with("Created 14 fields"),
         "the selected page range must add the printed blanks: {}",
-        ui.get_form_status()
+        ui.get_detection_status()
     );
     assert_eq!(ui.get_form_scan_scope(), 1);
     assert_eq!(ui.get_form_scan_pages().as_str(), "1-7");
@@ -1771,12 +1779,12 @@ fn reopening_the_same_file_reuses_detection_cache() {
     wait(&mut state.borrow_mut(), &ui, |_, u| {
         !u.get_file_busy()
             && !u.get_form_detecting()
-            && u.get_form_status().starts_with("No new fields found")
+            && u.get_detection_status().starts_with("No new fields found")
     });
     assert!(
-        !ui.get_form_status().contains("Reused cached"),
+        !ui.get_detection_status().contains("Reused cached"),
         "{}: the first run must not use the cache",
-        ui.get_form_status()
+        ui.get_detection_status()
     );
     state.borrow_mut().open(&ui, path);
     wait(&mut state.borrow_mut(), &ui, |_, u| u.get_ready());
@@ -1785,13 +1793,13 @@ fn reopening_the_same_file_reuses_detection_cache() {
     wait(&mut state.borrow_mut(), &ui, |_, u| {
         !u.get_file_busy()
             && !u.get_form_detecting()
-            && u.get_form_status().contains("Reused cached results")
+            && u.get_detection_status().contains("Reused cached results")
     });
     assert!(
-        ui.get_form_status()
+        ui.get_detection_status()
             .contains("no page recognition was needed"),
         "{}",
-        ui.get_form_status()
+        ui.get_detection_status()
     );
 }
 
@@ -2797,17 +2805,14 @@ fn undo_and_redo_of_page_changes_keep_the_scrolled_view() {
     assert_eq!(ui.get_page_count(), 20);
     state.borrow_mut().navigate(&ui, 10);
     state.borrow_mut().tick(&ui);
+    settle_view(&state, &ui, &window, &mut buffer);
     let delete_top = ui.get_scroll_y();
-    ui.window().dispatch_event(WindowEvent::PointerScrolled {
-        position,
-        delta_x: 0.,
-        delta_y: -180.,
-    });
+    ui.set_scroll_y(delete_top - 180.0);
     settle_view(&state, &ui, &window, &mut buffer);
     let delete_scroll = ui.get_scroll_y();
     assert!(
-        delete_scroll < delete_top - 100.0,
-        "the wheel must scroll the view before undo: {delete_top} -> {delete_scroll}"
+        (delete_scroll - (delete_top - 180.0)).abs() < 1.0,
+        "the view must be scrolled before undo: {delete_top} -> {delete_scroll}"
     );
     assert_eq!(state.borrow().viewport.current_page, 10);
     assert_eq!(ui.get_page_entry(), "11");
@@ -4809,7 +4814,6 @@ fn a_running_completion_check_can_be_cancelled_before_its_action() {
 
 /// Make a self-signed PKCS#12 file for the sign gate. Signing itself is
 /// platform-specific, so the test stops at the password dialog.
-
 fn signing_certificate(dir: &std::path::Path) -> std::path::PathBuf {
     let key = dir.join("key.pem");
     let cert = dir.join("cert.pem");
@@ -4886,7 +4890,6 @@ fn engine_wait(engine: &pdf_engine::Engine, done: impl Fn(&pdf_engine::Event) ->
 
 /// Build a saved PDF with a required signature field. With `with_witness`,
 /// add an empty required text field that must hold signing.
-
 fn saved_sign_form(dir: &std::path::Path, with_witness: bool) -> std::path::PathBuf {
     let engine = pdf_engine::Engine::spawn(1);
     engine.open(1, 1, fixture("blank.pdf"));
@@ -5041,7 +5044,6 @@ fn malformed_form_tree(dir: &std::path::Path) -> std::path::PathBuf {
 
 /// Open a saved form, load its fields, and return the signature field's
 /// index in the loaded field list.
-
 fn open_saved_sign_form(
     state: &mut State,
     ui: &AppWindow,

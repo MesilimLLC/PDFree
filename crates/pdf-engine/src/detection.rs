@@ -2559,21 +2559,58 @@ fn aligned_option_group(
         return None;
     }
     let cluster = |vertical: bool, target: TextRect| {
+        let aligned = |a: TextRect, b: TextRect| {
+            if vertical {
+                (a.left - b.left).abs() < crate::constants::RADIO_OPTION_ALIGNMENT
+                    && ((a.right - a.left) - (b.right - b.left)).abs()
+                        < crate::constants::RADIO_OPTION_ALIGNMENT
+            } else {
+                (a.top - b.top).abs() < crate::constants::RADIO_OPTION_ALIGNMENT
+                    && ((a.bottom - a.top) - (b.bottom - b.top)).abs()
+                        < crate::constants::RADIO_OPTION_ALIGNMENT
+            }
+        };
+        let control_gap = |a: TextRect, b: TextRect| {
+            if vertical {
+                if a.top <= b.top {
+                    b.top - a.bottom
+                } else {
+                    a.top - b.bottom
+                }
+            } else if a.left <= b.left {
+                b.left - a.right
+            } else {
+                a.left - b.right
+            }
+        };
+        let in_gap = |value: f32| {
+            (crate::constants::RADIO_OPTION_MIN_GAP..=crate::constants::RADIO_OPTION_MAX_GAP)
+                .contains(&value)
+        };
+        // Expand from the candidate through adjacent aligned options so a
+        // shifted row has the same membership and segment bounds for each
+        // control, rather than a different candidate-centred subset.
         let mut same = controls
             .iter()
-            .filter(|(other, _)| {
-                if vertical {
-                    (other.left - target.left).abs() < crate::constants::RADIO_OPTION_ALIGNMENT
-                        && (other.right - other.left - (target.right - target.left)).abs()
-                            < crate::constants::RADIO_OPTION_ALIGNMENT
-                } else {
-                    (other.top - target.top).abs() < crate::constants::RADIO_OPTION_ALIGNMENT
-                        && (other.bottom - other.top - (target.bottom - target.top)).abs()
-                            < crate::constants::RADIO_OPTION_ALIGNMENT
-                }
-            })
+            .filter(|(other, _)| duplicate_control(*other, target))
             .cloned()
             .collect::<Vec<_>>();
+        let mut index = 0;
+        while index < same.len() {
+            let current = same[index].0;
+            for candidate in &controls {
+                if same
+                    .iter()
+                    .any(|(other, _)| duplicate_control(*other, candidate.0))
+                {
+                    continue;
+                }
+                if aligned(current, candidate.0) && in_gap(control_gap(current, candidate.0)) {
+                    same.push(candidate.clone());
+                }
+            }
+            index += 1;
+        }
         same.sort_by(|a, b| {
             if vertical {
                 a.0.top.total_cmp(&b.0.top)
@@ -2581,17 +2618,6 @@ fn aligned_option_group(
                 a.0.left.total_cmp(&b.0.left)
             }
         });
-        let gap = |a: &(TextRect, String), b: &(TextRect, String)| {
-            if vertical {
-                b.0.top - a.0.bottom
-            } else {
-                b.0.left - a.0.right
-            }
-        };
-        let in_gap = |value: f32| {
-            (crate::constants::RADIO_OPTION_MIN_GAP..=crate::constants::RADIO_OPTION_MAX_GAP)
-                .contains(&value)
-        };
         // A second question can sit close to the first. A repeated option
         // label starts a new cluster, an out-of-range gap also splits, and a
         // different select-one heading starts a new question.
@@ -2610,7 +2636,7 @@ fn aligned_option_group(
                 .as_ref()
                 .is_some_and(|next| heading.as_ref().is_some_and(|old| old != next));
             let split = !current.is_empty()
-                && (!in_gap(gap(current.last().unwrap(), &control))
+                && (!in_gap(control_gap(current.last().unwrap().0, control.0))
                     || labels.contains(&label)
                     || heading_split);
             if split {
@@ -2728,7 +2754,6 @@ fn aligned_option_group(
     } else {
         None
     };
-    let (first, second) = if vertical { (top, left) } else { (left, top) };
     let label = run
         .iter()
         .find(|(other, _)| duplicate_control(*other, r))?
@@ -2736,15 +2761,17 @@ fn aligned_option_group(
         .clone();
     // Orientation is part of the identity. Without it, a horizontal group at
     // (left, top) and a vertical group at (top, left) can share a key.
-    let group = heading_group.unwrap_or_else(|| {
-        format!(
-            "{}_radio_{}_{}_{}",
-            prefix,
-            if vertical { 'v' } else { 'h' },
-            first.round() as i32,
-            second.round() as i32
-        )
-    });
+    let suffix = format!(
+        "radio_{}_{}_{}_{}_{}",
+        if vertical { 'v' } else { 'h' },
+        left.round() as i32,
+        top.round() as i32,
+        right.round() as i32,
+        bottom.round() as i32
+    );
+    let group = heading_group
+        .map(|heading| format!("{heading}_{suffix}"))
+        .unwrap_or_else(|| format!("{prefix}_{suffix}"));
     Some((group, label))
 }
 
@@ -3958,6 +3985,7 @@ mod tests {
         assert!(fresh.contains_key(&1));
     }
 
+    #[test]
     fn supplementary_ocr_is_suppressed_by_overlapping_native_geometry() {
         let native = test_word("Name:", 10., 10., 50., 20.);
         let name = test_word("Name", 10., 10., 44., 20.);
@@ -5070,6 +5098,60 @@ mod tests {
         };
         assert_eq!(group("One"), group("Two"));
         assert_eq!(group("Two"), group("Three"));
+    }
+
+    #[test]
+    fn square_segments_with_one_heading_get_distinct_radio_groups() {
+        let rect = |x, y| TextRect {
+            left: x,
+            top: y,
+            right: x + 12.,
+            bottom: y + 12.,
+        };
+        let input = PageInput {
+            page: 0,
+            width: 800,
+            height: 500,
+            gray: vec![255; 800 * 500],
+            scale: 2.,
+            words: vec![
+                test_word("Select one", 50., 20., 590., 32.),
+                test_word("Yes", 120., 60., 150., 72.),
+                test_word("No", 220., 60., 250., 72.),
+                test_word("Email", 420., 60., 460., 72.),
+                test_word("Phone", 520., 60., 560., 72.),
+            ],
+            vectors: [100., 200., 400., 500.]
+                .into_iter()
+                .map(|x| rect(x, 60.))
+                .collect(),
+            blanks: vec![],
+            circles: vec![],
+            blocked: vec![],
+            name_prefix: "shared-heading-segments".into(),
+            supplement_ocr: false,
+        };
+
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 4, "{found:#?}");
+        assert!(
+            found
+                .iter()
+                .all(|field| field.spec.kind == FieldKind::Radio),
+            "{found:#?}"
+        );
+        let group = |label: &str| {
+            found
+                .iter()
+                .find(|field| field.spec.label == label)
+                .unwrap()
+                .spec
+                .group
+                .clone()
+        };
+        assert_eq!(group("Yes"), group("No"));
+        assert_eq!(group("Email"), group("Phone"));
+        assert_ne!(group("Yes"), group("Email"));
     }
 
     #[test]
