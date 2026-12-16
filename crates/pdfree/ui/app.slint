@@ -1443,7 +1443,7 @@ export component AppWindow inherits Window {
                             ToolButton { icon: Icons.close; compact: true; accessible-label: root.form-text.close; enabled: !root.file-busy; clicked => { root.action("form-close"); } }
                         }
                         Text { text: root.form-text.help; wrap: word-wrap; color: Theme.text-secondary; font-size: Theme.font-s; }
-                        if root.form-status != "": Text { text: root.form-status; wrap: word-wrap; color: Theme.text-secondary; }
+                        if root.form-status != "": Text { text: root.form-status; wrap: word-wrap; color: Theme.text-secondary; accessible-live-region: AccessibleLiveness.polite; }
 
                         HorizontalLayout {
                             spacing: 4px;
@@ -1460,8 +1460,6 @@ export component AppWindow inherits Window {
                             width: 0px; height: 0px;
                             init => { root.form-panel-focus = 0; form-search.focus(); }
                         }
-                        Text { text: root.form-text.help; wrap: word-wrap; color: Theme.text-secondary; font-size: Theme.font-s; }
-                        Text { text: root.form-status; wrap: word-wrap; color: Theme.text-secondary; accessible-live-region: AccessibleLiveness.polite; }
                         VerticalLayout {
                             spacing: 4px;
                             Text { text: root.form-text.fields; font-weight: 700; color: Theme.text-primary; accessible-role: AccessibleRole.text; }
@@ -1770,6 +1768,12 @@ export component AppWindow inherits Window {
                                 spacing: 4px;
                                 ToolButton { text: root.form-text.detect; accessible-label: root.form-text.detect; horizontal-stretch: 1; enabled: root.can-edit-forms && !root.file-busy; clicked => { root.action("form-detect"); } }
                             }
+                            if root.detection-status != "": Text { text: root.detection-status; wrap: word-wrap; color: Theme.text-secondary; accessible-live-region: AccessibleLiveness.polite; }
+                            HorizontalLayout {
+                                ToolButton { text: root.form-text.review_uncertain; accessible-label: root.form-text.review_uncertain; horizontal-stretch: 1; enabled: !root.file-busy; clicked => { root.action("form-review"); } }
+                            }
+                            if root.form-detecting: ToolButton { text: root.form-text.cancel_detection; accessible-label: root.form-text.cancel_detection; clicked => {root.action("form-cancel-detection");} }
+                        }
                         VerticalLayout {
                             spacing: 8px;
                             Text { text: root.form-text.values_file; font-weight: 700; color: Theme.text-primary; accessible-role: AccessibleRole.text; }
@@ -1779,12 +1783,6 @@ export component AppWindow inherits Window {
                                 ToolButton { text: root.form-text.export_values; accessible-label: root.form-text.export_values; horizontal-stretch: 1; enabled: !root.file-busy; clicked => { root.action("form-export-values"); } }
                                 ToolButton { text: root.form-text.import_values; accessible-label: root.form-text.import_values; horizontal-stretch: 1; enabled: !root.file-busy; clicked => { root.action("form-import-values"); } }
                             }
-                        }
-                            if root.detection-status != "": Text { text: root.detection-status; wrap: word-wrap; color: Theme.text-secondary; }
-                            HorizontalLayout {
-                                ToolButton { text: root.form-text.review_uncertain; accessible-label: root.form-text.review_uncertain; horizontal-stretch: 1; enabled: !root.file-busy; clicked => { root.action("form-review"); } }
-                            }
-                            if root.form-detecting: ToolButton { text: root.form-text.cancel_detection; accessible-label: root.form-text.cancel_detection; clicked => {root.action("form-cancel-detection");} }
                         }
                         VerticalLayout {
                             spacing: 8px;
@@ -1798,7 +1796,7 @@ export component AppWindow inherits Window {
                         }
                         if root.form-selected: VerticalLayout {
                             Text { text: root.form-label=="" ? root.form-text.selected_field : root.form-label; wrap: word-wrap; font-weight: 600; color: Theme.text-primary; accessible-role: AccessibleRole.text; }
-                            WorkbenchLine {
+                            if root.form-value-kind <= 3 && (root.form-value-kind != 1 || root.form-password): WorkbenchLine {
                                 property <bool> value-focus: root.form-value-focus-pending;
                                 init => { if value-focus { self.focus(); root.form-value-focus-pending = false; } }
                                 changed value-focus => { if value-focus { self.focus(); root.form-value-focus-pending = false; } }

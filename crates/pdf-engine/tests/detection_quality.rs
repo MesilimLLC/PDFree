@@ -228,7 +228,7 @@ fn option_group_signature_form() -> (PdfDocument, Vec<(TextRect, FieldKind)>) {
         height - notes.bottom
     ));
     text.push_str(&format!(
-        "BT /F1 11 Tf 20 {} Td (Select one:) Tj ET ",
+        "BT /F1 11 Tf 140 {} Td (Select one:) Tj ET ",
         height - 222.
     ));
     for (top, label) in [(240., "Yes"), (275., "No")] {
@@ -1423,7 +1423,7 @@ fn held_out_scan_keeps_square_yes_no_option_group() {
     assert_eq!(fields.len(), truth.len(), "{fields:#?}");
     assert_yes_no_square_group(&fields, "scanned");
     assert_option_boxes_match(&fields, &truth, "scanned");
-    std::fs::remove_file(path).unwrap();
+    remove_temp_pdf(&path);
 }
 
 #[test]
@@ -1463,7 +1463,7 @@ fn held_out_shifted_scan_keeps_new_square_option_layout() {
         "the shifted options must keep their wider gap: {radios:#?}"
     );
     assert_option_boxes_match(&fields, &truth, "shifted");
-    std::fs::remove_file(path).unwrap();
+    remove_temp_pdf(&path);
 }
 
 #[test]
@@ -1471,7 +1471,7 @@ fn held_out_horizontal_scan_keeps_side_by_side_option_group() {
     let (path, truth) = fixture(153);
     let fields = detect_page(&path, 0);
     HORIZONTAL_SCAN_CASES[0].check(&fields, &truth);
-    std::fs::remove_file(path).unwrap();
+    remove_temp_pdf(&path);
 }
 
 #[test]
@@ -1479,7 +1479,7 @@ fn held_out_shifted_wide_scan_keeps_side_by_side_option_group() {
     let (path, truth) = fixture(154);
     let fields = detect_page(&path, 0);
     HORIZONTAL_SCAN_CASES[1].check(&fields, &truth);
-    std::fs::remove_file(path).unwrap();
+    remove_temp_pdf(&path);
 }
 
 #[test]
@@ -1493,7 +1493,7 @@ fn held_out_square_option_group_and_signature_are_marked() {
         .find(|field| field.spec.kind == FieldKind::VisualSignature)
         .unwrap_or_else(|| panic!("the signature line is missing: {fields:#?}"));
     assert_eq!(signature.spec.label, "Signature");
-    std::fs::remove_file(path).unwrap();
+    remove_temp_pdf(&path);
 }
 
 #[test]
@@ -1586,7 +1586,7 @@ fn held_out_rotated_and_cropped_scans_keep_every_box_in_place() {
             }
             assert_eq!(best.spec.kind, *kind, "case {index}: {best:#?}");
         }
-        std::fs::remove_file(path).unwrap();
+        remove_temp_pdf(&path);
     }
 }
 
@@ -1710,6 +1710,23 @@ fn held_out_english_forms_meet_detection_precision_and_recall_gate() {
             FieldKind::Multiline,
             "case {index}: the tall notes box lost its type: {fields:#?}"
         );
+        if (146..=150).contains(&index) {
+            assert_eq!(
+                fields.len(),
+                truth.len(),
+                "case {index}: detected field count differs from ground truth: {fields:#?}"
+            );
+            assert_eq!(
+                matched,
+                truth.len(),
+                "case {index}: not every expected field was detected: {fields:#?}"
+            );
+            assert_eq!(
+                typed,
+                truth.len(),
+                "case {index}: not every detected field has its expected kind: {fields:#?}"
+            );
+        }
         true_positive += matched;
         correct_types += typed;
         predicted += fields.len();

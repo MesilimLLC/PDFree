@@ -322,15 +322,14 @@ impl State {
             // Print copies remain on disk for the asynchronous spooler. Use a
             // process-wide sequence so concurrent documents cannot choose the
             // same path, even when their operation counters match.
-            let target = loop {
+            loop {
                 let id = PRINT_COPY_ID.fetch_add(1, Ordering::Relaxed);
                 let candidate =
                     directory.join(format!("{stem}-print-{}-{id}.pdf", std::process::id()));
                 if std::fs::symlink_metadata(&candidate).is_err() {
                     break candidate;
                 }
-            };
-            target
+            }
         };
         let started = self.engine.print_copy(
             self.document.document,
