@@ -4972,9 +4972,11 @@ impl State {
                     && page.is_some()
                     && self.forms.review_pages.front().copied() == *page;
                 if let Some(failed_page) = *page {
-                    self.forms.wanted.retain(|wanted| *wanted != failed_page);
                     if self.forms.review_pages.front() == Some(&failed_page) {
                         self.forms.review_pages.pop_front();
+                    }
+                    if review_failed {
+                        self.forms.wanted.retain(|wanted| *wanted != failed_page);
                     }
                 }
                 let focus = self
@@ -5038,7 +5040,7 @@ impl State {
                 }
                 self.set_review_controls(ui);
                 self.form_error(ui, message.clone());
-                false
+                review_failed
             }
             _ => false,
         }
