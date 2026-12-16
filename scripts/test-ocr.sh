@@ -27,6 +27,31 @@ if [[ "$(uname -s)-$(uname -m)" == Linux-x86_64 ]] && command -v tesseract >/dev
     command -v python3 >/dev/null || { echo 'python3 is required.' >&2; exit 1; }
     command -v curl >/dev/null || { echo 'curl is required.' >&2; exit 1; }
     mkdir -p "$ocr_dir/tessdata/configs"
+    model_rows_file=$(mktemp "$ocr_dir/tessdata/.models.XXXXXX")
+    temporary=
+    cleanup_ocr_temps() {
+        if [[ -n "${model_rows_file:-}" ]]; then
+            rm -f -- "$model_rows_file"
+        fi
+        if [[ -n "${temporary:-}" ]]; then
+            rm -f -- "$temporary"
+        fi
+        return 0
+    }
+    trap cleanup_ocr_temps EXIT
+    if ! python3 - "$lock" >"$model_rows_file" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as source:
+    lock = json.load(source)
+for name, code in (("english", "eng"), ("spanish", "spa")):
+    resource = lock[name]
+    print(name.title(), code, resource["url"], resource["sha256"].lower(), sep="\t")
+PY
+    then
+        echo 'Could not read the pinned OCR model lock.' >&2
+        exit 1
+    fi
+    model_count=0
     while IFS=$'\t' read -r model_name model_code model_url model_sha; do
         [[ "$model_url" == https://* && "$model_sha" =~ ^[0-9a-f]{64}$ ]] || exit 1
         model="$ocr_dir/tessdata/$model_code.traineddata"
@@ -36,21 +61,20 @@ if [[ "$(uname -s)-$(uname -m)" == Linux-x86_64 ]] && command -v tesseract >/dev
         fi
         if [[ "$have" != "$model_sha" ]]; then
             temporary=$(mktemp "$ocr_dir/tessdata/.$model_code.XXXXXX")
-            trap 'rm -f -- "$temporary"' EXIT
             curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 "$model_url" -o "$temporary"
             [[ $(hash_file "$temporary") == "$model_sha" ]] || { echo "$model_name model checksum mismatch." >&2; exit 1; }
             mv -f -- "$temporary" "$model"
-            trap - EXIT
+            temporary=
         fi
-    done < <(python3 - "$lock" <<'PY'
-import json, sys
-with open(sys.argv[1], encoding="utf-8") as source:
-    lock = json.load(source)
-for name, code in (("english", "eng"), ("spanish", "spa")):
-    resource = lock[name]
-    print(name.title(), code, resource["url"], resource["sha256"].lower(), sep="\t")
-PY
-)
+        model_count=$((model_count + 1))
+    done < "$model_rows_file"
+    if [[ "$model_count" -ne 2 ]]; then
+        echo "Expected two OCR models, found $model_count." >&2
+        exit 1
+    fi
+    rm -f -- "$model_rows_file"
+    model_rows_file=
+
     printf 'tessedit_create_tsv 1\n' > "$ocr_dir/tessdata/configs/tsv"
     ln -sfn "$(command -v tesseract)" "$ocr_dir/tesseract"
     cd "$root"

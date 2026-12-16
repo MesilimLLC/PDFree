@@ -163,7 +163,11 @@ fn first_field_starts_at_page_one_and_scan_result_keeps_its_scope() {
         },
     );
     assert_eq!(ui.get_detection_status(), "No new fields found · page 1.");
-    assert!(!ui.get_form_status().contains("No new fields"));
+    assert_eq!(
+        ui.get_form_status(),
+        "No new fields found · page 1.",
+        "the visible form status must replace the completed scan message"
+    );
 }
 
 #[test]
@@ -2085,6 +2089,8 @@ fn spanish_panel_starts_detection_with_the_spanish_ocr_model() {
     ui.set_form_locale(1);
     ui.invoke_action("form-prepare".into());
     wait(&mut state.borrow_mut(), &ui, |_, u| u.get_form_mode() == 1);
+    ui.set_form_scan_scope(1);
+    ui.set_form_scan_pages("1".into());
     ui.invoke_action("form-detect".into());
     assert_eq!(
         state.borrow().forms.detection_language,
@@ -2097,9 +2103,14 @@ fn spanish_panel_starts_detection_with_the_spanish_ocr_model() {
     );
     assert!(
         ui.get_form_status()
-            .starts_with("Reconociendo campos localmente"),
+            .starts_with("Reconociendo campos localmente… (página 1)"),
         "{}",
         ui.get_form_status()
+    );
+    assert_eq!(
+        ui.get_detection_status(),
+        "Scanning page 1 locally…",
+        "a one-page selected range should use the singular scope"
     );
     ui.invoke_action("form-cancel-detection".into());
     wait(&mut state.borrow_mut(), &ui, |_, u| {
@@ -8990,6 +9001,66 @@ fn a_new_navigation_action_clears_a_queued_review() {
         Some("form-review"),
         "Review Next must replace the queued Review action"
     );
+}
+
+#[test]
+fn failed_review_queue_front_clears_main_review_continuation() {
+    let (_window, ui, state) = browser_review_form_on_three_pages();
+    {
+        let mut state = state.borrow_mut();
+        state.forms.records.remove(&1);
+        state.forms.test_set_review_pages(&[1, 2]);
+        state.forms.test_set_pending_action("form-review");
+        state.forms.test_set_navigation(None);
+        state.form_refresh(&ui, &[0]);
+        assert!(
+            state.forms.test_wanted().contains(&1),
+            "the queue-front page should be requested before its read fails"
+        );
+    }
+    let (document, revision) = {
+        let state = state.borrow();
+        (state.document.document, state.editor.revision)
+    };
+    let failed = Event::ReaderError {
+        document,
+        operation: "forms",
+        page: Some(1),
+        message: "Could not read the page.".into(),
+    };
+    assert!(state.borrow_mut().form_event(&ui, &failed));
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        None,
+        "a failed queue-front read must cancel the main Review continuation"
+    );
+    assert_eq!(
+        state.borrow().forms.test_review_pages(),
+        vec![2],
+        "the failed page must be dropped from the review queue"
+    );
+    assert!(
+        !state.borrow().forms.test_wanted().contains(&1),
+        "the failed page must leave the current request set"
+    );
+
+    let page_zero = state
+        .borrow()
+        .forms
+        .records
+        .get(&0)
+        .cloned()
+        .expect("the unrelated page remains loaded");
+    let unrelated = Event::Forms {
+        document,
+        revision,
+        page: 0,
+        fields: page_zero,
+    };
+    assert!(state.borrow_mut().form_event(&ui, &unrelated));
+    assert_eq!(state.borrow().forms.test_pending_action(), None);
+    assert_eq!(state.borrow().forms.test_review_pages(), vec![2]);
+    assert_eq!(state.borrow().forms.test_navigation(), None);
 }
 
 #[test]
