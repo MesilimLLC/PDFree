@@ -321,10 +321,10 @@ impl State {
                     // The shortcut moves focus out of the browser. A delayed
                     // row restore must not take it back from Search.
                     self.form_browser_focus_left();
-self.form_focus_left();
-ui.set_form_list_focus(false);
-ui.set_form_value_focus_pending(false);
-ui.set_form_edit_focus_pending(false);
+                    self.form_focus_left();
+                    ui.set_form_list_focus(false);
+                    ui.set_form_value_focus_pending(false);
+                    ui.set_form_edit_focus_pending(false);
                     ui.set_search_visible(true);
                     ui.invoke_focus_search();
                 }
