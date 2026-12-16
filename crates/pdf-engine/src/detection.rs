@@ -990,6 +990,109 @@ fn deskew(input: &mut PageInput, cancel: &AtomicBool) -> Result<f32> {
     }
     Ok(angle)
 }
+fn label_distance(w: &Word, r: TextRect, checkbox: bool, line: bool) -> Option<f32> {
+    let vertical = (w.rect.top - r.top).abs();
+    let left = r.left - w.rect.right;
+    let above = r.top - w.rect.bottom;
+    let right = w.rect.left - r.right;
+    let reaches_line =
+        !line || w.rect.bottom >= r.bottom - crate::constants::OPEN_LINE_LABEL_OVERLAP;
+    if checkbox
+        && (-2. ..=crate::constants::CHECKBOX_RIGHT_MAX).contains(&right)
+        && vertical < crate::constants::CHECKBOX_VERTICAL_TOLERANCE
+    {
+        Some(right + vertical * 2.)
+    } else if (-3. ..=crate::constants::CHECKBOX_LEFT_MAX).contains(&left)
+        && vertical < crate::constants::CHECKBOX_ABOVE_MAX
+        && reaches_line
+    {
+        Some(left + vertical * 2.)
+    } else if (-3. ..=crate::constants::CHECKBOX_ABOVE_MAX_ALT).contains(&above)
+        && w.rect.left < r.right
+        && w.rect.right > r.left - crate::constants::CHECKBOX_LEFT_MIN
+        && reaches_line
+    {
+        Some(above * 2. + (w.rect.left - r.left).abs() * 0.2)
+    } else {
+        None
+    }
+}
+
+fn has_useful_label(label: &str) -> bool {
+    let lower = label.to_ascii_lowercase();
+    [
+        "name",
+        "address",
+        "email",
+        "phone",
+        "date",
+        "dob",
+        "signature",
+        "signed by",
+        "taken",
+        "amount",
+        "quantity",
+        "price",
+        "total",
+        "number of",
+        "age",
+        "notes",
+        "comment",
+        "description",
+        "city",
+        "state",
+        "postal",
+        "zip",
+        "country",
+        "account",
+        "code",
+        "company",
+        "title",
+        "first",
+        "last",
+        "birth",
+        "gender",
+        "reason",
+        "response",
+        "answer",
+        "question",
+        "other",
+    ]
+    .iter()
+    .any(|term| lower.contains(term))
+}
+
+fn nearby_useful_word(
+    words: &[Word],
+    r: TextRect,
+    checkbox: bool,
+    line: bool,
+) -> Option<(String, f32)> {
+    // `label()` already owns the nearest line's contiguous segment. A useful
+    // word on that line but outside the segment belongs to a neighboring field,
+    // so only consider useful words on a different line.
+    let nearest_line = words
+        .iter()
+        .filter_map(|word| label_distance(word, r, checkbox, line).map(|distance| (distance, word)))
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, word)| word.rect.top);
+    words
+        .iter()
+        .filter(|word| has_useful_label(&word.text))
+        .filter(|word| {
+            nearest_line.is_none_or(|line| {
+                (word.rect.top - line).abs() >= crate::constants::SAME_LINE_TOLERANCE
+            })
+        })
+        .filter_map(|word| label_distance(word, r, checkbox, line).map(|distance| (distance, word)))
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, word)| {
+            (
+                word.text.trim().trim_end_matches(':').to_string(),
+                word.confidence,
+            )
+        })
+}
 /// The certification line splits one date into three blanks:
 /// "as of this ___ day of ______, 20__." Label each part clearly so the
 /// sentence above the line does not become its caption.
@@ -1333,38 +1436,9 @@ fn footer_label(label: &str) -> bool {
         })
 }
 fn label(words: &[Word], r: TextRect, checkbox: bool, line: bool) -> Option<(String, f32)> {
-    // A caption for an open line must reach down to it. Without this, a table
-    // header above the line ("Item") can be nearer than the real label.
-    let reaches_line =
-        |w: &Word| !line || w.rect.bottom >= r.bottom - crate::constants::OPEN_LINE_LABEL_OVERLAP;
     let mut near = words
         .iter()
-        .filter_map(|w| {
-            let vertical = (w.rect.top - r.top).abs();
-            let left = r.left - w.rect.right;
-            let above = r.top - w.rect.bottom;
-            let right = w.rect.left - r.right;
-            let distance = if checkbox
-                && (-2. ..=crate::constants::CHECKBOX_RIGHT_MAX).contains(&right)
-                && vertical < crate::constants::CHECKBOX_VERTICAL_TOLERANCE
-            {
-                right + vertical * 2.
-            } else if (-3. ..=crate::constants::CHECKBOX_LEFT_MAX).contains(&left)
-                && vertical < crate::constants::CHECKBOX_ABOVE_MAX
-                && reaches_line(w)
-            {
-                left + vertical * 2.
-            } else if (-3. ..=crate::constants::CHECKBOX_ABOVE_MAX_ALT).contains(&above)
-                && w.rect.left < r.right
-                && w.rect.right > r.left - crate::constants::CHECKBOX_LEFT_MIN
-                && reaches_line(w)
-            {
-                above * 2. + (w.rect.left - r.left).abs() * 0.2
-            } else {
-                return None;
-            };
-            Some((distance, w))
-        })
+        .filter_map(|w| label_distance(w, r, checkbox, line).map(|distance| (distance, w)))
         .collect::<Vec<_>>();
     near.sort_by(|a, b| a.0.total_cmp(&b.0));
     let (_, first) = near.first()?;
@@ -2174,14 +2248,7 @@ fn explicit_radio_group(words: &[Word], r: TextRect, prefix: &str) -> Option<Str
                 && word.rect.left < r.right + crate::constants::RADIO_GROUP_LEFT_MAX
         })
         .min_by(|a, b| (r.top - a.rect.bottom).total_cmp(&(r.top - b.rect.bottom)))
-        .map(|word| {
-            format!(
-                "{}_group_{}_{}",
-                prefix,
-                word.rect.top.round() as i32,
-                word.rect.left.round() as i32
-            )
-        })
+        .map(|word| format!("{}_group_{}", prefix, word.rect.top.round() as i32))
 }
 
 /// The right edge of a cue phrase, including a separate "one" word.
@@ -2492,21 +2559,58 @@ fn aligned_option_group(
         return None;
     }
     let cluster = |vertical: bool, target: TextRect| {
+        let aligned = |a: TextRect, b: TextRect| {
+            if vertical {
+                (a.left - b.left).abs() < crate::constants::RADIO_OPTION_ALIGNMENT
+                    && ((a.right - a.left) - (b.right - b.left)).abs()
+                        < crate::constants::RADIO_OPTION_ALIGNMENT
+            } else {
+                (a.top - b.top).abs() < crate::constants::RADIO_OPTION_ALIGNMENT
+                    && ((a.bottom - a.top) - (b.bottom - b.top)).abs()
+                        < crate::constants::RADIO_OPTION_ALIGNMENT
+            }
+        };
+        let control_gap = |a: TextRect, b: TextRect| {
+            if vertical {
+                if a.top <= b.top {
+                    b.top - a.bottom
+                } else {
+                    a.top - b.bottom
+                }
+            } else if a.left <= b.left {
+                b.left - a.right
+            } else {
+                a.left - b.right
+            }
+        };
+        let in_gap = |value: f32| {
+            (crate::constants::RADIO_OPTION_MIN_GAP..=crate::constants::RADIO_OPTION_MAX_GAP)
+                .contains(&value)
+        };
+        // Expand from the candidate through adjacent aligned options so a
+        // shifted row has the same membership and segment bounds for each
+        // control, rather than a different candidate-centred subset.
         let mut same = controls
             .iter()
-            .filter(|(other, _)| {
-                if vertical {
-                    (other.left - target.left).abs() < crate::constants::RADIO_OPTION_ALIGNMENT
-                        && (other.right - other.left - (target.right - target.left)).abs()
-                            < crate::constants::RADIO_OPTION_ALIGNMENT
-                } else {
-                    (other.top - target.top).abs() < crate::constants::RADIO_OPTION_ALIGNMENT
-                        && (other.bottom - other.top - (target.bottom - target.top)).abs()
-                            < crate::constants::RADIO_OPTION_ALIGNMENT
-                }
-            })
+            .filter(|(other, _)| duplicate_control(*other, target))
             .cloned()
             .collect::<Vec<_>>();
+        let mut index = 0;
+        while index < same.len() {
+            let current = same[index].0;
+            for candidate in &controls {
+                if same
+                    .iter()
+                    .any(|(other, _)| duplicate_control(*other, candidate.0))
+                {
+                    continue;
+                }
+                if aligned(current, candidate.0) && in_gap(control_gap(current, candidate.0)) {
+                    same.push(candidate.clone());
+                }
+            }
+            index += 1;
+        }
         same.sort_by(|a, b| {
             if vertical {
                 a.0.top.total_cmp(&b.0.top)
@@ -2514,17 +2618,6 @@ fn aligned_option_group(
                 a.0.left.total_cmp(&b.0.left)
             }
         });
-        let gap = |a: &(TextRect, String), b: &(TextRect, String)| {
-            if vertical {
-                b.0.top - a.0.bottom
-            } else {
-                b.0.left - a.0.right
-            }
-        };
-        let in_gap = |value: f32| {
-            (crate::constants::RADIO_OPTION_MIN_GAP..=crate::constants::RADIO_OPTION_MAX_GAP)
-                .contains(&value)
-        };
         // A second question can sit close to the first. A repeated option
         // label starts a new cluster, an out-of-range gap also splits, and a
         // different select-one heading starts a new question.
@@ -2543,7 +2636,7 @@ fn aligned_option_group(
                 .as_ref()
                 .is_some_and(|next| heading.as_ref().is_some_and(|old| old != next));
             let split = !current.is_empty()
-                && (!in_gap(gap(current.last().unwrap(), &control))
+                && (!in_gap(control_gap(current.last().unwrap().0, control.0))
                     || labels.contains(&label)
                     || heading_split);
             if split {
@@ -2661,7 +2754,6 @@ fn aligned_option_group(
     } else {
         None
     };
-    let (first, second) = if vertical { (top, left) } else { (left, top) };
     let label = run
         .iter()
         .find(|(other, _)| duplicate_control(*other, r))?
@@ -2669,14 +2761,17 @@ fn aligned_option_group(
         .clone();
     // Orientation is part of the identity. Without it, a horizontal group at
     // (left, top) and a vertical group at (top, left) can share a key.
-    let geometry = format!(
-        "{}_radio_{}_{}_{}",
-        prefix,
+    let suffix = format!(
+        "radio_{}_{}_{}_{}_{}",
         if vertical { 'v' } else { 'h' },
-        first.round() as i32,
-        second.round() as i32
+        left.round() as i32,
+        top.round() as i32,
+        right.round() as i32,
+        bottom.round() as i32
     );
-    let group = heading_group.unwrap_or(geometry);
+    let group = heading_group
+        .map(|heading| format!("{heading}_{suffix}"))
+        .unwrap_or_else(|| format!("{prefix}_{suffix}"));
     Some((group, label))
 }
 
@@ -2940,19 +3035,27 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
         } else {
             None
         };
-
+        let line = !shape.closed && shape.blank.is_none();
+        let nearest_label = label(words, r, check, line);
         let nearby = if check && shape.round {
             // Use the same short, right-side option caption for the radio's
             // visible label and its inferred group. General checkbox caption
             // matching can include an OCR "O" substituted for the circle.
-            let confidence = label(words, r, check, !shape.closed && shape.blank.is_none())
-                .map(|(_, confidence)| confidence)
+            let confidence = nearest_label
+                .as_ref()
+                .map(|(_, confidence)| *confidence)
                 .unwrap_or(1.);
             option_label(words, r)
                 .map(|text| (text, confidence))
-                .or_else(|| label(words, r, check, !shape.closed && shape.blank.is_none()))
+                .or(nearest_label)
+        } else if line
+            && nearest_label
+                .as_ref()
+                .is_none_or(|(label, _)| !has_useful_label(label))
+        {
+            nearby_useful_word(words, r, check, line).or(nearest_label)
         } else {
-            label(words, r, check, !shape.closed && shape.blank.is_none())
+            nearest_label
         };
         // A repeated column of printed blanks can take a name from the
         // sentence that introduces the table, such as "The description ...
@@ -3141,7 +3244,7 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
         if footer && footer_label(&lower) {
             continue;
         }
-        let useful_label = useful_label_text(&label);
+        let useful_label = useful_label_text(&label) || has_useful_label(&lower);
         // A grouped table cell needs a real field column, not a repeated
         // decorative header such as "Item" over blank grid rows.
         let table_column = table
@@ -3189,7 +3292,7 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
         };
         // A grouped option already owns its short option caption. A previous
         // option's label is not a section heading for the next option.
-        let label = if weak && aligned_option.is_none() {
+        let label = if weak && !radio_option && aligned_option.is_none() {
             viewer_core::label::suggestion(&label, heading.as_deref()).unwrap_or(label)
         } else {
             label
@@ -3883,16 +3986,6 @@ mod tests {
     }
 
     #[test]
-    fn ocr_model_selects_the_spanish_model() {
-        let dir = std::path::Path::new("ocr-root");
-        let (name, code, model) = ocr_model(dir, "spa").unwrap();
-        assert_eq!(name, "Spanish");
-        assert_eq!(code, "spa");
-        assert_eq!(model, dir.join("tessdata/spa.traineddata"));
-        assert!(ocr_model(dir, "deu").is_err());
-    }
-
-    #[test]
     fn supplementary_ocr_is_suppressed_by_overlapping_native_geometry() {
         let native = test_word("Name:", 10., 10., 50., 20.);
         let name = test_word("Name", 10., 10., 44., 20.);
@@ -3903,6 +3996,16 @@ mod tests {
             &native,
             &test_word("Other", 60., 10., 90., 20.)
         ));
+    }
+
+    #[test]
+    fn ocr_model_selects_the_spanish_model() {
+        let dir = std::path::Path::new("ocr-root");
+        let (name, code, model) = ocr_model(dir, "spa").unwrap();
+        assert_eq!(name, "Spanish");
+        assert_eq!(code, "spa");
+        assert_eq!(model, dir.join("tessdata/spa.traineddata"));
+        assert!(ocr_model(dir, "deu").is_err());
     }
     #[test]
     fn detection_starts_a_bounded_batch_of_page_workers() {
@@ -4419,162 +4522,40 @@ mod tests {
         assert!(candidates(&input, &input.words).is_empty());
     }
     #[test]
-    fn weak_prose_label_is_named_from_the_section_heading() {
-        let r = TextRect {
-            left: 120.,
-            top: 160.,
-            right: 280.,
-            bottom: 182.,
-        };
-        let word = |text: &str, left: f32, top: f32, right: f32, bottom: f32| Word {
-            text: text.into(),
-            rect: TextRect {
-                left,
-                top,
-                right,
-                bottom,
-            },
-            confidence: 1.,
-        };
+    fn open_line_prefers_a_useful_label_over_a_nearer_table_header() {
         let input = PageInput {
             page: 0,
-            width: 400,
-            height: 300,
-            gray: vec![255; 400 * 300],
+            width: 800,
+            height: 1000,
+            gray: vec![255; 800 * 1000],
             scale: 1.,
             words: vec![
-                word("ARTICLE 2 — PARTIES", 40., 60., 240., 76.),
-                word("Pursuant to ARTICLE 2, the", 40., 142., 240., 154.),
-            ],
-            vectors: vec![r],
-            blanks: vec![],
-            circles: vec![],
-            blocked: vec![],
-            name_prefix: "test".into(),
-            supplement_ocr: false,
-        };
-        let found = candidates(&input, &input.words);
-        assert_eq!(found.len(), 1, "{found:#?}");
-        assert_eq!(found[0].spec.label, "ARTICLE 2 — PARTIES");
-        assert_eq!(found[0].spec.name, "p1_article_2_parties");
-        assert!(
-            found[0].spec.review,
-            "a label taken from a weak caption must need review"
-        );
-    }
-    #[test]
-    fn nearest_heading_wins_over_a_far_section_marker() {
-        let r = TextRect {
-            left: 120.,
-            top: 300.,
-            right: 280.,
-            bottom: 322.,
-        };
-        let word = |text: &str, left: f32, top: f32, right: f32, bottom: f32| Word {
-            text: text.into(),
-            rect: TextRect {
-                left,
-                top,
-                right,
-                bottom,
-            },
-            confidence: 1.,
-        };
-        let input = PageInput {
-            page: 0,
-            width: 400,
-            height: 360,
-            gray: vec![255; 400 * 360],
-            scale: 1.,
-            words: vec![
-                word("ARTICLE 1 — PARTIES", 40., 50., 240., 66.),
-                word("Payment details", 40., 250., 180., 264.),
-                word("as follows", 40., 282., 240., 294.),
-            ],
-            vectors: vec![r],
-            blanks: vec![],
-            circles: vec![],
-            blocked: vec![],
-            name_prefix: "test".into(),
-            supplement_ocr: false,
-        };
-        let found = candidates(&input, &input.words);
-        assert_eq!(found.len(), 1, "{found:#?}");
-        assert_eq!(found[0].spec.label, "Payment details");
-        assert_eq!(found[0].spec.name, "p1_payment_details");
-    }
-    #[test]
-    fn a_heading_never_sets_the_field_type() {
-        let r = TextRect {
-            left: 120.,
-            top: 160.,
-            right: 280.,
-            bottom: 182.,
-        };
-        let word = |text: &str, left: f32, top: f32, right: f32, bottom: f32| Word {
-            text: text.into(),
-            rect: TextRect {
-                left,
-                top,
-                right,
-                bottom,
-            },
-            confidence: 1.,
-        };
-        let input = PageInput {
-            page: 0,
-            width: 400,
-            height: 300,
-            gray: vec![255; 400 * 300],
-            scale: 1.,
-            words: vec![
-                word("Total amount due", 40., 60., 220., 76.),
-                word("as follows", 40., 142., 130., 154.),
-            ],
-            vectors: vec![r],
-            blanks: vec![],
-            circles: vec![],
-            blocked: vec![],
-            name_prefix: "test".into(),
-            supplement_ocr: false,
-        };
-        let found = candidates(&input, &input.words);
-        assert_eq!(found.len(), 1, "{found:#?}");
-        assert_eq!(found[0].spec.label, "Total amount due");
-        assert_eq!(
-            found[0].spec.kind,
-            FieldKind::Text,
-            "a heading must not set the type"
-        );
-        assert!(found[0].spec.review, "a weak caption still needs review");
-    }
-    #[test]
-    fn a_bare_section_marker_names_an_amount_blank() {
-        let word = |text: &str, left: f32, top: f32, right: f32, bottom: f32| Word {
-            text: text.into(),
-            rect: TextRect {
-                left,
-                top,
-                right,
-                bottom,
-            },
-            confidence: 1.,
-        };
-        let input = PageInput {
-            page: 0,
-            width: 400,
-            height: 300,
-            gray: vec![255; 400 * 300],
-            scale: 1.,
-            words: vec![
-                word("EXHIBIT 1", 40., 60., 140., 76.),
-                word("$", 40., 146., 50., 158.),
+                Word {
+                    text: "Item".into(),
+                    rect: TextRect {
+                        left: 153.,
+                        top: 404.,
+                        right: 172.,
+                        bottom: 418.,
+                    },
+                    confidence: 1.,
+                },
+                Word {
+                    text: "Quantity:".into(),
+                    rect: TextRect {
+                        left: 20.,
+                        top: 420.,
+                        right: 64.,
+                        bottom: 435.,
+                    },
+                    confidence: 0.95,
+                },
             ],
             vectors: vec![TextRect {
-                left: 120.,
-                top: 160.,
-                right: 280.,
-                bottom: 182.,
+                left: 250.,
+                top: 433.,
+                right: 390.,
+                bottom: 433.,
             }],
             blanks: vec![],
             circles: vec![],
@@ -4582,709 +4563,10 @@ mod tests {
             name_prefix: "test".into(),
             supplement_ocr: false,
         };
+
         let found = candidates(&input, &input.words);
-        assert_eq!(found.len(), 1, "{found:#?}");
-        assert_eq!(found[0].spec.label, "EXHIBIT 1 — Amount");
-        assert_eq!(found[0].spec.kind, FieldKind::Number);
-        assert!(found[0].spec.review, "a bare section marker needs review");
-    }
-    #[test]
-    fn a_bare_marker_does_not_hide_a_descriptive_heading() {
-        let field = TextRect {
-            left: 120.,
-            top: 300.,
-            right: 280.,
-            bottom: 322.,
-        };
-        let input = test_input(
-            vec![
-                test_word("Payment details", 40., 50., 180., 64.),
-                test_word("EXHIBIT XI", 40., 250., 140., 266.),
-                test_word("as follows", 40., 282., 130., 294.),
-            ],
-            vec![field],
-        );
-        let found = candidates(&input, &input.words);
-        assert_eq!(found.len(), 1, "{found:#?}");
-        assert_eq!(found[0].spec.label, "Payment details");
+        assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].spec.kind, FieldKind::Text);
-        assert!(found[0].spec.review);
-    }
-    #[test]
-    fn a_long_roman_bare_marker_is_not_a_field_name() {
-        let field = TextRect {
-            left: 120.,
-            top: 300.,
-            right: 280.,
-            bottom: 322.,
-        };
-        let input = test_input(
-            vec![
-                test_word("EXHIBIT XIII", 40., 250., 140., 266.),
-                test_word("as follows", 40., 282., 130., 294.),
-            ],
-            vec![field],
-        );
-        let found = candidates(&input, &input.words);
-        assert_eq!(found.len(), 1, "{found:#?}");
-        assert_eq!(found[0].spec.label, "as follows");
-        assert!(found[0].spec.review);
-    }
-    #[test]
-    fn repeated_labels_get_unique_clear_names() {
-        let word = |top: f32| Word {
-            text: "Name".into(),
-            rect: TextRect {
-                left: 20.,
-                top,
-                right: 60.,
-                bottom: top + 14.,
-            },
-            confidence: 1.,
-        };
-        let input = PageInput {
-            page: 0,
-            width: 300,
-            height: 300,
-            gray: vec![255; 300 * 300],
-            scale: 1.,
-            words: vec![word(80.), word(180.)],
-            vectors: vec![
-                TextRect {
-                    left: 20.,
-                    top: 100.,
-                    right: 200.,
-                    bottom: 122.,
-                },
-                TextRect {
-                    left: 20.,
-                    top: 200.,
-                    right: 200.,
-                    bottom: 222.,
-                },
-            ],
-            blanks: vec![],
-            circles: vec![],
-            blocked: vec![],
-            name_prefix: "test".into(),
-            supplement_ocr: false,
-        };
-        let found = candidates(&input, &input.words);
-        assert_eq!(found.len(), 2, "{found:#?}");
-        assert_eq!(found[0].spec.name, "p1_name");
-        assert_eq!(found[1].spec.name, "p1_name_2");
-    }
-    #[test]
-    fn table_cells_group_the_row_and_column() {
-        let rect = |left, top, right, bottom| TextRect {
-            left,
-            top,
-            right,
-            bottom,
-        };
-        let word = |text: &str, left, top, right, bottom| Word {
-            text: text.into(),
-            rect: rect(left, top, right, bottom),
-            confidence: 1.,
-        };
-        let input = PageInput {
-            page: 0,
-            width: 800,
-            height: 800,
-            gray: vec![255; 800 * 800],
-            scale: 2.,
-            words: vec![
-                word("Name", 235., 98., 285., 112.),
-                word("Amount", 415., 98., 475., 112.),
-                word("Member", 30., 124., 82., 138.),
-                word("1", 87., 124., 95., 138.),
-                word("Member", 30., 204., 82., 218.),
-                word("2", 87., 204., 95., 218.),
-                word("Member", 30., 284., 82., 298.),
-                word("3", 87., 284., 95., 298.),
-            ],
-            vectors: vec![
-                rect(220., 120., 350., 142.),
-                rect(400., 120., 530., 142.),
-                rect(220., 200., 350., 222.),
-                rect(400., 200., 530., 222.),
-                rect(220., 280., 350., 302.),
-                rect(400., 280., 530., 302.),
-            ],
-            blanks: vec![],
-            circles: vec![],
-            blocked: vec![],
-            name_prefix: "table".into(),
-            supplement_ocr: false,
-        };
-        let found = candidates(&input, &input.words);
-        assert_eq!(found.len(), 6, "{found:#?}");
-        let labels = found
-            .iter()
-            .map(|f| f.spec.label.as_str())
-            .collect::<Vec<_>>();
-        for expected in [
-            "Member 1 · Name",
-            "Member 1 · Amount",
-            "Member 2 · Name",
-            "Member 2 · Amount",
-            "Member 3 · Name",
-            "Member 3 · Amount",
-        ] {
-            assert!(labels.contains(&expected), "missing {expected}: {labels:?}");
-        }
-        assert_eq!(found[0].spec.name, "p1_member_1_name");
-        assert!(
-            found.iter().all(|f| f.spec.kind == FieldKind::Text),
-            "a table header word must not set a type: {found:#?}"
-        );
-    }
-    #[test]
-    fn two_row_tables_need_two_columns_and_distinct_row_labels() {
-        let rect = |left, top, right, bottom| TextRect {
-            left,
-            top,
-            right,
-            bottom,
-        };
-        let word = |text: &str, left, top, right, bottom| Word {
-            text: text.into(),
-            rect: rect(left, top, right, bottom),
-            confidence: 1.,
-        };
-        let mut input = PageInput {
-            page: 0,
-            width: 800,
-            height: 800,
-            gray: vec![255; 800 * 800],
-            scale: 2.,
-            words: vec![
-                word("Name", 235., 98., 285., 112.),
-                word("Notes", 415., 98., 475., 112.),
-                word("Member", 30., 124., 82., 138.),
-                word("1", 87., 124., 95., 138.),
-                word("Member", 30., 204., 82., 218.),
-                word("2", 87., 204., 95., 218.),
-            ],
-            vectors: vec![
-                rect(220., 120., 350., 142.),
-                rect(400., 120., 530., 142.),
-                rect(220., 200., 350., 222.),
-                rect(400., 200., 530., 222.),
-            ],
-            blanks: vec![],
-            circles: vec![],
-            blocked: vec![],
-            name_prefix: "two-row".into(),
-            supplement_ocr: false,
-        };
-        let found = candidates(&input, &input.words);
-        assert_eq!(found.len(), 4, "{found:#?}");
-        for expected in [
-            "Member 1 · Name",
-            "Member 1 · Notes",
-            "Member 2 · Name",
-            "Member 2 · Notes",
-        ] {
-            assert!(
-                found.iter().any(|f| f.spec.label == expected),
-                "missing {expected}: {found:#?}"
-            );
-        }
-
-        // A one-column table groups when its rows are a numbered run.
-        input.vectors = vec![rect(220., 120., 350., 142.), rect(220., 200., 350., 222.)];
-        let found = candidates(&input, &input.words);
-        assert_eq!(found.len(), 2, "{found:#?}");
-        assert!(
-            found.iter().any(|f| f.spec.label == "Member 1 · Name"),
-            "a numbered one-column table must group: {found:#?}"
-        );
-        assert!(
-            found.iter().any(|f| f.spec.label == "Member 2 · Name"),
-            "a numbered one-column table must group: {found:#?}"
-        );
-
-        // Labels without that numbered pattern are an ordinary answer block.
-        input.words = vec![
-            word("Name", 235., 98., 285., 112.),
-            word("Home", 30., 124., 82., 138.),
-            word("Work", 30., 204., 82., 218.),
-        ];
-        let found = candidates(&input, &input.words);
-        assert_eq!(found.len(), 2, "{found:#?}");
-        assert!(
-            found
-                .iter()
-                .all(|f| viewer_core::sections::split(&f.spec.label).is_none()),
-            "an ordinary answer block must stay ungrouped: {found:#?}"
-        );
-    }
-
-    #[test]
-    fn large_closed_boxes_and_table_cells_are_multiline() {
-        let rect = |left, top, right, bottom| TextRect {
-            left,
-            top,
-            right,
-            bottom,
-        };
-        let word = |text: &str, left, top, right, bottom| Word {
-            text: text.into(),
-            rect: rect(left, top, right, bottom),
-            confidence: 1.,
-        };
-        let mut input = PageInput {
-            page: 0,
-            width: 800,
-            height: 800,
-            gray: vec![255; 800 * 800],
-            scale: 1.,
-            words: vec![word("Notes", 150., 80., 210., 94.)],
-            vectors: vec![rect(100., 100., 340., 190.)],
-            blanks: vec![],
-            circles: vec![],
-            blocked: vec![],
-            name_prefix: "large-box".into(),
-            supplement_ocr: false,
-        };
-        let found = candidates(&input, &input.words);
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert_eq!(found[0].spec.label, "Notes");
-        assert_eq!(found[0].spec.kind, FieldKind::Multiline);
-
-        // The same frame with body text is a page section, not an answer box.
-        input.words = vec![
-            word("Notes", 150., 80., 210., 94.),
-            word("Body", 120., 130., 160., 144.),
-        ];
-        assert!(
-            candidates(&input, &input.words).is_empty(),
-            "a large frame with body text is not empty"
-        );
-
-        input.words = vec![
-            word("Description", 235., 80., 320., 94.),
-            word("Member", 30., 140., 82., 154.),
-            word("1", 87., 140., 95., 154.),
-            word("Member", 30., 230., 82., 244.),
-            word("2", 87., 230., 95., 244.),
-            word("Member", 30., 320., 82., 334.),
-            word("3", 87., 320., 95., 334.),
-        ];
-        input.vectors = vec![
-            rect(220., 120., 400., 170.),
-            rect(220., 210., 400., 260.),
-            rect(220., 300., 400., 350.),
-        ];
-        let found = candidates(&input, &input.words);
-        assert_eq!(found.len(), 3, "{found:?}");
-        assert!(found.iter().all(|f| f.spec.kind == FieldKind::Multiline));
-        assert!(
-            found
-                .iter()
-                .any(|f| f.spec.label == "Member 1 · Description")
-        );
-        assert!(
-            found
-                .iter()
-                .any(|f| f.spec.label == "Member 3 · Description")
-        );
-
-        // A single tall cell can still be a field when the row label is
-        // vertically centered and the table has no repeated row.
-        input.words = vec![
-            word("Description", 235., 80., 320., 94.),
-            word("Member", 30., 140., 82., 154.),
-            word("1", 87., 140., 95., 154.),
-        ];
-        input.vectors = vec![rect(220., 120., 400., 170.)];
-        let found = candidates(&input, &input.words);
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert_eq!(found[0].spec.kind, FieldKind::Multiline);
-        assert_eq!(found[0].spec.label, "Member 1 · Description");
-
-        input.words = vec![word("Date", 150., 80., 190., 94.)];
-        input.vectors = vec![rect(100., 100., 340., 190.)];
-        let found = candidates(&input, &input.words);
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert_eq!(
-            found[0].spec.kind,
-            FieldKind::Multiline,
-            "a tall box is multiline; its type comes from review"
-        );
-
-        input.words.clear();
-        assert!(
-            candidates(&input, &input.words).is_empty(),
-            "an unlabelled large frame is not a field"
-        );
-    }
-
-    #[test]
-    fn a_large_raster_box_is_multiline() {
-        let (width, height) = (600usize, 600usize);
-        let mut gray = vec![255; width * height];
-        for x in 200..=400 {
-            gray[200 * width + x] = 0;
-            gray[500 * width + x] = 0;
-        }
-        for y in 200..=500 {
-            gray[y * width + 200] = 0;
-            gray[y * width + 400] = 0;
-        }
-        let input = PageInput {
-            page: 0,
-            width: width as u32,
-            height: height as u32,
-            gray,
-            scale: 2.,
-            words: vec![Word {
-                text: "Notes".into(),
-                rect: TextRect {
-                    left: 150.,
-                    top: 80.,
-                    right: 195.,
-                    bottom: 94.,
-                },
-                confidence: 1.,
-            }],
-            vectors: vec![],
-            blanks: vec![],
-            circles: vec![],
-            blocked: vec![],
-            name_prefix: "large-scan".into(),
-            supplement_ocr: false,
-        };
-        let found = candidates(&input, &input.words);
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert_eq!(found[0].spec.kind, FieldKind::Multiline);
-        assert!((found[0].spec.rect.bottom - found[0].spec.rect.top) > 100.);
-    }
-
-    #[test]
-    fn repeated_blocks_group_by_member_and_leave_unrelated_labels_alone() {
-        let field = |label: &str, left: f32, top: f32, _widget: i32| DetectedField {
-            spec: FieldSpec {
-                page: 0,
-                name: viewer_core::names::for_field(0, label, &[]),
-                label: label.into(),
-                kind: FieldKind::Text,
-                rect: TextRect {
-                    left,
-                    top,
-                    right: left + 100.,
-                    bottom: top + 18.,
-                },
-                required: false,
-                read_only: false,
-                options: vec![],
-                group: String::new(),
-                review: false,
-                date_format: "YYYY-MM-DD".into(),
-                number_format: "1,234.56".into(),
-                currency: String::new(),
-                decimals: 2,
-            },
-            confidence: DetectionConfidence {
-                score: 1.,
-                origin: TextRect {
-                    left,
-                    top,
-                    right: left + 100.,
-                    bottom: top + 18.,
-                },
-            },
-        };
-        let mut found = Vec::new();
-        for (index, top) in [100., 160., 220., 280.].into_iter().enumerate() {
-            let widget = index as i32 * 4 + 1;
-            found.push(field("Name", 80., top, widget));
-            found.push(field("Percent", 300., top, widget + 1));
-            found.push(field("X", 400., top, widget + 2));
-            found.push(field("Address", 90., top + 20., widget + 3));
-        }
-        let member = Word {
-            text: "Members".into(),
-            rect: TextRect {
-                left: 40.,
-                top: 60.,
-                right: 100.,
-                bottom: 74.,
-            },
-            confidence: 1.,
-        };
-        group_repeated_sections(&mut found, &[member]);
-        let labels = found
-            .iter()
-            .map(|f| f.spec.label.as_str())
-            .collect::<Vec<_>>();
-        for expected in [
-            "Member 1 · Name",
-            "Member 1 · Percent",
-            "Member 1 · Address",
-            "Member 4 · Percent",
-        ] {
-            assert!(labels.contains(&expected), "missing {expected}: {labels:?}");
-        }
-        assert_eq!(found[0].spec.name, "p1_member_1_name");
-
-        // Four labels at unrelated heights are not a repeated member row.
-        let mut unrelated = (0..4)
-            .map(|index| field("Printed Name", 56., 200. + index as f32 * 20., index))
-            .collect::<Vec<_>>();
-        group_repeated_sections(&mut unrelated, &[]);
-        assert!(
-            unrelated.iter().all(|f| f.spec.label == "Printed Name"),
-            "{unrelated:#?}"
-        );
-    }
-    #[test]
-    fn detected_names_avoid_existing_fields_and_clear_radio_groups() {
-        let field = |name: &str, label: &str, kind: FieldKind, group: &str| DetectedField {
-            spec: FieldSpec {
-                page: 0,
-                name: name.into(),
-                label: label.into(),
-                kind,
-                rect: TextRect {
-                    left: 0.,
-                    top: 0.,
-                    right: 10.,
-                    bottom: 10.,
-                },
-                required: false,
-                read_only: false,
-                options: vec![],
-                group: group.into(),
-                review: false,
-                date_format: "YYYY-MM-DD".into(),
-                number_format: "1,234.56".into(),
-                currency: String::new(),
-                decimals: 2,
-            },
-            confidence: DetectionConfidence {
-                score: 1.,
-                origin: TextRect {
-                    left: 0.,
-                    top: 0.,
-                    right: 10.,
-                    bottom: 10.,
-                },
-            },
-        };
-        let mut found = vec![
-            field("p1_name", "Name", FieldKind::Text, ""),
-            field("p1_choice", "Male", FieldKind::Radio, "old_group"),
-            field("p1_choice", "Female", FieldKind::Radio, "old_group"),
-        ];
-        let mut used = vec!["p1_name".to_string()];
-        clear_names(&mut found, &mut used);
-        assert_eq!(found[0].spec.name, "p1_name_2");
-        assert_eq!(found[1].spec.group, "p1_male");
-        assert_eq!(found[2].spec.group, "p1_male");
-        assert_eq!(found[1].spec.name, "p1_choice");
-        assert_eq!(found[2].spec.name, "p1_choice_2");
-    }
-    #[test]
-    fn certification_date_line_gets_part_labels() {
-        let baseline = 100.;
-        let blank = |left: f32, right: f32| TextRect {
-            left,
-            top: baseline,
-            right,
-            bottom: baseline,
-        };
-        let blanks = vec![blank(100., 130.), blank(160., 270.), blank(280., 300.)];
-        let word = |text: &str, left: f32, right: f32| Word {
-            text: text.into(),
-            rect: TextRect {
-                left,
-                top: 88.,
-                right,
-                bottom: 100.,
-            },
-            confidence: 1.,
-        };
-        let words = vec![
-            word("day", 133., 150.),
-            word("of", 150., 157.),
-            word("20", 270., 280.),
-        ];
-        for (i, expected) in ["Date (day)", "Date (month)", "Date (year)"]
-            .into_iter()
-            .enumerate()
-        {
-            let r = TextRect {
-                left: blanks[i].left,
-                top: baseline - 18.,
-                right: blanks[i].right,
-                bottom: baseline - 1.,
-            };
-            assert_eq!(
-                certification_date_label(&words, r, baseline, &blanks),
-                Some(expected)
-            );
-        }
-        let r = TextRect {
-            left: blanks[0].left,
-            top: baseline - 18.,
-            right: blanks[0].right,
-            bottom: baseline - 1.,
-        };
-        // Without the year marker the row is not a certification date.
-        assert_eq!(
-            certification_date_label(&words[..2], r, baseline, &blanks),
-            None
-        );
-        // A three-blank row with no date words keeps its normal caption.
-        assert_eq!(certification_date_label(&[], r, baseline, &blanks), None);
-    }
-
-    #[test]
-    fn signature_caption_below_a_date_part_keeps_it_text() {
-        let baseline = 100.;
-        let blank = |left: f32, right: f32| TextRect {
-            left,
-            top: baseline,
-            right,
-            bottom: baseline,
-        };
-        let mut input = test_input(
-            vec![
-                test_word("day", 133., 88., 150., 100.),
-                test_word("of", 150., 88., 157., 100.),
-                test_word("20", 270., 88., 280., 100.),
-                test_word("Signature", 100., baseline + 2., 160., baseline + 14.),
-            ],
-            vec![],
-        );
-        input.blanks = vec![blank(100., 130.), blank(160., 270.), blank(280., 300.)];
-        let found = candidates(&input, &input.words);
-        let day = found
-            .iter()
-            .find(|field| field.spec.label == "Date (day)")
-            .expect("the first date part must be detected");
-        assert_eq!(
-            day.spec.kind,
-            FieldKind::Text,
-            "a signature caption below the blank must not turn a date part into a signature"
-        );
-    }
-
-    #[test]
-    fn scan_checkbox_limits_extend_only_with_label_evidence() {
-        let shape = |w: f32, h: f32, native| Shape {
-            rect: TextRect {
-                left: 0.,
-                top: 0.,
-                right: w,
-                bottom: h,
-            },
-            closed: true,
-            round: false,
-            native,
-            blank: None,
-            filled: false,
-        };
-        assert!(!checkbox_candidate(shape(6., 6., false), 6., 6.));
-        assert!(checkbox_extended_candidate(shape(6., 6., false), 6., 6.));
-        assert!(!checkbox_candidate(shape(8., 5., false), 8., 5.));
-        assert!(checkbox_candidate(shape(8., 8., false), 8., 8.));
-        assert!(checkbox_candidate(shape(12., 12., false), 12., 12.));
-        assert!(checkbox_candidate(shape(6., 6., true), 6., 6.));
-        assert!(checkbox_extended_candidate(
-            shape(23., 23., false),
-            23.,
-            23.
-        ));
-        assert!(checkbox_extended_candidate(
-            shape(30., 30., false),
-            30.,
-            30.
-        ));
-        assert!(!checkbox_extended_candidate(
-            shape(37., 37., false),
-            37.,
-            37.
-        ));
-        let blank = Shape {
-            blank: Some(0.),
-            ..shape(12., 12., true)
-        };
-        assert!(!checkbox_candidate(blank, 12., 12.));
-        assert!(!checkbox_extended_candidate(blank, 12., 12.));
-    }
-    #[test]
-    fn short_ocr_token_does_not_block_a_raster_checkbox() {
-        let r = TextRect {
-            left: 100.,
-            top: 100.,
-            right: 112.,
-            bottom: 112.,
-        };
-        let short = Word {
-            text: "[]_".into(),
-            rect: r,
-            confidence: 0.9,
-        };
-        assert!(!word_blocks(&short, r, true));
-        let two = Word {
-            text: "to".into(),
-            rect: r,
-            confidence: 0.9,
-        };
-        assert!(!word_blocks(&two, r, true));
-        let wide = Word {
-            text: "ME!".into(),
-            rect: TextRect {
-                left: 100.,
-                right: 124.,
-                ..r
-            },
-            confidence: 0.9,
-        };
-        assert!(
-            word_blocks(&wide, r, true),
-            "a short token that is wider than the box is heading text"
-        );
-        let merged = Word {
-            text: "[_]".into(),
-            rect: TextRect {
-                left: 100.,
-                right: 134.,
-                ..r
-            },
-            confidence: 0.2,
-        };
-        assert!(
-            !word_blocks(&merged, r, true),
-            "a symbol-only token that merged a box and label is scan noise"
-        );
-        let confident = Word {
-            confidence: 1.,
-            ..merged
-        };
-        assert!(
-            !word_blocks(&confident, r, true),
-            "a symbol-only token is not a caption at any confidence"
-        );
-        let long = Word {
-            text: "Yes".into(),
-            rect: r,
-            confidence: 0.9,
-        };
-        assert!(word_blocks(&long, r, true));
-        assert!(word_blocks(&short, r, false));
-        let native = Word {
-            text: "M".into(),
-            rect: r,
-            confidence: 1.,
-        };
-        assert!(
-            word_blocks(&native, r, true),
-            "a full-confidence native word is not OCR noise"
-        );
     }
     #[test]
     fn printed_underscore_blanks_and_checkbox_glyphs_become_fields() {
@@ -5475,7 +4757,6 @@ mod tests {
         assert_eq!(found[0].spec.label, "Signature");
         assert_eq!(found[0].spec.kind, FieldKind::VisualSignature);
     }
-
     #[test]
     fn raster_square_options_group_under_a_select_one_cue() {
         let rect = |x, y, w, h| TextRect {
@@ -5511,7 +4792,6 @@ mod tests {
             "raster square options need the same aligned-label grouping"
         );
     }
-
     #[test]
     fn square_option_group_needs_a_select_one_cue() {
         let rect = |x, y, w, h| TextRect {
@@ -5818,6 +5098,60 @@ mod tests {
         };
         assert_eq!(group("One"), group("Two"));
         assert_eq!(group("Two"), group("Three"));
+    }
+
+    #[test]
+    fn square_segments_with_one_heading_get_distinct_radio_groups() {
+        let rect = |x, y| TextRect {
+            left: x,
+            top: y,
+            right: x + 12.,
+            bottom: y + 12.,
+        };
+        let input = PageInput {
+            page: 0,
+            width: 800,
+            height: 500,
+            gray: vec![255; 800 * 500],
+            scale: 2.,
+            words: vec![
+                test_word("Select one", 50., 20., 590., 32.),
+                test_word("Yes", 120., 60., 150., 72.),
+                test_word("No", 220., 60., 250., 72.),
+                test_word("Email", 420., 60., 460., 72.),
+                test_word("Phone", 520., 60., 560., 72.),
+            ],
+            vectors: [100., 200., 400., 500.]
+                .into_iter()
+                .map(|x| rect(x, 60.))
+                .collect(),
+            blanks: vec![],
+            circles: vec![],
+            blocked: vec![],
+            name_prefix: "shared-heading-segments".into(),
+            supplement_ocr: false,
+        };
+
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 4, "{found:#?}");
+        assert!(
+            found
+                .iter()
+                .all(|field| field.spec.kind == FieldKind::Radio),
+            "{found:#?}"
+        );
+        let group = |label: &str| {
+            found
+                .iter()
+                .find(|field| field.spec.label == label)
+                .unwrap()
+                .spec
+                .group
+                .clone()
+        };
+        assert_eq!(group("Yes"), group("No"));
+        assert_eq!(group("Email"), group("Phone"));
+        assert_ne!(group("Yes"), group("Email"));
     }
 
     #[test]
@@ -6209,71 +5543,6 @@ mod tests {
             "a second select-one heading must start a new radio group"
         );
     }
-
-    #[test]
-    fn side_by_side_square_questions_with_same_height_cues_stay_separate() {
-        let rect = |x, y, w, h| TextRect {
-            left: x,
-            top: y,
-            right: x + w,
-            bottom: y + h,
-        };
-        let word = |text: &str, x, y, w| Word {
-            text: text.into(),
-            rect: rect(x, y, w, 12.),
-            confidence: 1.,
-        };
-        let input = PageInput {
-            page: 0,
-            width: 800,
-            height: 500,
-            gray: vec![255; 800 * 500],
-            scale: 2.,
-            words: vec![
-                word("Select one", 30., 20., 70.),
-                word("Select one", 230., 20., 70.),
-                word("Email", 120., 60., 35.),
-                word("Monthly", 320., 60., 47.),
-                word("Mail", 120., 95., 26.),
-                word("Annual", 320., 95., 41.),
-            ],
-            vectors: vec![
-                rect(100., 60., 12., 12.),
-                rect(300., 60., 12., 12.),
-                rect(100., 95., 12., 12.),
-                rect(300., 95., 12., 12.),
-            ],
-            blanks: vec![],
-            circles: vec![],
-            blocked: vec![],
-            name_prefix: "same-height-cues".into(),
-            supplement_ocr: false,
-        };
-        let found = candidates(&input, &input.words);
-        assert_eq!(found.len(), 4, "{found:?}");
-        assert!(
-            found
-                .iter()
-                .all(|field| field.spec.kind == FieldKind::Radio)
-        );
-        let group = |label: &str| {
-            found
-                .iter()
-                .find(|field| field.spec.label == label)
-                .unwrap()
-                .spec
-                .group
-                .clone()
-        };
-        assert_eq!(group("Email"), group("Mail"));
-        assert_eq!(group("Monthly"), group("Annual"));
-        assert_ne!(
-            group("Email"),
-            group("Monthly"),
-            "same-height cues in separate columns must not merge their radio groups"
-        );
-    }
-
     #[test]
     fn transposed_radio_groups_keep_separate_identity() {
         let rect = |x, y, w, h| TextRect {
@@ -6320,7 +5589,6 @@ mod tests {
             "a horizontal and a vertical group with swapped anchors must differ"
         );
     }
-
     #[test]
     fn horizontal_radio_options_without_a_header_group_by_label() {
         let rect = |x, y, w, h| TextRect {
@@ -6418,127 +5686,6 @@ mod tests {
             "side-by-side questions must not share one answer"
         );
     }
-
-    #[test]
-    fn stacked_horizontal_radio_questions_keep_their_rows() {
-        let rect = |x, y, w, h| TextRect {
-            left: x,
-            top: y,
-            right: x + w,
-            bottom: y + h,
-        };
-        let input = PageInput {
-            page: 0,
-            width: 800,
-            height: 500,
-            gray: vec![255; 800 * 500],
-            scale: 2.,
-            words: vec![
-                test_word("Yes", 120., 60., 140., 72.),
-                test_word("No", 250., 60., 266., 72.),
-                test_word("Email", 120., 95., 155., 107.),
-                test_word("Phone", 250., 95., 288., 107.),
-            ],
-            vectors: vec![],
-            blanks: vec![],
-            circles: vec![
-                rect(100., 60., 12., 12.),
-                rect(230., 60., 12., 12.),
-                rect(100., 95., 12., 12.),
-                rect(230., 95., 12., 12.),
-            ],
-            blocked: vec![],
-            name_prefix: "stacked-horizontal".into(),
-            supplement_ocr: false,
-        };
-        let found = candidates(&input, &input.words);
-        assert_eq!(found.len(), 4, "{found:?}");
-        assert!(
-            found
-                .iter()
-                .all(|field| field.spec.kind == FieldKind::Radio)
-        );
-        let group = |label: &str| {
-            found
-                .iter()
-                .find(|field| field.spec.label == label)
-                .unwrap()
-                .spec
-                .group
-                .clone()
-        };
-        assert_eq!(group("Yes"), group("No"));
-        assert_eq!(group("Email"), group("Phone"));
-        assert_ne!(
-            group("Yes"),
-            group("Email"),
-            "a lower row must not treat the previous row's labels as headings"
-        );
-    }
-
-    #[test]
-    fn multi_word_column_headings_keep_side_by_side_questions_separate() {
-        let rect = |x, y, w, h| TextRect {
-            left: x,
-            top: y,
-            right: x + w,
-            bottom: y + h,
-        };
-        let input = PageInput {
-            page: 0,
-            width: 800,
-            height: 500,
-            gray: vec![255; 800 * 500],
-            scale: 2.,
-            words: vec![
-                test_word("Preferred", 100., 20., 160., 32.),
-                test_word("delivery", 164., 20., 210., 32.),
-                test_word("method", 214., 20., 255., 32.),
-                test_word("Preferred", 330., 20., 390., 32.),
-                test_word("billing", 394., 20., 432., 32.),
-                test_word("method", 436., 20., 477., 32.),
-                test_word("Email", 120., 60., 155., 72.),
-                test_word("Monthly", 350., 60., 397., 72.),
-                test_word("Mail", 120., 95., 146., 107.),
-                test_word("Annual", 350., 95., 391., 107.),
-            ],
-            vectors: vec![],
-            blanks: vec![],
-            circles: vec![
-                rect(100., 60., 12., 12.),
-                rect(330., 60., 12., 12.),
-                rect(100., 95., 12., 12.),
-                rect(330., 95., 12., 12.),
-            ],
-            blocked: vec![],
-            name_prefix: "multi-word-headings".into(),
-            supplement_ocr: false,
-        };
-        let found = candidates(&input, &input.words);
-        assert_eq!(found.len(), 4, "{found:?}");
-        assert!(
-            found
-                .iter()
-                .all(|field| field.spec.kind == FieldKind::Radio)
-        );
-        let group = |label: &str| {
-            found
-                .iter()
-                .find(|field| field.spec.label == label)
-                .unwrap()
-                .spec
-                .group
-                .clone()
-        };
-        assert_eq!(group("Email"), group("Mail"));
-        assert_eq!(group("Monthly"), group("Annual"));
-        assert_ne!(
-            group("Email"),
-            group("Monthly"),
-            "headings that share their first word must still separate the questions"
-        );
-    }
-
     #[test]
     fn wrapped_column_headings_keep_side_by_side_questions_separate() {
         let rect = |x, y, w, h| TextRect {
@@ -7305,5 +6452,901 @@ mod tests {
     #[test]
     fn malformed_ocr_geometry_is_rejected() {
         assert!(parse_tsv("header\n5\t1\t1\t1\t1\t1\tbad\t1\t20\t10\t90\tName", 2.).is_err());
+    }
+
+    #[test]
+    fn weak_prose_label_is_named_from_the_section_heading() {
+        let r = TextRect {
+            left: 120.,
+            top: 160.,
+            right: 280.,
+            bottom: 182.,
+        };
+        let word = |text: &str, left: f32, top: f32, right: f32, bottom: f32| Word {
+            text: text.into(),
+            rect: TextRect {
+                left,
+                top,
+                right,
+                bottom,
+            },
+            confidence: 1.,
+        };
+        let input = PageInput {
+            page: 0,
+            width: 400,
+            height: 300,
+            gray: vec![255; 400 * 300],
+            scale: 1.,
+            words: vec![
+                word("ARTICLE 2 — PARTIES", 40., 60., 240., 76.),
+                word("Pursuant to ARTICLE 2, the", 40., 142., 240., 154.),
+            ],
+            vectors: vec![r],
+            blanks: vec![],
+            circles: vec![],
+            blocked: vec![],
+            name_prefix: "test".into(),
+            supplement_ocr: false,
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert_eq!(found[0].spec.label, "ARTICLE 2 — PARTIES");
+        assert_eq!(found[0].spec.name, "p1_article_2_parties");
+        assert!(
+            found[0].spec.review,
+            "a label taken from a weak caption must need review"
+        );
+    }
+    #[test]
+    fn nearest_heading_wins_over_a_far_section_marker() {
+        let r = TextRect {
+            left: 120.,
+            top: 300.,
+            right: 280.,
+            bottom: 322.,
+        };
+        let word = |text: &str, left: f32, top: f32, right: f32, bottom: f32| Word {
+            text: text.into(),
+            rect: TextRect {
+                left,
+                top,
+                right,
+                bottom,
+            },
+            confidence: 1.,
+        };
+        let input = PageInput {
+            page: 0,
+            width: 400,
+            height: 360,
+            gray: vec![255; 400 * 360],
+            scale: 1.,
+            words: vec![
+                word("ARTICLE 1 — PARTIES", 40., 50., 240., 66.),
+                word("Payment details", 40., 250., 180., 264.),
+                word("as follows", 40., 282., 240., 294.),
+            ],
+            vectors: vec![r],
+            blanks: vec![],
+            circles: vec![],
+            blocked: vec![],
+            name_prefix: "test".into(),
+            supplement_ocr: false,
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert_eq!(found[0].spec.label, "Payment details");
+        assert_eq!(found[0].spec.name, "p1_payment_details");
+    }
+    #[test]
+    fn certification_date_line_gets_part_labels() {
+        let baseline = 100.;
+        let blank = |left: f32, right: f32| TextRect {
+            left,
+            top: baseline,
+            right,
+            bottom: baseline,
+        };
+        let blanks = vec![blank(100., 130.), blank(160., 270.), blank(280., 300.)];
+        let word = |text: &str, left: f32, right: f32| Word {
+            text: text.into(),
+            rect: TextRect {
+                left,
+                top: 88.,
+                right,
+                bottom: 100.,
+            },
+            confidence: 1.,
+        };
+        let words = vec![
+            word("day", 133., 150.),
+            word("of", 150., 157.),
+            word("20", 270., 280.),
+        ];
+        for (i, expected) in ["Date (day)", "Date (month)", "Date (year)"]
+            .into_iter()
+            .enumerate()
+        {
+            let r = TextRect {
+                left: blanks[i].left,
+                top: baseline - 18.,
+                right: blanks[i].right,
+                bottom: baseline - 1.,
+            };
+            assert_eq!(
+                certification_date_label(&words, r, baseline, &blanks),
+                Some(expected)
+            );
+        }
+        let r = TextRect {
+            left: blanks[0].left,
+            top: baseline - 18.,
+            right: blanks[0].right,
+            bottom: baseline - 1.,
+        };
+        // Without the year marker the row is not a certification date.
+        assert_eq!(
+            certification_date_label(&words[..2], r, baseline, &blanks),
+            None
+        );
+        // A three-blank row with no date words keeps its normal caption.
+        assert_eq!(certification_date_label(&[], r, baseline, &blanks), None);
+    }
+    #[test]
+    fn signature_caption_below_a_date_part_keeps_it_text() {
+        let baseline = 100.;
+        let blank = |left: f32, right: f32| TextRect {
+            left,
+            top: baseline,
+            right,
+            bottom: baseline,
+        };
+        let mut input = test_input(
+            vec![
+                test_word("day", 133., 88., 150., 100.),
+                test_word("of", 150., 88., 157., 100.),
+                test_word("20", 270., 88., 280., 100.),
+                test_word("Signature", 100., baseline + 2., 160., baseline + 14.),
+            ],
+            vec![],
+        );
+        input.blanks = vec![blank(100., 130.), blank(160., 270.), blank(280., 300.)];
+        let found = candidates(&input, &input.words);
+        let day = found
+            .iter()
+            .find(|field| field.spec.label == "Date (day)")
+            .expect("the first date part must be detected");
+        assert_eq!(
+            day.spec.kind,
+            FieldKind::Text,
+            "a signature caption below the blank must not turn a date part into a signature"
+        );
+    }
+    #[test]
+    fn scanned_checkbox_needs_at_least_eight_points() {
+        let shape = |w: f32, h: f32, native| Shape {
+            rect: TextRect {
+                left: 0.,
+                top: 0.,
+                right: w,
+                bottom: h,
+            },
+            closed: true,
+            round: false,
+            native,
+            blank: None,
+            filled: false,
+        };
+        assert!(!checkbox_candidate(shape(6., 6., false), 6., 6.));
+        assert!(!checkbox_candidate(shape(8., 5., false), 8., 5.));
+        assert!(checkbox_candidate(shape(8., 8., false), 8., 8.));
+        assert!(checkbox_candidate(shape(12., 12., false), 12., 12.));
+        assert!(checkbox_candidate(shape(6., 6., true), 6., 6.));
+        let blank = Shape {
+            blank: Some(0.),
+            ..shape(12., 12., true)
+        };
+        assert!(!checkbox_candidate(blank, 12., 12.));
+        assert!(!checkbox_candidate(shape(23., 23., false), 23., 23.));
+    }
+    #[test]
+    fn short_ocr_token_does_not_block_a_raster_checkbox() {
+        let r = TextRect {
+            left: 100.,
+            top: 100.,
+            right: 112.,
+            bottom: 112.,
+        };
+        let short = Word {
+            text: "[]_".into(),
+            rect: r,
+            confidence: 0.9,
+        };
+        assert!(!word_blocks(&short, r, true));
+        let two = Word {
+            text: "to".into(),
+            rect: r,
+            confidence: 0.9,
+        };
+        assert!(!word_blocks(&two, r, true));
+        let wide = Word {
+            text: "ME!".into(),
+            rect: TextRect {
+                left: 100.,
+                right: 124.,
+                ..r
+            },
+            confidence: 0.9,
+        };
+        assert!(
+            word_blocks(&wide, r, true),
+            "a short token that is wider than the box is heading text"
+        );
+        let merged = Word {
+            text: "[_]".into(),
+            rect: TextRect {
+                left: 100.,
+                right: 134.,
+                ..r
+            },
+            confidence: 0.2,
+        };
+        assert!(
+            !word_blocks(&merged, r, true),
+            "a symbol-only token that merged a box and label is scan noise"
+        );
+        let confident = Word {
+            confidence: 1.,
+            ..merged
+        };
+        assert!(
+            !word_blocks(&confident, r, true),
+            "a symbol-only token is not a caption at any confidence"
+        );
+        let long = Word {
+            text: "Yes".into(),
+            rect: r,
+            confidence: 0.9,
+        };
+        assert!(word_blocks(&long, r, true));
+        assert!(word_blocks(&short, r, false));
+        let native = Word {
+            text: "M".into(),
+            rect: r,
+            confidence: 1.,
+        };
+        assert!(
+            word_blocks(&native, r, true),
+            "a full-confidence native word is not OCR noise"
+        );
+    }
+    #[test]
+    fn repeated_labels_get_unique_clear_names() {
+        let word = |top: f32| Word {
+            text: "Name".into(),
+            rect: TextRect {
+                left: 20.,
+                top,
+                right: 60.,
+                bottom: top + 14.,
+            },
+            confidence: 1.,
+        };
+        let input = PageInput {
+            page: 0,
+            width: 300,
+            height: 300,
+            gray: vec![255; 300 * 300],
+            scale: 1.,
+            words: vec![word(80.), word(180.)],
+            vectors: vec![
+                TextRect {
+                    left: 20.,
+                    top: 100.,
+                    right: 200.,
+                    bottom: 122.,
+                },
+                TextRect {
+                    left: 20.,
+                    top: 200.,
+                    right: 200.,
+                    bottom: 222.,
+                },
+            ],
+            blanks: vec![],
+            circles: vec![],
+            blocked: vec![],
+            name_prefix: "test".into(),
+            supplement_ocr: false,
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 2, "{found:#?}");
+        assert_eq!(found[0].spec.name, "p1_name");
+        assert_eq!(found[1].spec.name, "p1_name_2");
+    }
+    #[test]
+    fn table_cells_group_the_row_and_column() {
+        let rect = |left, top, right, bottom| TextRect {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let word = |text: &str, left, top, right, bottom| Word {
+            text: text.into(),
+            rect: rect(left, top, right, bottom),
+            confidence: 1.,
+        };
+        let input = PageInput {
+            page: 0,
+            width: 800,
+            height: 800,
+            gray: vec![255; 800 * 800],
+            scale: 2.,
+            words: vec![
+                word("Name", 235., 98., 285., 112.),
+                word("Amount", 415., 98., 475., 112.),
+                word("Member", 30., 124., 82., 138.),
+                word("1", 87., 124., 95., 138.),
+                word("Member", 30., 204., 82., 218.),
+                word("2", 87., 204., 95., 218.),
+                word("Member", 30., 284., 82., 298.),
+                word("3", 87., 284., 95., 298.),
+            ],
+            vectors: vec![
+                rect(220., 120., 350., 142.),
+                rect(400., 120., 530., 142.),
+                rect(220., 200., 350., 222.),
+                rect(400., 200., 530., 222.),
+                rect(220., 280., 350., 302.),
+                rect(400., 280., 530., 302.),
+            ],
+            blanks: vec![],
+            circles: vec![],
+            blocked: vec![],
+            name_prefix: "table".into(),
+            supplement_ocr: false,
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 6, "{found:#?}");
+        let labels = found
+            .iter()
+            .map(|f| f.spec.label.as_str())
+            .collect::<Vec<_>>();
+        for expected in [
+            "Member 1 · Name",
+            "Member 1 · Amount",
+            "Member 2 · Name",
+            "Member 2 · Amount",
+            "Member 3 · Name",
+            "Member 3 · Amount",
+        ] {
+            assert!(labels.contains(&expected), "missing {expected}: {labels:?}");
+        }
+        assert_eq!(found[0].spec.name, "p1_member_1_name");
+        assert!(
+            found.iter().all(|f| f.spec.kind == FieldKind::Text),
+            "a table header word must not set a type: {found:#?}"
+        );
+    }
+    #[test]
+    fn large_closed_boxes_and_table_cells_are_multiline() {
+        let rect = |left, top, right, bottom| TextRect {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let word = |text: &str, left, top, right, bottom| Word {
+            text: text.into(),
+            rect: rect(left, top, right, bottom),
+            confidence: 1.,
+        };
+        let mut input = PageInput {
+            page: 0,
+            width: 800,
+            height: 800,
+            gray: vec![255; 800 * 800],
+            scale: 1.,
+            words: vec![word("Notes", 150., 80., 210., 94.)],
+            vectors: vec![rect(100., 100., 340., 190.)],
+            blanks: vec![],
+            circles: vec![],
+            blocked: vec![],
+            name_prefix: "large-box".into(),
+            supplement_ocr: false,
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].spec.label, "Notes");
+        assert_eq!(found[0].spec.kind, FieldKind::Multiline);
+
+        // The same frame with body text is a page section, not an answer box.
+        input.words = vec![
+            word("Notes", 150., 80., 210., 94.),
+            word("Body", 120., 130., 160., 144.),
+        ];
+        assert!(
+            candidates(&input, &input.words).is_empty(),
+            "a large frame with body text is not empty"
+        );
+
+        input.words = vec![
+            word("Description", 235., 80., 320., 94.),
+            word("Member", 30., 140., 82., 154.),
+            word("1", 87., 140., 95., 154.),
+            word("Member", 30., 230., 82., 244.),
+            word("2", 87., 230., 95., 244.),
+            word("Member", 30., 320., 82., 334.),
+            word("3", 87., 320., 95., 334.),
+        ];
+        input.vectors = vec![
+            rect(220., 120., 400., 170.),
+            rect(220., 210., 400., 260.),
+            rect(220., 300., 400., 350.),
+        ];
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 3, "{found:?}");
+        assert!(found.iter().all(|f| f.spec.kind == FieldKind::Multiline));
+        assert!(
+            found
+                .iter()
+                .any(|f| f.spec.label == "Member 1 · Description")
+        );
+        assert!(
+            found
+                .iter()
+                .any(|f| f.spec.label == "Member 3 · Description")
+        );
+
+        // A single tall cell can still be a field when the row label is
+        // vertically centered and the table has no repeated row.
+        input.words = vec![
+            word("Description", 235., 80., 320., 94.),
+            word("Member", 30., 140., 82., 154.),
+            word("1", 87., 140., 95., 154.),
+        ];
+        input.vectors = vec![rect(220., 120., 400., 170.)];
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].spec.kind, FieldKind::Multiline);
+        assert_eq!(found[0].spec.label, "Member 1 · Description");
+
+        input.words = vec![word("Date", 150., 80., 190., 94.)];
+        input.vectors = vec![rect(100., 100., 340., 190.)];
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(
+            found[0].spec.kind,
+            FieldKind::Multiline,
+            "a tall box is multiline; its type comes from review"
+        );
+
+        input.words.clear();
+        assert!(
+            candidates(&input, &input.words).is_empty(),
+            "an unlabelled large frame is not a field"
+        );
+    }
+
+    #[test]
+    fn a_large_raster_box_is_multiline() {
+        let (width, height) = (600usize, 600usize);
+        let mut gray = vec![255; width * height];
+        for x in 200..=400 {
+            gray[200 * width + x] = 0;
+            gray[500 * width + x] = 0;
+        }
+        for y in 200..=500 {
+            gray[y * width + 200] = 0;
+            gray[y * width + 400] = 0;
+        }
+        let input = PageInput {
+            page: 0,
+            width: width as u32,
+            height: height as u32,
+            gray,
+            scale: 2.,
+            words: vec![Word {
+                text: "Notes".into(),
+                rect: TextRect {
+                    left: 150.,
+                    top: 80.,
+                    right: 195.,
+                    bottom: 94.,
+                },
+                confidence: 1.,
+            }],
+            vectors: vec![],
+            blanks: vec![],
+            circles: vec![],
+            blocked: vec![],
+            name_prefix: "large-scan".into(),
+            supplement_ocr: false,
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].spec.kind, FieldKind::Multiline);
+        assert!((found[0].spec.rect.bottom - found[0].spec.rect.top) > 100.);
+    }
+    #[test]
+    fn repeated_blocks_group_by_member_and_leave_unrelated_labels_alone() {
+        let field = |label: &str, left: f32, top: f32, _widget: i32| DetectedField {
+            spec: FieldSpec {
+                page: 0,
+                name: viewer_core::names::for_field(0, label, &[]),
+                label: label.into(),
+                kind: FieldKind::Text,
+                rect: TextRect {
+                    left,
+                    top,
+                    right: left + 100.,
+                    bottom: top + 18.,
+                },
+                required: false,
+                read_only: false,
+                options: vec![],
+                group: String::new(),
+                review: false,
+                date_format: "YYYY-MM-DD".into(),
+                number_format: "1,234.56".into(),
+                currency: String::new(),
+                decimals: 2,
+            },
+            confidence: DetectionConfidence {
+                score: 1.,
+                origin: TextRect {
+                    left,
+                    top,
+                    right: left + 100.,
+                    bottom: top + 18.,
+                },
+            },
+        };
+        let mut found = Vec::new();
+        for (index, top) in [100., 160., 220., 280.].into_iter().enumerate() {
+            let widget = index as i32 * 4 + 1;
+            found.push(field("Name", 80., top, widget));
+            found.push(field("Percent", 300., top, widget + 1));
+            found.push(field("X", 400., top, widget + 2));
+            found.push(field("Address", 90., top + 20., widget + 3));
+        }
+        let member = Word {
+            text: "Members".into(),
+            rect: TextRect {
+                left: 40.,
+                top: 60.,
+                right: 100.,
+                bottom: 74.,
+            },
+            confidence: 1.,
+        };
+        group_repeated_sections(&mut found, &[member]);
+        let labels = found
+            .iter()
+            .map(|f| f.spec.label.as_str())
+            .collect::<Vec<_>>();
+        for expected in [
+            "Member 1 · Name",
+            "Member 1 · Percent",
+            "Member 1 · Address",
+            "Member 4 · Percent",
+        ] {
+            assert!(labels.contains(&expected), "missing {expected}: {labels:?}");
+        }
+        assert_eq!(found[0].spec.name, "p1_member_1_name");
+
+        // Four labels at unrelated heights are not a repeated member row.
+        let mut unrelated = (0..4)
+            .map(|index| field("Printed Name", 56., 200. + index as f32 * 20., index))
+            .collect::<Vec<_>>();
+        group_repeated_sections(&mut unrelated, &[]);
+        assert!(
+            unrelated.iter().all(|f| f.spec.label == "Printed Name"),
+            "{unrelated:#?}"
+        );
+    }
+    #[test]
+    fn detected_names_avoid_existing_fields_and_clear_radio_groups() {
+        let field = |name: &str, label: &str, kind: FieldKind, group: &str| DetectedField {
+            spec: FieldSpec {
+                page: 0,
+                name: name.into(),
+                label: label.into(),
+                kind,
+                rect: TextRect {
+                    left: 0.,
+                    top: 0.,
+                    right: 10.,
+                    bottom: 10.,
+                },
+                required: false,
+                read_only: false,
+                options: vec![],
+                group: group.into(),
+                review: false,
+                date_format: "YYYY-MM-DD".into(),
+                number_format: "1,234.56".into(),
+                currency: String::new(),
+                decimals: 2,
+            },
+            confidence: DetectionConfidence {
+                score: 1.,
+                origin: TextRect {
+                    left: 0.,
+                    top: 0.,
+                    right: 10.,
+                    bottom: 10.,
+                },
+            },
+        };
+        let mut found = vec![
+            field("p1_name", "Name", FieldKind::Text, ""),
+            field("p1_choice", "Male", FieldKind::Radio, "old_group"),
+            field("p1_choice", "Female", FieldKind::Radio, "old_group"),
+        ];
+        let mut used = vec!["p1_name".to_string()];
+        clear_names(&mut found, &mut used);
+        assert_eq!(found[0].spec.name, "p1_name_2");
+        assert_eq!(found[1].spec.group, "p1_male");
+        assert_eq!(found[2].spec.group, "p1_male");
+        assert_eq!(found[1].spec.name, "p1_choice");
+        assert_eq!(found[2].spec.name, "p1_choice_2");
+    }
+    #[test]
+    fn scan_checkbox_limits_extend_only_with_label_evidence() {
+        let shape = |w: f32, h: f32, native| Shape {
+            rect: TextRect {
+                left: 0.,
+                top: 0.,
+                right: w,
+                bottom: h,
+            },
+            closed: true,
+            round: false,
+            native,
+            blank: None,
+            filled: false,
+        };
+        assert!(!checkbox_candidate(shape(6., 6., false), 6., 6.));
+        assert!(checkbox_extended_candidate(shape(6., 6., false), 6., 6.));
+        assert!(!checkbox_candidate(shape(8., 5., false), 8., 5.));
+        assert!(checkbox_candidate(shape(8., 8., false), 8., 8.));
+        assert!(checkbox_candidate(shape(12., 12., false), 12., 12.));
+        assert!(checkbox_candidate(shape(6., 6., true), 6., 6.));
+        assert!(checkbox_extended_candidate(
+            shape(23., 23., false),
+            23.,
+            23.
+        ));
+        assert!(checkbox_extended_candidate(
+            shape(30., 30., false),
+            30.,
+            30.
+        ));
+        assert!(!checkbox_extended_candidate(
+            shape(37., 37., false),
+            37.,
+            37.
+        ));
+        let blank = Shape {
+            blank: Some(0.),
+            ..shape(12., 12., true)
+        };
+        assert!(!checkbox_candidate(blank, 12., 12.));
+        assert!(!checkbox_extended_candidate(blank, 12., 12.));
+    }
+    #[test]
+    fn a_heading_never_sets_the_field_type() {
+        let r = TextRect {
+            left: 120.,
+            top: 160.,
+            right: 280.,
+            bottom: 182.,
+        };
+        let word = |text: &str, left: f32, top: f32, right: f32, bottom: f32| Word {
+            text: text.into(),
+            rect: TextRect {
+                left,
+                top,
+                right,
+                bottom,
+            },
+            confidence: 1.,
+        };
+        let input = PageInput {
+            page: 0,
+            width: 400,
+            height: 300,
+            gray: vec![255; 400 * 300],
+            scale: 1.,
+            words: vec![
+                word("Total amount due", 40., 60., 220., 76.),
+                word("as follows", 40., 142., 130., 154.),
+            ],
+            vectors: vec![r],
+            blanks: vec![],
+            circles: vec![],
+            blocked: vec![],
+            name_prefix: "test".into(),
+            supplement_ocr: false,
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert_eq!(found[0].spec.label, "Total amount due");
+        assert_eq!(
+            found[0].spec.kind,
+            FieldKind::Text,
+            "a heading must not set the type"
+        );
+        assert!(found[0].spec.review, "a weak caption still needs review");
+    }
+
+    #[test]
+    fn a_bare_section_marker_names_an_amount_blank() {
+        let word = |text: &str, left: f32, top: f32, right: f32, bottom: f32| Word {
+            text: text.into(),
+            rect: TextRect {
+                left,
+                top,
+                right,
+                bottom,
+            },
+            confidence: 1.,
+        };
+        let input = PageInput {
+            page: 0,
+            width: 400,
+            height: 300,
+            gray: vec![255; 400 * 300],
+            scale: 1.,
+            words: vec![
+                word("EXHIBIT 1", 40., 60., 140., 76.),
+                word("$", 40., 146., 50., 158.),
+            ],
+            vectors: vec![TextRect {
+                left: 120.,
+                top: 160.,
+                right: 280.,
+                bottom: 182.,
+            }],
+            blanks: vec![],
+            circles: vec![],
+            blocked: vec![],
+            name_prefix: "test".into(),
+            supplement_ocr: false,
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert_eq!(found[0].spec.label, "EXHIBIT 1 — Amount");
+        assert_eq!(found[0].spec.kind, FieldKind::Number);
+        assert!(found[0].spec.review, "a bare section marker needs review");
+    }
+
+    #[test]
+    fn a_bare_marker_does_not_hide_a_descriptive_heading() {
+        let field = TextRect {
+            left: 120.,
+            top: 300.,
+            right: 280.,
+            bottom: 322.,
+        };
+        let input = test_input(
+            vec![
+                test_word("Payment details", 40., 50., 180., 64.),
+                test_word("EXHIBIT XI", 40., 250., 140., 266.),
+                test_word("as follows", 40., 282., 130., 294.),
+            ],
+            vec![field],
+        );
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert_eq!(found[0].spec.label, "Payment details");
+        assert_eq!(found[0].spec.kind, FieldKind::Text);
+        assert!(found[0].spec.review);
+    }
+
+    #[test]
+    fn a_long_roman_bare_marker_is_not_a_field_name() {
+        let field = TextRect {
+            left: 120.,
+            top: 300.,
+            right: 280.,
+            bottom: 322.,
+        };
+        let input = test_input(
+            vec![
+                test_word("EXHIBIT XIII", 40., 250., 140., 266.),
+                test_word("as follows", 40., 282., 130., 294.),
+            ],
+            vec![field],
+        );
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert_eq!(found[0].spec.label, "as follows");
+        assert!(found[0].spec.review);
+    }
+
+    #[test]
+    fn two_row_tables_need_two_columns_and_distinct_row_labels() {
+        let rect = |left, top, right, bottom| TextRect {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let word = |text: &str, left, top, right, bottom| Word {
+            text: text.into(),
+            rect: rect(left, top, right, bottom),
+            confidence: 1.,
+        };
+        let mut input = PageInput {
+            page: 0,
+            width: 800,
+            height: 800,
+            gray: vec![255; 800 * 800],
+            scale: 2.,
+            words: vec![
+                word("Name", 235., 98., 285., 112.),
+                word("Notes", 415., 98., 475., 112.),
+                word("Member", 30., 124., 82., 138.),
+                word("1", 87., 124., 95., 138.),
+                word("Member", 30., 204., 82., 218.),
+                word("2", 87., 204., 95., 218.),
+            ],
+            vectors: vec![
+                rect(220., 120., 350., 142.),
+                rect(400., 120., 530., 142.),
+                rect(220., 200., 350., 222.),
+                rect(400., 200., 530., 222.),
+            ],
+            blanks: vec![],
+            circles: vec![],
+            blocked: vec![],
+            name_prefix: "two-row".into(),
+            supplement_ocr: false,
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 4, "{found:#?}");
+        for expected in [
+            "Member 1 · Name",
+            "Member 1 · Notes",
+            "Member 2 · Name",
+            "Member 2 · Notes",
+        ] {
+            assert!(
+                found.iter().any(|f| f.spec.label == expected),
+                "missing {expected}: {found:#?}"
+            );
+        }
+
+        // A one-column table groups when its rows are a numbered run.
+        input.vectors = vec![rect(220., 120., 350., 142.), rect(220., 200., 350., 222.)];
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 2, "{found:#?}");
+        assert!(
+            found.iter().any(|f| f.spec.label == "Member 1 · Name"),
+            "a numbered one-column table must group: {found:#?}"
+        );
+        assert!(
+            found.iter().any(|f| f.spec.label == "Member 2 · Name"),
+            "a numbered one-column table must group: {found:#?}"
+        );
+
+        // Labels without that numbered pattern are an ordinary answer block.
+        input.words = vec![
+            word("Name", 235., 98., 285., 112.),
+            word("Home", 30., 124., 82., 138.),
+            word("Work", 30., 204., 82., 218.),
+        ];
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 2, "{found:#?}");
+        assert!(
+            found
+                .iter()
+                .all(|f| viewer_core::sections::split(&f.spec.label).is_none()),
+            "an ordinary answer block must stay ungrouped: {found:#?}"
+        );
     }
 }

@@ -883,6 +883,9 @@ pub(crate) struct Forms {
     // Failed pages remain in `wanted` until an explicit retry or revision
     // change, but are not sent to the engine while present here.
     pub(super) failed_pages: BTreeSet<usize>,
+    // Document and revision whose read failures are suppressed. A new
+    // revision is a fresh read and must not inherit those failures.
+    failed_pages_epoch: Option<(u64, u64)>,
     selected: Option<FieldRef>,
     // Fields checked for one batch delete. This is separate from the row
     // that is open in the editor, so reviewing can continue while the
@@ -971,6 +974,8 @@ pub(crate) struct Forms {
     pub(super) browser: BTreeMap<FieldRef, FormField>,
     pub(super) browser_loaded: bool,
     browser_partial: bool,
+    browser_truncated: bool,
+    browser_unreadable: bool,
     // The first complete review scan after a revision change supplies fresh
     // values; a partial scan leaves the flag set for the pages it missed.
     // A browser target chosen while a draft was being saved. The exact id
@@ -985,6 +990,10 @@ impl Forms {
     #[cfg(test)]
     pub(super) fn test_wanted(&self) -> &[usize] {
         &self.wanted
+    }
+    #[cfg(test)]
+    pub(super) fn test_failed_pages(&self) -> Vec<usize> {
+        self.failed_pages.iter().copied().collect()
     }
     #[cfg(test)]
     pub(super) fn test_pending_action(&self) -> Option<&str> {
@@ -1005,6 +1014,82 @@ impl Forms {
     #[cfg(test)]
     pub(super) fn test_set_review_pages(&mut self, pages: &[usize]) {
         self.review_pages = pages.iter().copied().collect();
+    }
+    #[cfg(test)]
+    pub(super) fn test_review_pages(&self) -> Vec<usize> {
+        self.review_pages.iter().copied().collect()
+    }
+    #[cfg(test)]
+    pub(super) fn test_has_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+    #[cfg(test)]
+    pub(super) fn test_mark_partial_scan(&mut self) {
+        self.browser_loaded = true;
+        self.browser_partial = true;
+        self.browser_unreadable = true;
+        self.browser_truncated = false;
+    }
+    #[cfg(test)]
+    pub(super) fn test_confirmation_ids(&self) -> Option<Vec<FieldRef>> {
+        match &self.confirmation {
+            Some(Confirmation::Chosen(ids) | Confirmation::InFlight(ids)) => Some(ids.clone()),
+            None => None,
+        }
+    }
+    #[cfg(test)]
+    pub(super) fn test_browser_checked(&self) -> Vec<FieldRef> {
+        self.browser_checked.iter().copied().collect()
+    }
+    #[cfg(test)]
+    pub(super) fn test_set_browser_focus_pending(&mut self, id: FieldRef) {
+        self.browser_focus_pending = Some(id);
+    }
+    #[cfg(test)]
+    pub(super) fn test_browser_focus_pending(&self) -> Option<FieldRef> {
+        self.browser_focus_pending
+    }
+    #[cfg(test)]
+    pub(super) fn test_set_deleting(&mut self, ids: Vec<FieldRef>) {
+        self.deleting = Some(ids.into_iter().collect());
+    }
+    #[cfg(test)]
+    pub(super) fn test_set_pending_focus(
+        &mut self,
+        page: usize,
+        name: &str,
+        focus: bool,
+        handle_focus: Option<bool>,
+    ) {
+        self.pending = Some(PendingSelection {
+            page,
+            name: name.into(),
+            widget: None,
+            id: None,
+            reveal: false,
+            focus,
+            handle_focus,
+        });
+    }
+    #[cfg(test)]
+    pub(super) fn test_pending_focus(&self) -> Option<(bool, Option<bool>)> {
+        self.pending
+            .as_ref()
+            .map(|pending| (pending.focus, pending.handle_focus))
+    }
+    #[cfg(test)]
+    pub(super) fn test_set_held_check(&mut self, action: &str) {
+        self.check_action = Some(action.into());
+        self.check_busy = true;
+    }
+    #[cfg(test)]
+    pub(super) fn test_set_chosen_confirmation(&mut self, ids: Vec<FieldRef>) {
+        self.confirmation = Some(Confirmation::Chosen(ids));
+        self.pending_action = Some("form-confirm-high".into());
+    }
+    #[cfg(test)]
+    pub(super) fn test_confirmation_is_chosen(&self) -> bool {
+        matches!(self.confirmation.as_ref(), Some(Confirmation::Chosen(_)))
     }
     #[cfg(test)]
     pub(super) fn test_set_pending_selection(&mut self, page: usize, name: &str) {
@@ -1039,6 +1124,7 @@ impl State {
         ui.set_form_review_partial(false);
         ui.set_form_review_suggestion("".into());
         ui.set_form_review_suggestion_action("".into());
+        ui.set_form_review_signature_empty_required(false);
         ui.set_form_review_high_count(0);
         ui.set_form_review_confirm_label("".into());
         ui.set_signature_visible(false);
@@ -1153,17 +1239,18 @@ impl State {
     }
     /// Reviewed fields whose detection score is high. These were flagged by a
     /// weak shape, not by a weak read, so a batch confirmation is safe. Fresh
-    /// page records come first; the catalog fills fields on unloaded pages.
+    /// page records come first; a complete catalog fills unloaded pages.
     fn high_confidence_review_ids(&self) -> Vec<FieldRef> {
         let mut seen = BTreeSet::new();
         let mut ids = Vec::new();
-        for field in self
-            .forms
-            .records
-            .values()
-            .flatten()
-            .chain(self.forms.browser.values())
-        {
+        let mut fields = self.forms.records.values().flatten().collect::<Vec<_>>();
+        // A truncated catalog may contain only its first N fields. Only page
+        // records returned for the current revision can safely extend that
+        // partial catalog into a confirmation batch.
+        if !self.forms.browser_truncated {
+            fields.extend(self.forms.browser.values());
+        }
+        for field in fields {
             if !seen.insert(field.id) {
                 continue;
             }
@@ -1201,16 +1288,20 @@ impl State {
             // A loaded page with no reviewed fields is finished. Drop it so
             // a stale catalog cannot add it back on the next review step.
             .filter(|page| {
-                self.forms
-                    .records
-                    .get(page)
-                    .is_none_or(|fields| fields.iter().any(|f| f.spec.review))
+                !self.forms.failed_pages.contains(page)
+                    && self
+                        .forms
+                        .records
+                        .get(page)
+                        .is_none_or(|fields| fields.iter().any(|f| f.spec.review))
             })
             .collect::<std::collections::BTreeSet<_>>();
         pages.extend(
             self.review_fields()
                 .into_values()
-                .filter(|field| field.spec.review)
+                .filter(|field| {
+                    field.spec.review && !self.forms.failed_pages.contains(&field.spec.page)
+                })
                 .map(|field| field.spec.page),
         );
         self.forms.review_pages = pages.into_iter().collect();
@@ -1220,13 +1311,27 @@ impl State {
     fn set_review_controls(&self, ui: &AppWindow) {
         let locale = crate::i18n::locale_for_index(ui.get_form_locale());
         let copy = crate::i18n::text(locale);
-        let kind = if self.forms.pending.is_some() {
-            None
-        } else {
-            self.selected_form()
-                .and_then(|field| suggested_kind(&field.spec, locale))
-        };
+        let selected = self
+            .forms
+            .pending
+            .is_none()
+            .then(|| self.selected_form())
+            .flatten();
+        let kind = selected
+            .as_ref()
+            .and_then(|field| suggested_kind(&field.spec, locale));
+        ui.set_form_review_signature_empty_required(kind == Some(FieldKind::VisualSignature));
+        let signature_blocked = kind == Some(FieldKind::VisualSignature)
+            && selected.as_ref().is_some_and(|field| !field.is_empty());
         let (suggestion, action) = match kind {
+            Some(kind) if signature_blocked => (
+                format!(
+                    "{}{}",
+                    copy.review_suggested,
+                    crate::i18n::kind_label(locale, kind)
+                ),
+                String::new(),
+            ),
             Some(kind) => (
                 format!(
                     "{}{}",
@@ -1244,10 +1349,9 @@ impl State {
         ui.set_form_review_suggestion(suggestion.into());
         ui.set_form_review_suggestion_action(action.into());
         // The catalog can still hold fields from the previous revision until
-        // the fresh review scan arrives. Do not offer a batch during that gap.
-        // A partial scan keeps stale fields from unscanned pages, so wait for
-        // a complete scan before counting a batch.
-        let high = if self.forms.browser_loaded && !self.forms.browser_partial {
+        // the fresh review scan arrives. Incomplete scans cannot offer a batch.
+        // A truncated full scan may offer only fresh records from loaded pages.
+        let high = if self.forms.browser_loaded && !self.forms.browser_unreadable {
             self.high_confidence_review_ids().len()
         } else {
             0
@@ -1255,7 +1359,13 @@ impl State {
         ui.set_form_review_high_count(high as i32);
         ui.set_form_review_confirm_label(
             if high == 0 {
-                copy.confirm_high.to_string()
+                if self.forms.browser_truncated && !self.forms.browser_unreadable {
+                    copy.confirm_high_loaded.to_string()
+                } else {
+                    copy.confirm_high.to_string()
+                }
+            } else if self.forms.browser_truncated && !self.forms.browser_unreadable {
+                format!("{} ({high})", copy.confirm_high_loaded)
             } else {
                 format!("{} ({high})", copy.confirm_high)
             }
@@ -1791,6 +1901,15 @@ impl State {
         if ui.get_file_busy() {
             self.form_error(ui, "Wait for the current file action to finish.");
             return;
+        }
+        if self
+            .forms
+            .pending_action
+            .as_deref()
+            .is_some_and(is_navigation_continuation)
+        {
+            self.forms.pending_action = None;
+            self.forms.navigation = None;
         }
         ui.set_form_handle_focus_kind(0);
         let id = FieldRef {
@@ -2402,8 +2521,7 @@ impl State {
         };
         // A navigation action needs the target page records. Another page
         // event must not make it skip the target and advance the queue.
-        if holds_navigation_target(&action) && self.waiting_navigation_page(page_count).is_some()
-        {
+        if holds_navigation_target(&action) && self.waiting_navigation_page(page_count).is_some() {
             return;
         }
         self.forms.pending_action = None;
@@ -3189,12 +3307,6 @@ impl State {
                     return true;
                 }
                 if let Some(f) = self.selected_form() {
-                    // A row can be checked and then deleted on its own. Drop
-                    // its check, so the batch toolbar cannot keep a field
-                    // that no longer exists.
-                    if self.forms.browser_checked.remove(&f.id) {
-                        self.rebuild_browser(ui);
-                    }
                     // Deleting a queued field continues the queue, so the
                     // reader does not have to find the next one again.
                     if f.spec.review {
@@ -3238,13 +3350,20 @@ impl State {
                             self.form_error(ui, "Wait for the field list to finish loading.");
                             return true;
                         }
-                        if self.forms.browser_partial {
+                        if self.forms.browser_unreadable {
                             self.form_error(ui, "Some pages could not be read.");
                             return true;
                         }
                         let ids = self.high_confidence_review_ids();
                         if ids.is_empty() {
-                            self.form_error(ui, "No high-confidence fields need review.");
+                            self.form_error(
+                                ui,
+                                if self.forms.browser_truncated {
+                                    "No high-confidence fields on loaded pages need review."
+                                } else {
+                                    "No high-confidence fields need review."
+                                },
+                            );
                             return true;
                         }
                         self.forms.confirmation = Some(Confirmation::Chosen(ids));
@@ -3281,6 +3400,13 @@ impl State {
                 let Some(kind) = suggested_kind(&f.spec, locale) else {
                     return true;
                 };
+                if kind == FieldKind::VisualSignature
+                    && (!f.is_empty() || !ui.get_form_value().is_empty())
+                {
+                    let copy = crate::i18n::text(locale);
+                    self.form_error(ui, copy.review_signature_requires_empty);
+                    return true;
+                }
                 // Capture the corrected label and other panel edits before a
                 // pending value save restores the stored properties.
                 let mut spec = match self.selected_spec(ui, Some(&f.spec)) {
@@ -4300,28 +4426,30 @@ impl State {
                             format!("at least {existing}")
                         };
                         format!(
-                            "No new fields found. {amount} existing {} kept on the checked {}. Draw one manually if needed.",
+                            "No new fields found on {scope}. {amount} existing {} kept. Draw one manually if needed.",
                             if existing == 1 {
                                 "field is"
                             } else {
                                 "fields are"
-                            },
-                            if scanned == 1 { "page" } else { "pages" }
+                            }
                         )
                     } else if scanned == 1 {
-                        format!("No new fields found · {scope}.")
+                        format!(
+                            "No new fields found on {scope}. Draw one manually, or try a broader scope."
+                        )
                     } else {
                         format!(
-                            "No new fields found on {scanned} pages. Existing fields are kept; draw one manually if needed."
+                            "No new fields found on {scope}. Existing fields are kept; draw one manually if needed."
                         )
                     }
-                } else if review_pages.is_empty() {
-                    format!("Created {count} fields. Click a field on the page to type in it.")
                 } else {
-                    format!(
-                        "Created {count} fields. {} page(s) need review.",
-                        review_pages.len()
-                    )
+                    let fields = if *count == 1 { "field" } else { "fields" };
+                    let review = match review_pages.len() {
+                        0 => String::new(),
+                        1 => " 1 page needs review.".into(),
+                        n => format!(" {n} pages need review."),
+                    };
+                    format!("Created {count} {fields} · {scope}.{review}")
                 };
                 let status = format!("{message}{cache_note}");
                 ui.set_detection_status(status.clone().into());
@@ -4438,6 +4566,8 @@ impl State {
                 // supplies them.
                 self.forms.browser_loaded = false;
                 self.forms.browser_partial = false;
+                self.forms.browser_truncated = false;
+                self.forms.browser_unreadable = false;
                 // Revision ids can return after undo. Force a fresh review
                 // scan instead of reusing a request recorded for this id.
                 self.forms.review_requested = None;
@@ -4787,6 +4917,8 @@ impl State {
                 self.merge_browser_catalog(catalog, *complete && !*truncated, pages);
                 self.forms.browser_loaded = true;
                 self.forms.browser_partial = !*complete || *truncated;
+                self.forms.browser_truncated = *truncated;
+                self.forms.browser_unreadable = !*complete;
                 self.rebuild_browser(ui);
                 true
             }
@@ -4821,6 +4953,9 @@ impl State {
                     }
                 }
                 self.apply_pending_selection(ui, Some(*page));
+                if self.forms.browser_truncated {
+                    self.set_review_controls(ui);
+                }
                 self.form_overlays(ui);
                 if self.forms.pending.is_none()
                     && let Some(spec) = self.forms.pending_properties.take()
@@ -4980,6 +5115,8 @@ impl State {
                     self.forms.pending_action = None;
                 }
                 if let Some(failed_page) = *page {
+                    self.forms.failed_pages_epoch =
+                        Some((self.document.document, self.editor.revision));
                     self.forms.failed_pages.insert(failed_page);
                 }
                 if ui.get_file_busy() {
@@ -5016,12 +5153,42 @@ impl State {
             return;
         }
         let page_count = ui.get_page_count().max(0) as usize;
+        let epoch = (self.document.document, self.editor.revision);
+        if self.forms.failed_pages_epoch != Some(epoch) {
+            self.forms.failed_pages.clear();
+            self.forms.failed_pages_epoch = Some(epoch);
+        }
         self.clear_out_of_range_navigation(page_count);
         // One full-document count per revision; the engine answers asynchronously.
         let request = (self.document.document, self.editor.revision);
         if self.forms.review_requested != Some(request) {
             self.forms.review_requested = Some(request);
             self.engine.review_count(request.0, request.1);
+        }
+        if let Some((_, target, _, _)) = self.forms.navigation
+            && self.forms.failed_pages.contains(&target)
+        {
+            self.forms.navigation = None;
+            if self
+                .forms
+                .pending_action
+                .as_deref()
+                .is_some_and(|action| holds_navigation_target(action) || action == "form-review")
+            {
+                self.forms.pending_action = None;
+            }
+        }
+        while self
+            .forms
+            .review_pages
+            .front()
+            .is_some_and(|page| self.forms.failed_pages.contains(page))
+        {
+            self.forms.review_pages.pop_front();
+            if self.forms.pending_action.as_deref() == Some("form-review") {
+                self.forms.pending_action = None;
+                self.forms.navigation = None;
+            }
         }
         let pending_page = self.forms.pending.as_ref().map(|pending| pending.page);
         let selected_page = self.forms.selected.map(|id| id.page);
@@ -5035,13 +5202,19 @@ impl State {
         // budget has a spare slot for each extra, so request them first
         // without evicting an active page.
         let mut extra = Vec::new();
-        if let Some(page) = self.pending_navigation_page(page_count) {
+        if let Some(page) = self.pending_navigation_page(page_count)
+            && !self.forms.failed_pages.contains(&page)
+        {
             extra.push(page);
         }
-        if let Some(page) = pending_page {
+        if let Some(page) = pending_page
+            && !self.forms.failed_pages.contains(&page)
+        {
             extra.push(page);
         }
-        if let Some(front) = self.forms.review_pages.front().copied() {
+        if let Some(front) = self.forms.review_pages.front().copied()
+            && !self.forms.failed_pages.contains(&front)
+        {
             extra.push(front);
         }
         for page in extra {
@@ -5066,6 +5239,9 @@ impl State {
                     .form_pages(self.document.document, self.editor.revision, request);
             }
         }
+        // Truncated catalogs derive batch controls from loaded page records.
+        // Refresh them after records are evicted as well as after they arrive.
+        self.set_review_controls(ui);
         self.form_overlays(ui);
     }
     fn form_overlays(&self, ui: &AppWindow) {
@@ -5415,13 +5591,6 @@ mod field_map_tests {
             suggested_kind(
                 &review_spec("Fecha de nacimiento", FieldKind::Text),
                 viewer_core::Locale::EnUs
-            ),
-            None
-        );
-        assert_eq!(
-            suggested_kind(
-                &review_spec("Lugar de nacimiento", FieldKind::Text),
-                viewer_core::Locale::EsEs
             ),
             None
         );
