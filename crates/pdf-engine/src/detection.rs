@@ -3033,7 +3033,8 @@ fn aligned_option_group(
     // the same select-one cue across the connected row windows. Run
     // members always stay, so an uncued member keeps its place in the
     // group, and rows under a different cue stay independent.
-    let run = match explicit_radio_group(words, option_run_bounds(&run), prefix) {
+    let run_cue = explicit_radio_group(words, option_run_bounds(&run), prefix);
+    let run = match &run_cue {
         Some(cue) => {
             let mut clusters: Vec<Vec<(TextRect, String)>> = vec![];
             for (member, _) in &run {
@@ -3080,6 +3081,15 @@ fn aligned_option_group(
         None => run,
     };
     let anchor = option_run_bounds(&run);
+    // A cue-closed run can merge members that arrived through different match
+    // arms, so the arm's orientation no longer describes the whole set. Derive
+    // the marker from the merged bounds instead: identical option sets must
+    // produce identical keys.
+    let vertical = if run_cue.is_some() {
+        anchor.right - anchor.left >= anchor.bottom - anchor.top
+    } else {
+        vertical
+    };
     let (left, top, right, bottom) = (anchor.left, anchor.top, anchor.right, anchor.bottom);
     let heading_group = explicit_radio_group(words, anchor, prefix);
     if require_heading && heading_group.is_none() {
@@ -6365,6 +6375,49 @@ mod tests {
         assert!(
             found.iter().all(|f| f.spec.group == found[0].spec.group),
             "ragged wrapped rows under one cue form a single group: {found:?}"
+        );
+    }
+
+    #[test]
+    fn cued_l_shaped_options_keep_one_radio_group() {
+        let rect = |x, y, w, h| TextRect {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        let input = PageInput {
+            page: 0,
+            width: 800,
+            height: 500,
+            gray: vec![255; 800 * 500],
+            scale: 2.,
+            words: vec![
+                test_word("Select one", 80., 20., 280., 32.),
+                test_word("A1", 120., 60., 140., 72.),
+                test_word("B1", 195., 60., 215., 72.),
+                test_word("A2", 120., 95., 140., 107.),
+            ],
+            vectors: vec![],
+            blanks: vec![],
+            circles: vec![
+                rect(100., 60., 12., 12.),
+                rect(175., 60., 12., 12.),
+                rect(100., 95., 12., 12.),
+            ],
+            blocked: vec![],
+            name_prefix: "cued-l-shape".into(),
+            supplement_ocr: false,
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 3, "{found:?}");
+        assert!(
+            found.iter().all(|f| f.spec.kind == FieldKind::Radio),
+            "every cued L-shape option must stay radio: {found:?}"
+        );
+        assert!(
+            found.iter().all(|f| f.spec.group == found[0].spec.group),
+            "the wrapped option joins the cued row's group: {found:?}"
         );
     }
 
