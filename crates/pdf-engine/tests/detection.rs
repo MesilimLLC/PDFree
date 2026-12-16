@@ -753,7 +753,6 @@ fn disk_cache_reuses_every_page_in_same_and_new_sessions() {
     assert_eq!(cached, PAGES, "every cached page must be reused");
     drop(second);
     remove_temp_pdf(path);
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -834,5 +833,4 @@ fn disk_cache_reuses_pages_across_sessions_and_clear_removes_them() {
     assert_eq!(cached, 0, "a cleared cache must not be reused");
     drop(third);
     remove_temp_pdf(path);
-    std::fs::remove_dir_all(dir).unwrap();
 }
