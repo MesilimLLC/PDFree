@@ -10512,6 +10512,82 @@ fn browser_target_survives_an_unrelated_page_read_failure_during_save() {
 }
 
 #[test]
+fn unrelated_form_response_does_not_resume_save_held_ordinary_next() {
+    let (_, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&1)
+    });
+    let last_page_zero_field = state
+        .borrow()
+        .forms
+        .records
+        .values()
+        .flatten()
+        .position(|field| field.spec.name == "account_email")
+        .expect("the last field on page 1") as i32;
+    state.borrow_mut().form_select(&ui, last_page_zero_field);
+    state.borrow_mut().action(&ui, "form-next");
+    assert_eq!(
+        state
+            .borrow()
+            .forms
+            .test_navigation()
+            .map(|(_, page, _, _)| page),
+        Some(1)
+    );
+
+    state
+        .borrow_mut()
+        .forms
+        .test_set_pending_action("form-next");
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    assert!(state.borrow().forms.test_wanted().contains(&1));
+    let (document, revision, fields) = {
+        let state = state.borrow();
+        (
+            state.document.document,
+            state.editor.revision,
+            state.forms.records[&0].clone(),
+        )
+    };
+    let unrelated = Event::Forms {
+        document,
+        revision,
+        page: 0,
+        fields,
+    };
+    assert!(state.borrow_mut().form_event(&ui, &unrelated));
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        Some("form-next"),
+        "an unrelated Forms response must not resume ordinary Next"
+    );
+    assert_eq!(
+        state
+            .borrow()
+            .forms
+            .test_navigation()
+            .map(|(_, page, _, _)| page),
+        Some(1)
+    );
+
+    let done = Event::FileDone {
+        document,
+        operation: state.borrow().editor.operation,
+        path: "out.pdf".into(),
+        kind: pdf_engine::FileAction::Save,
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &done));
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        Some("form-next"),
+        "FileDone must not resume ordinary Next before the target records"
+    );
+}
+
+#[test]
 fn navigation_waits_for_target_forms_and_abandons_failed_targets() {
     let (_, ui, state) = browser_three_field_form(false);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
