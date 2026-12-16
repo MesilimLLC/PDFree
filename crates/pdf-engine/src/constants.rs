@@ -4,8 +4,15 @@
 /// Maximum number of pages a document may have before being rejected.
 pub const MAX_PAGES: usize = 1_000_000;
 
-/// Maximum number of pages requested in a single forms query.
-pub const MAX_FORM_PAGES: usize = 16;
+/// Maximum active pages kept in one form request. An 8K portrait window at the
+/// minimum zoom can show more than 40 16:9 pages at once, so this is above the
+/// old limit and leaves room for short pages.
+pub const MAX_ACTIVE_FORM_PAGES: usize = 64;
+
+/// Maximum number of pages requested in a single forms query. Three spare
+/// slots keep a pending target, the review page, and a waiting navigation
+/// target beside the active layout.
+pub const MAX_FORM_PAGES: usize = MAX_ACTIVE_FORM_PAGES + 3;
 
 /// Maximum number of form problems one completion check reports. The list is
 /// meant for a person to work through, so a longer tail adds no value and
@@ -135,8 +142,9 @@ pub const MAX_GLYPHS: usize = 100_000;
 /// Maximum search hits before truncation.
 pub const MAX_HITS: usize = 10_000;
 
-/// Maximum number of detection pages per run.
-pub const MAX_DETECTION_PAGES: usize = 100;
+/// Maximum number of pages in one detection chunk. A larger run reads the
+/// pages in chunks and installs all results as one edit.
+pub const DETECTION_CHUNK_PAGES: usize = 100;
 
 /// Number of pages recognized at the same time. Each page runs one OCR
 /// process, so this also bounds CPU and memory use during a scan.
@@ -145,9 +153,21 @@ pub const DETECTION_PARALLEL_PAGES: usize = 3;
 /// Number of unchanged source documents whose page results stay cached.
 pub const DETECTION_CACHE_FILES: usize = 4;
 
-/// Maximum cached pages for one source document. A normal run scans at most
-/// 100 pages; overlapping ranges may reach this limit.
-pub const DETECTION_CACHE_PAGES: usize = 100;
+/// Maximum cached pages for one source document. This matches the edit page
+/// limit, so a large document can reuse every page. The memory cache also has
+/// a byte limit for each source.
+pub const DETECTION_CACHE_PAGES: usize = 100_000;
+
+/// Maximum total bytes of detection page cache on disk. Older source results
+/// are removed first, so one large document cannot fill the profile.
+pub const DETECTION_DISK_CACHE_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Maximum bytes for one cached source document. A larger result is not
+/// stored; recognition still succeeds. The same estimate bounds the memory
+/// cache for one source, so four sources stay near 32 MiB. Page pixels and
+/// raw OCR output are never cached; field labels derived from OCR may be
+/// retained.
+pub const DETECTION_CACHE_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Maximum number of detected fields before aborting.
 pub const MAX_DETECTION_FIELDS: usize = 2_000;
@@ -275,7 +295,7 @@ pub const SCORE_OCR_WEIGHT: f32 = 0.22;
 pub const SCORE_MAX_UNCLOSED: f32 = 0.86;
 
 /// Score threshold below which a field is marked for review.
-pub const REVIEW_THRESHOLD: f32 = 0.9;
+pub const REVIEW_THRESHOLD: f32 = viewer_core::REVIEW_SCORE_THRESHOLD;
 
 /// A section heading must sit at least this far above a field, so the field's
 /// own caption is not mistaken for its heading.

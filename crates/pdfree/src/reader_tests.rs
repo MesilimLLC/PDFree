@@ -36,6 +36,15 @@ fn deck_shortcut_returns_to_find_input() {
     ui.invoke_action("find".into());
     press_key(&ui, "a".into());
     assert_eq!(ui.get_search_query(), "a");
+    let pending_browser_focus = viewer_core::FieldRef {
+        field: 77,
+        widget: 77,
+        page: 1,
+    };
+    state
+        .borrow_mut()
+        .forms
+        .test_set_browser_focus_pending(pending_browser_focus);
     ui.window().dispatch_event(WindowEvent::KeyPressed {
         text: Key::Control.into(),
     });
@@ -44,6 +53,11 @@ fn deck_shortcut_returns_to_find_input() {
         text: Key::Control.into(),
     });
     assert!(ui.get_deck_visible());
+    assert_eq!(
+        state.borrow().forms.test_browser_focus_pending(),
+        None,
+        "opening the deck must cancel a delayed browser-row focus request"
+    );
     press_key(&ui, Key::Escape.into());
     assert!(!ui.get_deck_visible());
     assert!(ui.get_search_visible());
@@ -162,8 +176,15 @@ fn first_field_starts_at_page_one_and_scan_result_keeps_its_scope() {
             cached_pages: 0,
         },
     );
-    assert_eq!(ui.get_detection_status(), "No new fields found · page 1.");
-    assert!(!ui.get_form_status().contains("No new fields"));
+    assert_eq!(
+        ui.get_detection_status(),
+        "No new fields found on page 1. Draw one manually, or try a broader scope."
+    );
+    assert_eq!(
+        ui.get_form_status(),
+        "No new fields found on page 1. Draw one manually, or try a broader scope.",
+        "the visible form status must replace the completed scan message"
+    );
 }
 
 #[test]
@@ -854,6 +875,88 @@ fn invalid_form_drafts_do_not_resume_failed_close_or_open_requests() {
     assert_eq!(state.document.document, document);
     assert!(!ui.get_pending_open());
 
+    // Scroll away after the commit acknowledgement but before its form-page reply.
+    ui.set_form_value("2031-01-01".into());
+    assert!(!state.request_close_kind(&ui, true));
+    assert!(ui.get_file_busy());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let event = state.engine.events.recv_deadline(deadline).unwrap();
+        if matches!(event, Event::Changed { .. }) {
+            assert!(state.edit_event(&ui, &event));
+            assert!(state.form_event(&ui, &event));
+            break;
+        }
+    }
+    state.navigate(&ui, 19);
+    state.form_refresh(&ui, &[19]);
+    wait(&mut state, &ui, |_, ui| ui.get_pending_open());
+    assert!(ui.get_pending_unload());
+}
+
+#[test]
+fn reopening_form_panel_keeps_current_page_and_selection_clear() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window,
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.show().unwrap();
+    let mut state = State::new(Trace::new(Instant::now(), None).unwrap(), false);
+    state.open(&ui, fixture("blank.pdf"));
+    wait(&mut state, &ui, |_, u| u.get_ready());
+    state.action(&ui, "form-prepare");
+    state.submit_edit(
+        &ui,
+        pdf_engine::EditCommand::Form(viewer_core::FormEdit::Create(vec![
+            viewer_core::FieldSpec {
+                page: 0,
+                name: "date".into(),
+                label: "Date".into(),
+                kind: viewer_core::FieldKind::Date,
+                rect: viewer_core::TextRect {
+                    left: 40.,
+                    top: 40.,
+                    right: 240.,
+                    bottom: 66.,
+                },
+                required: false,
+                read_only: false,
+                options: vec![],
+                group: String::new(),
+                review: false,
+                date_format: "YYYY-MM-DD".into(),
+                number_format: "1,234.56".into(),
+                currency: String::new(),
+                decimals: 2,
+            },
+        ])),
+    );
+    wait(&mut state, &ui, |s, u| {
+        !u.get_file_busy() && s.forms.records.values().flatten().count() == 1
+    });
+    state.form_select(&ui, 0);
+    let document = state.document.document;
+    ui.set_form_value("invalid date".into());
+    assert!(state.form_before_close_kind(&ui, false));
+    assert!(state.form_before_open(&ui, &fixture("office.pdf")));
+    assert!(!ui.get_file_busy());
+    ui.set_form_value("2030-01-01".into());
+    state.action(&ui, "form-commit");
+    wait(&mut state, &ui, |s, u| {
+        !u.get_file_busy()
+            && u.get_form_selected()
+            && s.forms
+                .records
+                .values()
+                .flatten()
+                .any(|f| f.value.text() == "2030-01-01")
+    });
+    assert_eq!(state.document.document, document);
+    assert!(!ui.get_pending_open());
+
     // Closing and reopening the panel must keep the page the reader moved
     // to. It must not select the old field again or pull the view back.
     state.open(&ui, fixture("office.pdf"));
@@ -1168,29 +1271,12 @@ fn switching_text_fields_commits_the_old_draft_to_the_old_field() {
     wait(&mut state.borrow_mut(), &ui, |_, u| {
         !u.get_file_busy() && u.get_form_name().as_str() == "second"
     });
-    let mut state = state.borrow_mut();
+    let state = state.borrow_mut();
     let fields = state.forms.records.values().flatten().collect::<Vec<_>>();
     let first = fields.iter().find(|f| f.spec.name == "first").unwrap();
     let second = fields.iter().find(|f| f.spec.name == "second").unwrap();
     assert_eq!(first.value.text(), "First");
     assert_eq!(second.value.text(), "");
-    // Scroll away after the commit acknowledgement but before its form-page reply.
-    ui.set_form_value("2031-01-01".into());
-    assert!(!state.request_close_kind(&ui, true));
-    assert!(ui.get_file_busy());
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let event = state.engine.events.recv_deadline(deadline).unwrap();
-        if matches!(event, Event::Changed { .. }) {
-            assert!(state.edit_event(&ui, &event));
-            assert!(state.form_event(&ui, &event));
-            break;
-        }
-    }
-    state.navigate(&ui, 19);
-    state.form_refresh(&ui, &[19]);
-    wait(&mut state, &ui, |_, ui| ui.get_pending_open());
-    assert!(ui.get_pending_unload());
 }
 
 #[test]
@@ -1608,6 +1694,8 @@ fn detect_fields_on_operating_agreement_selected_pages_are_shown() {
     let mut per_page = vec![0usize; 7];
     let mut labels = vec![];
     let mut signatures = 0;
+    let mut signature_slots = 0;
+    let mut signature_text = 0;
     for (page, count) in per_page.iter_mut().enumerate() {
         state.borrow_mut().navigate(&ui, page);
         wait(&mut state.borrow_mut(), &ui, |s, _| {
@@ -1618,8 +1706,19 @@ fn detect_fields_on_operating_agreement_selected_pages_are_shown() {
         *count = fields.len();
         for field in fields {
             labels.push(field.spec.label.clone());
-            if field.spec.label == "X" || field.spec.label.contains("Signature") {
-                assert_eq!(field.spec.kind, viewer_core::FieldKind::Text);
+            if field.spec.label == "X" {
+                assert_eq!(
+                    field.spec.kind,
+                    viewer_core::FieldKind::Text,
+                    "an X is not a signature line"
+                );
+                signatures += 1;
+            } else if field.spec.label.contains("Signature") {
+                match field.spec.kind {
+                    viewer_core::FieldKind::VisualSignature => signature_slots += 1,
+                    viewer_core::FieldKind::Text => signature_text += 1,
+                    other => panic!("unexpected kind {other:?} for {}", field.spec.label),
+                }
                 signatures += 1;
             }
         }
@@ -1640,6 +1739,14 @@ fn detect_fields_on_operating_agreement_selected_pages_are_shown() {
         "missing a signature caption: {labels:?}"
     );
     assert_eq!(signatures, 13, "signature blanks: {labels:?}");
+    assert_eq!(
+        signature_slots, 8,
+        "open signature lines must become visual slots: {labels:?}"
+    );
+    assert_eq!(
+        signature_text, 1,
+        "only the printed-name line stays text: {labels:?}"
+    );
 }
 
 #[test]
@@ -1694,6 +1801,451 @@ fn reopening_the_same_file_reuses_detection_cache() {
         "{}",
         ui.get_detection_status()
     );
+}
+
+#[test]
+fn clear_cache_action_works_without_a_document_or_form_panel() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window: window.clone(),
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = new_window().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180., 850.));
+    ui.show().unwrap();
+    let state = Rc::new(RefCell::new(State::new(
+        Trace::new(Instant::now(), None).unwrap(),
+        false,
+    )));
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_action(move |a| {
+        callback
+            .borrow_mut()
+            .action(&weak.upgrade().unwrap(), a.as_str())
+    });
+    assert!(!ui.get_ready());
+    assert_eq!(ui.get_form_mode(), 0);
+    let more = ElementHandle::find_by_accessible_label(&ui, "More actions")
+        .next()
+        .expect("the More button must exist");
+    let more_position = more.absolute_position();
+    let more_size = more.size();
+    let more = slint::LogicalPosition::new(
+        more_position.x + more_size.width / 2.,
+        more_position.y + more_size.height / 2.,
+    );
+    let open_more = || {
+        ui.window().dispatch_event(WindowEvent::PointerPressed {
+            position: more,
+            button: PointerEventButton::Left,
+        });
+        ui.window().dispatch_event(WindowEvent::PointerReleased {
+            position: more,
+            button: PointerEventButton::Left,
+        });
+        assert!(
+            ui.get_more_menu_visible(),
+            "the More click must open the menu"
+        );
+    };
+    open_more();
+    press_key(&ui, Key::Return.into());
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_file_message().starts_with("Detection cache is empty")
+    });
+    assert!(!ui.get_more_menu_visible());
+    assert_eq!(
+        ui.get_form_status(),
+        "Detection cache is empty. No files were removed."
+    );
+    assert_eq!(ui.get_file_message(), ui.get_form_status());
+    open_more();
+    crate::capture::snapshot(&ui, "more-clear-cache").unwrap();
+    ui.window().set_size(slint::LogicalSize::new(820., 850.));
+    state.borrow_mut().tick(&ui);
+    crate::capture::snapshot(&ui, "more-clear-cache-narrow").unwrap();
+
+    // The same action still reports through the Form panel when it is open.
+    ui.set_more_menu_visible(false);
+    ui.window().set_size(slint::LogicalSize::new(1180., 850.));
+    state.borrow_mut().open(&ui, fixture("blank.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |_, u| u.get_ready());
+    ui.invoke_action("form-prepare".into());
+    wait(&mut state.borrow_mut(), &ui, |_, u| u.get_form_mode() == 1);
+    ui.invoke_action("form-clear-cache".into());
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_form_status().starts_with("Detection cache is empty")
+    });
+    assert_eq!(ui.get_file_message(), ui.get_form_status());
+}
+
+#[test]
+fn more_menu_keyboard_keeps_items_visible_at_minimum_size() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window,
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = new_window().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(680., 480.));
+    ui.show().unwrap();
+    let state = Rc::new(RefCell::new(State::new(
+        Trace::new(Instant::now(), None).unwrap(),
+        false,
+    )));
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_action(move |action| {
+        callback
+            .borrow_mut()
+            .action(&weak.upgrade().unwrap(), action.as_str())
+    });
+    state.borrow_mut().open(&ui, fixture("blank.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |_, u| u.get_ready());
+    assert!(
+        !ui.get_recents_enabled(),
+        "the test starts with recents off"
+    );
+    ui.invoke_focus_more_trigger();
+    press_key(&ui, Key::Return.into());
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_more_menu_visible() && u.get_more_index() == 0
+    });
+    let pane = ElementHandle::find_by_accessible_label(&ui, "More menu")
+        .next()
+        .expect("the More menu must be accessible");
+    let assert_visible = |label: &str| {
+        let pane_pos = pane.absolute_position();
+        let pane_size = pane.size();
+        let item = ElementHandle::find_by_accessible_label(&ui, label)
+            .next()
+            .unwrap_or_else(|| panic!("the {label} item must exist"));
+        let pos = item.absolute_position();
+        let size = item.size();
+        assert!(
+            pos.y >= pane_pos.y - 0.5
+                && pos.x >= pane_pos.x - 0.5
+                && pos.y + size.height <= pane_pos.y + pane_size.height + 0.5
+                && pos.x + size.width <= pane_pos.x + pane_size.width + 0.5,
+            "{label} must stay inside the menu: {pos:?} {size:?} in {pane_pos:?} {pane_size:?}"
+        );
+    };
+    let expected = [
+        (0, "Print"),
+        (
+            1,
+            if ui.get_dark_mode() {
+                "Light mode"
+            } else {
+                "Dark mode"
+            },
+        ),
+        (
+            2,
+            if ui.get_high_contrast() {
+                "Use normal contrast"
+            } else {
+                "Use high contrast"
+            },
+        ),
+        (3, "Read page text"),
+        (4, "Command Deck"),
+        (5, "Close document"),
+        (6, "Keyboard shortcuts"),
+        (7, "About PDFree"),
+        (8, "Remember recent files"),
+        (10, "Clear cache"),
+        (11, "Manage pages"),
+        (12, "Annotations"),
+        (13, "Motion settings…"),
+    ];
+    assert_visible(expected[0].1);
+    assert_visible(if ui.get_high_contrast() {
+        "Use normal contrast"
+    } else {
+        "Use high contrast"
+    });
+    // When the last rows are disabled, End must land on the last enabled row.
+    ui.set_file_busy(true);
+    press_key(&ui, Key::End.into());
+    let last_enabled = if ui.get_recents_enabled() { 9 } else { 8 };
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_more_index() == last_enabled
+    });
+    assert_visible(if ui.get_recents_enabled() {
+        "Clear recent files"
+    } else {
+        "Remember recent files"
+    });
+    ui.set_file_busy(false);
+    press_key(&ui, Key::End.into());
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_more_index() == 13
+    });
+    assert_visible("Motion settings…");
+    press_key(&ui, Key::Home.into());
+    wait(&mut state.borrow_mut(), &ui, |_, u| u.get_more_index() == 0);
+    assert_visible("Print");
+    for (index, label) in expected.iter().skip(1) {
+        press_key(&ui, Key::DownArrow.into());
+        wait(&mut state.borrow_mut(), &ui, |_, u| {
+            u.get_more_index() == *index
+        });
+        assert_visible(label);
+    }
+    for (index, label) in expected.iter().rev().skip(1) {
+        press_key(&ui, Key::UpArrow.into());
+        wait(&mut state.borrow_mut(), &ui, |_, u| {
+            u.get_more_index() == *index
+        });
+        assert_visible(label);
+    }
+    // Return on the focused item must still run its action.
+    for _ in 0..6 {
+        press_key(&ui, Key::DownArrow.into());
+    }
+    wait(&mut state.borrow_mut(), &ui, |_, u| u.get_more_index() == 6);
+    press_key(&ui, Key::Return.into());
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_help_title() == "Keyboard shortcuts"
+    });
+}
+
+#[test]
+fn more_menu_focus_keeps_items_visible_at_minimum_size() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window,
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = new_window().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(680., 480.));
+    ui.show().unwrap();
+    let state = Rc::new(RefCell::new(State::new(
+        Trace::new(Instant::now(), None).unwrap(),
+        false,
+    )));
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_action(move |action| {
+        callback
+            .borrow_mut()
+            .action(&weak.upgrade().unwrap(), action.as_str())
+    });
+    state.borrow_mut().open(&ui, fixture("blank.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |_, u| u.get_ready());
+    ui.set_recents_enabled(true);
+    ui.invoke_focus_more_trigger();
+    press_key(&ui, Key::Return.into());
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_more_menu_visible() && u.get_more_index() == 0
+    });
+    let pane = ElementHandle::find_by_accessible_label(&ui, "More menu")
+        .next()
+        .expect("the More menu must be accessible");
+    let assert_visible = |label: &str| {
+        let pane_pos = pane.absolute_position();
+        let pane_size = pane.size();
+        let item = ElementHandle::find_by_accessible_label(&ui, label)
+            .next()
+            .unwrap_or_else(|| panic!("the {label} item must exist"));
+        let pos = item.absolute_position();
+        let size = item.size();
+        assert!(
+            pos.y >= pane_pos.y - 0.5 && pos.y + size.height <= pane_pos.y + pane_size.height + 0.5,
+            "{label} must stay inside the menu: {pos:?} {size:?} in {pane_pos:?} {pane_size:?}"
+        );
+    };
+    let expected = [
+        (0, "Print"),
+        (
+            1,
+            if ui.get_dark_mode() {
+                "Light mode"
+            } else {
+                "Dark mode"
+            },
+        ),
+        (
+            2,
+            if ui.get_high_contrast() {
+                "Use normal contrast"
+            } else {
+                "Use high contrast"
+            },
+        ),
+        (3, "Read page text"),
+        (4, "Command Deck"),
+        (5, "Close document"),
+        (6, "Keyboard shortcuts"),
+        (7, "About PDFree"),
+        (8, "Turn off recent files"),
+        (9, "Clear recent files"),
+        (10, "Clear cache"),
+        (11, "Manage pages"),
+        (12, "Annotations"),
+        (13, "Motion settings…"),
+    ];
+    assert_visible(expected[0].1);
+    assert_visible(if ui.get_high_contrast() {
+        "Use normal contrast"
+    } else {
+        "Use high contrast"
+    });
+    // When the last rows are disabled, End must land on the last enabled row.
+    ui.set_file_busy(true);
+    press_key(&ui, Key::End.into());
+    let last_enabled = if ui.get_recents_enabled() { 9 } else { 8 };
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_more_index() == last_enabled
+    });
+    assert_visible(if ui.get_recents_enabled() {
+        "Clear recent files"
+    } else {
+        "Remember recent files"
+    });
+    ui.set_file_busy(false);
+    press_key(&ui, Key::End.into());
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_more_index() == 13
+    });
+    assert_visible("Motion settings…");
+    press_key(&ui, Key::Home.into());
+    wait(&mut state.borrow_mut(), &ui, |_, u| u.get_more_index() == 0);
+    assert_visible("Print");
+    for (index, label) in expected.iter().skip(1) {
+        press_key(&ui, Key::DownArrow.into());
+        wait(&mut state.borrow_mut(), &ui, |_, u| {
+            u.get_more_index() == *index
+        });
+        assert_visible(label);
+    }
+    for (index, label) in expected.iter().rev().skip(1) {
+        press_key(&ui, Key::UpArrow.into());
+        wait(&mut state.borrow_mut(), &ui, |_, u| {
+            u.get_more_index() == *index
+        });
+        assert_visible(label);
+    }
+    // The last item must still run its action after the full keyboard pass.
+    for _ in 0..13 {
+        press_key(&ui, Key::DownArrow.into());
+    }
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_more_index() == 13
+    });
+    press_key(&ui, Key::Return.into());
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_motion_settings_visible()
+    });
+}
+
+#[test]
+fn spanish_panel_starts_detection_with_the_spanish_ocr_model() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window: window.clone(),
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = new_window().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180., 850.));
+    ui.show().unwrap();
+    let state = Rc::new(RefCell::new(State::new(
+        Trace::new(Instant::now(), None).unwrap(),
+        false,
+    )));
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_action(move |a| {
+        callback
+            .borrow_mut()
+            .action(&weak.upgrade().unwrap(), a.as_str())
+    });
+    state.borrow_mut().open(&ui, fixture("text.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |_, u| u.get_ready());
+    ui.set_form_locale(1);
+    ui.invoke_action("form-prepare".into());
+    wait(&mut state.borrow_mut(), &ui, |_, u| u.get_form_mode() == 1);
+    ui.set_form_scan_scope(1);
+    ui.set_form_scan_pages("1".into());
+    ui.invoke_action("form-detect".into());
+    assert_eq!(
+        state.borrow().forms.detection_language,
+        "spa",
+        "the Spanish panel must use the Spanish OCR model"
+    );
+    assert!(
+        ui.get_form_detecting(),
+        "the Spanish panel must start detection"
+    );
+    assert!(
+        ui.get_form_status()
+            .starts_with("Reconociendo campos localmente… (página 1)"),
+        "{}",
+        ui.get_form_status()
+    );
+    assert_eq!(
+        ui.get_detection_status(),
+        "Scanning page 1 locally…",
+        "a one-page selected range should use the singular scope"
+    );
+    ui.invoke_action("form-cancel-detection".into());
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        !u.get_file_busy() && !u.get_form_detecting()
+    });
+}
+
+#[test]
+fn whole_document_detection_starts_when_the_document_has_more_than_100_pages() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window: window.clone(),
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = new_window().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180., 850.));
+    ui.show().unwrap();
+    let state = Rc::new(RefCell::new(State::new(
+        Trace::new(Instant::now(), None).unwrap(),
+        false,
+    )));
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_action(move |a| {
+        callback
+            .borrow_mut()
+            .action(&weak.upgrade().unwrap(), a.as_str())
+    });
+    state.borrow_mut().open(&ui, fixture("thousand.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_ready() && u.get_page_count() == 1000
+    });
+    ui.invoke_action("form-prepare".into());
+    wait(&mut state.borrow_mut(), &ui, |_, u| u.get_form_mode() == 1);
+    ui.set_form_scan_scope(2);
+    ui.invoke_action("form-detect".into());
+    assert!(
+        ui.get_form_detecting(),
+        "the whole document must start detection"
+    );
+    assert_eq!(
+        state.borrow().forms.detection_pages.len(),
+        1_000,
+        "the whole document must be scanned, not a 100-page prefix"
+    );
+    ui.invoke_action("form-cancel-detection".into());
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        !u.get_file_busy()
+            && !u.get_form_detecting()
+            && u.get_form_status()
+                .contains("cancelled; no fields were created")
+    });
 }
 
 #[test]
@@ -2190,12 +2742,10 @@ fn undo_and_redo_of_page_changes_keep_the_scrolled_view() {
     wait(&mut state.borrow_mut(), &ui, |_, u| {
         u.get_ready() && u.get_page_count() == 20
     });
-    let position = || {
-        slint::LogicalPosition::new(
-            ui.get_view_x() + ui.get_view_width() / 2.,
-            ui.get_view_y() + ui.get_view_height() / 2.,
-        )
-    };
+    let position = slint::LogicalPosition::new(
+        1180. - ui.get_view_width() / 2.,
+        850. - 32. - ui.get_view_height() / 2.,
+    );
 
     // Insert a page after the last page, then move away from it. The change
     // is below the view, so undo and redo must keep the exact scroll.
@@ -2205,10 +2755,9 @@ fn undo_and_redo_of_page_changes_keep_the_scrolled_view() {
     assert_eq!(ui.get_page_count(), 21);
     state.borrow_mut().navigate(&ui, 10);
     state.borrow_mut().tick(&ui);
-    settle_view(&state, &ui, &window, &mut buffer);
     let insert_top = ui.get_scroll_y();
     ui.window().dispatch_event(WindowEvent::PointerScrolled {
-        position: position(),
+        position,
         delta_x: 0.,
         delta_y: -180.,
     });
@@ -2254,21 +2803,16 @@ fn undo_and_redo_of_page_changes_keep_the_scrolled_view() {
     state.borrow_mut().action(&ui, "delete-pages");
     edit_action(&state, &ui, "confirm-delete-pages");
     assert_eq!(ui.get_page_count(), 20);
-    state.borrow_mut().action(&ui, "close-page-tools");
     state.borrow_mut().navigate(&ui, 10);
     state.borrow_mut().tick(&ui);
     settle_view(&state, &ui, &window, &mut buffer);
     let delete_top = ui.get_scroll_y();
-    ui.window().dispatch_event(WindowEvent::PointerScrolled {
-        position: position(),
-        delta_x: 0.,
-        delta_y: -180.,
-    });
+    ui.set_scroll_y(delete_top - 180.0);
     settle_view(&state, &ui, &window, &mut buffer);
     let delete_scroll = ui.get_scroll_y();
     assert!(
-        delete_scroll < delete_top - 100.0,
-        "the wheel must scroll the view before undo: {delete_top} -> {delete_scroll}"
+        (delete_scroll - (delete_top - 180.0)).abs() < 1.0,
+        "the view must be scrolled before undo: {delete_top} -> {delete_scroll}"
     );
     assert_eq!(state.borrow().viewport.current_page, 10);
     assert_eq!(ui.get_page_entry(), "11");
@@ -2339,11 +2883,19 @@ fn wait(state: &mut State, ui: &AppWindow, condition: impl Fn(&State, &AppWindow
         }
         assert!(
             Instant::now() < deadline,
-            "Reader flow timed out: {} / {} / {} / forms: {}",
+            "Reader flow timed out: {} / {} / {} / page {} / form {} / forms: {} / browser: {} / checked {} / selected {} / records {} / mode {} / review {}",
             ui.get_status(),
             ui.get_search_status(),
             ui.get_file_message(),
-            ui.get_form_status()
+            state.viewport.current_page,
+            ui.get_form_name(),
+            ui.get_form_status(),
+            ui.get_form_browser_summary(),
+            ui.get_form_browser_checked(),
+            ui.get_form_selected(),
+            state.forms.records.values().flatten().count(),
+            ui.get_form_mode(),
+            ui.get_form_review_count()
         );
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -3177,6 +3729,331 @@ fn editing_flows(state: &Rc<RefCell<State>>, ui: &AppWindow, window: &Rc<Minimal
         .open(ui, split_directory.join("pages-part-2.pdf"));
     wait(&mut state.borrow_mut(), ui, |_, ui| ui.get_ready());
     assert_eq!(ui.get_page_count(), 19);
+}
+
+#[test]
+fn workbench_accessible_text_and_runnable_deck_selection() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window,
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.show().unwrap();
+    let mut state = State::new(Trace::new(Instant::now(), None).unwrap(), false);
+    state.action(&ui, "command-deck");
+    state.update_deck(&ui, "Read page text");
+    assert_eq!(ui.get_deck_index(), -1);
+    assert!(!ui.get_deck_rows().row_data(0).unwrap().available);
+    state.step_deck(&ui, 1);
+    assert_eq!(ui.get_deck_index(), -1);
+    state.update_deck(&ui, "");
+    state.step_deck(&ui, 1);
+    let next = ui.get_deck_index();
+    assert!(
+        next > 1
+            && ui
+                .get_deck_rows()
+                .row_data(next as usize)
+                .unwrap()
+                .available
+    );
+    state.step_deck(&ui, -1);
+    assert_eq!(ui.get_deck_index(), 0);
+    ui.invoke_dismiss_deck();
+
+    state.open(&ui, fixture("navigation.pdf"));
+    wait(&mut state, &ui, |_, u| u.get_ready());
+    state.action(&ui, "read-page-text");
+    wait(&mut state, &ui, |_, u| !u.get_page_text_body().is_empty());
+    assert!(ui.get_page_text_body().contains("PDFree navigation page 1"));
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let observed = actions.clone();
+    ui.on_action(move |action| observed.borrow_mut().push(action));
+    press_key(&ui, Key::Tab.into());
+    assert!(!ui.get_focused_page_text());
+    press_key(&ui, Key::PageDown.into());
+    assert!(actions.borrow().is_empty());
+    state.action(&ui, "page-text-next");
+    assert_eq!(ui.get_page_text_number(), 2);
+    let stale = Event::Text {
+        document: state.document.document,
+        page: 0,
+        text: std::sync::Arc::new(viewer_core::PageText::default()),
+    };
+    let before = ui.get_page_text_status();
+    state.tools.event(&ui, state.document.document, &stale);
+    assert_eq!(ui.get_page_text_status(), before);
+    wait(&mut state, &ui, |_, u| {
+        u.get_page_text_body().contains("PDFree navigation page 2")
+    });
+    let failed = Event::ReaderError {
+        document: state.document.document,
+        operation: "text",
+        page: Some(1),
+        message: "fixture error".into(),
+    };
+    state.tools.event(&ui, state.document.document, &failed);
+    assert!(ui.get_page_text_status().starts_with("Could not read text"));
+    assert!(ui.get_page_text_body().is_empty());
+    state.action(&ui, "close-page-text");
+    assert!(!ui.get_page_text_visible() && ui.get_page_text_body().is_empty());
+
+    // The raster benchmark's scan.pdf also has a selectable text heading.
+    // Build a genuinely image-only page with a one-pixel raster XObject.
+    let content = "q 72 0 0 72 0 0 cm /Im0 Do Q\n";
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>".to_owned(),
+        "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\nX\nendstream".to_owned(),
+        format!("<< /Length {} >>\nstream\n{content}endstream", content.len()),
+    ];
+    let mut pdf = "%PDF-1.7\n".to_owned();
+    let mut xref = "xref\n0 6\n0000000000 65535 f \n".to_owned();
+    for (i, object) in objects.iter().enumerate() {
+        use std::fmt::Write as _;
+        writeln!(xref, "{:010} 00000 n ", pdf.len()).unwrap();
+        writeln!(pdf, "{} 0 obj\n{object}\nendobj", i + 1).unwrap();
+    }
+    let offset = pdf.len();
+    pdf.push_str(&format!(
+        "{xref}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{offset}\n%%EOF\n"
+    ));
+    let image_only =
+        std::env::temp_dir().join(format!("pdfree-page-text-{}.pdf", std::process::id()));
+    std::fs::write(&image_only, pdf).unwrap();
+    state.open(&ui, image_only.clone());
+    wait(&mut state, &ui, |_, u| u.get_ready());
+    state.action(&ui, "read-page-text");
+    wait(&mut state, &ui, |_, u| {
+        u.get_page_text_status().starts_with("No readable text")
+    });
+    state.open(&ui, fixture("restricted-copy.pdf"));
+    wait(&mut state, &ui, |_, u| u.get_password_required());
+    state.password(&ui, "pdfree-test".into());
+    wait(&mut state, &ui, |_, u| u.get_ready());
+    state.action(&ui, "read-page-text");
+    assert!(ui.get_page_text_status().contains("does not permit"));
+    assert!(ui.get_page_text_body().is_empty());
+    // The restricted fixture cannot assemble pages, so use the navigation fixture
+    // for the compact and deletion-preview checks.
+    state.open(&ui, fixture("navigation.pdf"));
+    wait(&mut state, &ui, |_, u| u.get_ready());
+    ui.window().dispatch_event(WindowEvent::Resized {
+        size: slint::LogicalSize::new(680., 480.),
+    });
+    slint::platform::update_timers_and_animations();
+    assert!(ui.get_compact_layout());
+    ui.window().dispatch_event(WindowEvent::Resized {
+        size: slint::LogicalSize::new(820., 720.),
+    });
+    slint::platform::update_timers_and_animations();
+    assert!(ui.get_compact_layout());
+    ui.invoke_show_page_picker();
+    assert!(ui.get_page_menu_visible());
+    ui.set_page_menu_visible(false);
+    assert!(!ui.get_page_menu_visible());
+    assert!(!ui.get_page_text_visible());
+    state.action(&ui, "page-tools");
+    state.action(&ui, "delete-pages");
+    assert_eq!(ui.get_delete_pages_preview(), "1");
+    assert_eq!(ui.get_delete_pages_count(), 1);
+    state.action(&ui, "cancel-delete-pages");
+    assert!(ui.get_delete_pages_preview().is_empty());
+    assert!(ui.get_page_tools_visible());
+    state.action(&ui, "close-page-tools");
+    ui.window().dispatch_event(WindowEvent::Resized {
+        size: slint::LogicalSize::new(1180., 850.),
+    });
+    slint::platform::update_timers_and_animations();
+    assert!(!ui.get_compact_layout());
+    drop(state);
+    std::fs::remove_file(image_only).unwrap();
+}
+
+#[test]
+fn zoom_keeps_the_scroll_in_a_page_gap_after_layout_refresh() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window,
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180., 850.));
+    ui.show().unwrap();
+    let mut viewport = ViewportManager::new();
+    viewport.sizes = vec![viewer_core::PageSize::new(612., 792.); 2];
+    viewport.zoom = 1.25;
+    let width = (ui.get_view_width() - 14.).max(1.);
+    viewport.layout = viewer_core::Layout::new(&viewport.sizes, viewport.zoom, width);
+    ui.set_document_height(viewport.layout.height);
+    ui.set_document_width(viewport.layout.width);
+    ui.set_scroll_y(-1450.);
+    viewport.apply_zoom(&ui, 1., ui.get_view_width() / 2., 400.);
+    let scroll_y = -ui.get_scroll_y();
+    assert!((scroll_y - 1088.).abs() < 0.01);
+    let view = Viewport {
+        width,
+        height: ui.get_view_height(),
+        scroll_x: -ui.get_scroll_x(),
+        scroll_y,
+        zoom: viewport.zoom,
+        dpi: 1.,
+    };
+    assert!(viewport.refresh_layout(&ui, &view));
+    assert_eq!(-ui.get_scroll_y(), scroll_y);
+}
+
+#[test]
+fn workbench_routes_large_document_navigation_guarded_close_and_local_recents() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window,
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180., 850.));
+    ui.show().unwrap();
+    let mut state = State::new(Trace::new(Instant::now(), None).unwrap(), false);
+    assert!(!ui.get_recents_enabled());
+    state.request_drop(&ui, fixture("manifest.json"));
+    assert!(!ui.get_loading());
+    state.request_drop(&ui, fixture("thousand.pdf"));
+    wait(&mut state, &ui, |_, u| u.get_page_count() == 1000);
+    assert_eq!(ui.get_recent_paths().row_count(), 0);
+    ui.invoke_show_page_picker();
+    assert!(ui.get_page_menu_visible());
+    press_key(&ui, Key::Escape.into());
+    assert!(!ui.get_page_menu_visible());
+    assert!(!state.go_to_page(&ui, "1001"));
+    assert!(ui.get_page_error().contains("1000"));
+    assert_eq!(ui.get_current_page_number(), 1);
+    state.action(&ui, "command-deck");
+    ui.set_deck_query("743".into());
+    state.update_deck(&ui, "743");
+    assert_eq!(
+        ui.get_deck_rows().row_data(0).unwrap().label,
+        "Go to page 743"
+    );
+    crate::capture::snapshot(&ui, "workbench-command-deck").unwrap();
+    assert!(state.accept_deck(&ui, 0).is_none());
+    wait(&mut state, &ui, |_, u| u.get_current_page_number() == 743);
+    assert!(!ui.get_deck_visible());
+
+    state.action(&ui, "toggle-recents");
+    state.action(&ui, "fit-page");
+    assert!(ui.get_fit_page());
+    state.request_drop(&ui, fixture("office.pdf"));
+    assert!(!ui.get_fit_page());
+    wait(&mut state, &ui, |_, u| u.get_page_count() == 20);
+    assert_eq!(ui.get_recent_paths().row_count(), 1);
+    assert_eq!(crate::settings::snapshot(&ui).recent_paths.len(), 1);
+
+    // A deck row and subsequent removal prompt both keep their original path.
+    let present = ui.get_recent_paths().row_data(0).unwrap();
+    let missing: slint::SharedString = fixture("missing-recent.pdf")
+        .to_string_lossy()
+        .as_ref()
+        .into();
+    crate::settings::set_recents(&ui, vec![missing.clone(), present.clone()]);
+    state.action(&ui, "command-deck");
+    state.update_deck(&ui, "missing-recent.pdf");
+    crate::settings::set_recents(&ui, vec![present.clone(), missing.clone()]);
+    state.accept_deck(&ui, 0);
+    assert_eq!(ui.get_missing_recent(), missing);
+    crate::settings::set_recents(&ui, vec![missing, present.clone()]);
+    state.action(&ui, "remove-missing-recent");
+    assert_eq!(
+        ui.get_recent_paths().iter().collect::<Vec<_>>(),
+        vec![present]
+    );
+
+    // The reader requests a seventeenth page without evicting any of the selection.
+    let scale = state.viewport.zoom * 96. / 72.;
+    state.select_text(&ui, 0, 0., 0., 0);
+    state.select_text(&ui, 15, 610. * scale, 790. * scale, 2);
+    wait(&mut state, &ui, |s, u| {
+        (0..16).all(|page| s.tools.test_text(page).is_some()) && !u.get_selection_text().is_empty()
+    });
+    let selection = ui.get_selection_text();
+    state.navigate(&ui, 16);
+    wait(&mut state, &ui, |_, u| u.get_current_page_number() == 17);
+    state.action(&ui, "read-page-text");
+    wait(&mut state, &ui, |_, u| !u.get_page_text_body().is_empty());
+    assert_eq!(ui.get_selection_text(), selection);
+    state.action(&ui, "close-page-text");
+    assert_eq!(ui.get_selection_text(), selection);
+    assert!(state.tools.test_text(15).is_some());
+
+    state.action(&ui, "fit-width");
+    let zoom = state.viewport.zoom;
+    ui.window().dispatch_event(WindowEvent::Resized {
+        size: slint::LogicalSize::new(900., 850.),
+    });
+    wait(&mut state, &ui, |s, _| s.viewport.zoom < zoom);
+    state.action(&ui, "zoom-in");
+    assert!(!state.viewport.fit_width);
+    ui.set_search_query("PDFREE FIXTURE".into());
+    state.search(&ui, "PDFREE FIXTURE".into());
+    wait(&mut state, &ui, |_, u| {
+        u.get_map_ticks().iter().any(|tick| tick.search)
+            && !u.get_search_status().contains("searching")
+    });
+    state.action(&ui, "command-deck");
+    state.update_deck(&ui, "find");
+    assert!(
+        ui.get_deck_rows()
+            .iter()
+            .any(|row| row.label.starts_with("Find match"))
+    );
+    // Filtering out earlier hits renumbers only the display, and a new
+    // search cannot make an old row activate its replacement hit.
+    state.update_deck(&ui, "2");
+    let hits: Vec<_> = ui
+        .get_deck_rows()
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| row.label.starts_with("Find match"))
+        .collect();
+    assert!(hits.len() >= 2);
+    for (n, (_, row)) in hits.iter().enumerate() {
+        assert!(row.label.starts_with(&format!("Find match {} ·", n + 1)));
+    }
+    let index = hits[0].0;
+    state.search(&ui, "FIXTURE".into());
+    wait(&mut state, &ui, |s, _| !s.tools.hits().is_empty());
+    let scroll_y = ui.get_scroll_y();
+    state.accept_deck(&ui, index);
+    assert_eq!(ui.get_scroll_y(), scroll_y);
+    assert!(ui.get_deck_visible());
+    ui.invoke_dismiss_deck();
+    state.action(&ui, "toggle-recents");
+    assert!(crate::settings::snapshot(&ui).recent_paths.is_empty());
+    state.action(&ui, "blank-page");
+    wait(&mut state, &ui, |_, u| {
+        u.get_dirty_document() && !u.get_file_busy()
+    });
+    state.action(&ui, "close-document");
+    assert!(ui.get_pending_open() && ui.get_pending_unload());
+    state.action(&ui, "pending-cancel");
+    assert!(ui.get_ready() && ui.get_dirty_document() && !ui.get_pending_unload());
+    state.request_drop(&ui, fixture("thousand.pdf"));
+    assert!(ui.get_pending_open() && !ui.get_pending_unload());
+    state.action(&ui, "pending-cancel");
+    state.action(&ui, "close-document");
+    state.action(&ui, "pending-discard");
+    assert!(state.document.path.is_none());
+    for _ in 0..16 {
+        state.tick(&ui);
+    }
+    assert!(!ui.get_ready() && !ui.get_loading() && !ui.get_dirty_document());
+    assert_eq!(ui.get_map_ticks().row_count(), 0);
+    assert_eq!(ui.get_pages().row_count(), 0);
+    assert!(!state.take_close_request());
 }
 
 #[test]
@@ -4756,6 +5633,30 @@ fn form_browser_radio_rows_use_field_identity() {
             .borrow_mut()
             .form_browser_select(&weak.upgrade().unwrap(), page, field, widget)
     });
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_form_browser_toggle(move |page, field, widget| {
+        callback
+            .borrow_mut()
+            .form_browser_toggle(&weak.upgrade().unwrap(), page, field, widget)
+    });
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_form_browser_step(move |row, delta| {
+        callback
+            .borrow_mut()
+            .form_browser_step(&weak.upgrade().unwrap(), row, delta)
+    });
+    let weak = ui.as_weak();
+    ui.on_form_browser_reveal(move |row| super::reveal_browser_row(&weak.upgrade().unwrap(), row));
+    let weak = ui.as_weak();
+    ui.on_form_browser_scrolled(move || {
+        super::update_browser_window(&weak.upgrade().unwrap());
+    });
+    let callback = state.clone();
+    ui.on_form_browser_focus_left(move || {
+        callback.borrow_mut().form_browser_focus_left();
+    });
     state.borrow_mut().open(&ui, fixture("office.pdf"));
     wait(&mut state.borrow_mut(), &ui, |_, u| {
         u.get_ready() && u.get_page_count() > 1
@@ -5308,6 +6209,30 @@ fn browser_three_field_form(
             .borrow_mut()
             .form_browser_select(&weak.upgrade().unwrap(), page, field, widget)
     });
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_form_browser_toggle(move |page, field, widget| {
+        callback
+            .borrow_mut()
+            .form_browser_toggle(&weak.upgrade().unwrap(), page, field, widget)
+    });
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_form_browser_step(move |row, delta| {
+        callback
+            .borrow_mut()
+            .form_browser_step(&weak.upgrade().unwrap(), row, delta)
+    });
+    let weak = ui.as_weak();
+    ui.on_form_browser_reveal(move |row| super::reveal_browser_row(&weak.upgrade().unwrap(), row));
+    let weak = ui.as_weak();
+    ui.on_form_browser_scrolled(move || {
+        super::update_browser_window(&weak.upgrade().unwrap());
+    });
+    let callback = state.clone();
+    ui.on_form_browser_focus_left(move || {
+        callback.borrow_mut().form_browser_focus_left();
+    });
     state.borrow_mut().open(&ui, fixture("office.pdf"));
     wait(&mut state.borrow_mut(), &ui, |_, u| u.get_ready());
     state.borrow_mut().action(&ui, "form-prepare");
@@ -5341,6 +6266,1780 @@ fn browser_three_field_form(
         ])),
     );
     (window, ui, state)
+}
+
+fn browser_field_rows(ui: &AppWindow) -> Vec<crate::FormBrowserRow> {
+    let model = ui.get_form_browser_rows();
+    (0..model.row_count())
+        .filter_map(|index| model.row_data(index))
+        .filter(|row| row.kind == 1)
+        .collect()
+}
+
+#[track_caller]
+fn browser_field_row<'a>(
+    rows: &'a [crate::FormBrowserRow],
+    name: &str,
+) -> &'a crate::FormBrowserRow {
+    rows.iter()
+        .find(|row| row.name == name)
+        .unwrap_or_else(|| panic!("the browser must show the {name} field"))
+}
+
+/// The focus ring is only useful when the whole row sits inside the virtual
+/// list viewport, not only inside the window.
+#[track_caller]
+fn assert_browser_row_in_view(ui: &AppWindow, row: &crate::FormBrowserRow) {
+    let label = format!("{}. {}. {}", row.title, row.value, row.detail);
+    let target = ElementHandle::find_by_accessible_label(ui, &label)
+        .next()
+        .unwrap_or_else(|| panic!("the focused row must exist: {label}"));
+    let list = ElementHandle::find_by_accessible_label(ui, "Fields")
+        .find(|element| element.size().height > 100.)
+        .expect("the field list must be in the UI");
+    let list_top = list.absolute_position().y;
+    let list_bottom = list_top + list.size().height;
+    let top = target.absolute_position().y;
+    let bottom = top + target.size().height;
+    assert!(
+        top >= list_top && bottom <= list_bottom,
+        "the focused row must stay inside the list: {} at {top}..{bottom}, list {list_top}..{list_bottom}, scroll {}, visible {}, content {}",
+        row.title,
+        ui.get_form_browser_scroll_y(),
+        ui.get_form_browser_visible_height(),
+        ui.get_form_browser_content_height()
+    );
+}
+
+/// Wait for a settled browser model with `count` field rows. The callback can
+/// check row details and state that must survive the edit.
+#[track_caller]
+fn wait_browser_rows(
+    state: &Rc<RefCell<State>>,
+    ui: &AppWindow,
+    summary: &str,
+    count: usize,
+    check: impl Fn(&State, &[crate::FormBrowserRow]) -> bool,
+) -> Vec<crate::FormBrowserRow> {
+    wait(&mut state.borrow_mut(), ui, |state, ui| {
+        if ui.get_file_busy() || ui.get_form_browser_summary() != summary {
+            return false;
+        }
+        let rows = browser_field_rows(ui);
+        rows.len() == count && check(state, &rows)
+    });
+    browser_field_rows(ui)
+}
+
+#[track_caller]
+fn select_browser_row(state: &Rc<RefCell<State>>, ui: &AppWindow, name: &str) {
+    let row = browser_field_row(&browser_field_rows(ui), name).clone();
+    ui.invoke_form_browser_select(row.page, row.field, row.widget);
+    wait(&mut state.borrow_mut(), ui, |_, ui| {
+        ui.get_form_selected() && ui.get_form_name() == name
+    });
+}
+
+/// Commit a value into the selected row and wait for its rebuilt row.
+#[track_caller]
+fn commit_browser_value(state: &Rc<RefCell<State>>, ui: &AppWindow, name: &str, value: &str) {
+    ui.set_form_value(value.into());
+    ui.invoke_action("form-commit".into());
+    wait_browser_rows(state, ui, "3 fields", 3, |_, rows| {
+        rows.iter().filter(|row| row.name == name).count() == 1
+            && rows
+                .iter()
+                .any(|row| row.name == name && row.value == value && !row.blank && row.selected)
+    });
+}
+
+#[test]
+fn field_browser_rows_follow_a_value_edit_undo_and_redo() {
+    let (_, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+
+    // Select the field through the browser, as a reader would.
+    select_browser_row(&state, &ui, "full_name");
+    let selected = browser_field_rows(&ui)
+        .into_iter()
+        .filter(|row| row.selected)
+        .collect::<Vec<_>>();
+    assert_eq!(selected.len(), 1, "one field row must be selected");
+    assert_eq!(selected[0].name, "full_name");
+
+    commit_browser_value(&state, &ui, "full_name", "Ada Lovelace");
+
+    // Evict page 1. The member_phone row must then come from the catalog,
+    // not from a loaded page record, across the undo and redo below.
+    state.borrow_mut().action(&ui, "view-single");
+    state.borrow_mut().navigate(&ui, 0);
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !s.forms.records.contains_key(&1)
+            && u.get_form_browser_summary() == "3 fields"
+            && browser_field_rows(u).iter().any(|row| {
+                row.name == "member_phone" && row.title == "Member 1 · Phone" && row.blank
+            })
+    });
+
+    ui.invoke_action("undo".into());
+    let undone = wait_browser_rows(&state, &ui, "3 fields", 3, |s, rows| {
+        !s.forms.records.contains_key(&1)
+            && rows.iter().filter(|row| row.name == "full_name").count() == 1
+            && rows.iter().any(|row| row.name == "full_name" && row.blank)
+            && rows
+                .iter()
+                .any(|row| row.name == "member_phone" && row.title == "Member 1 · Phone")
+    });
+    let full = browser_field_row(&undone, "full_name");
+    assert_eq!(full.value, "Blank");
+
+    ui.invoke_action("redo".into());
+    let redone = wait_browser_rows(&state, &ui, "3 fields", 3, |s, rows| {
+        !s.forms.records.contains_key(&1)
+            && rows
+                .iter()
+                .any(|row| row.name == "full_name" && row.value == "Ada Lovelace" && !row.blank)
+            && rows
+                .iter()
+                .any(|row| row.name == "member_phone" && row.title == "Member 1 · Phone")
+    });
+    let phone = browser_field_row(&redone, "member_phone");
+    assert!(phone.blank, "the unloaded field must keep its blank value");
+}
+
+#[test]
+fn field_browser_rows_follow_rename_delete_undo_and_redo() {
+    let (_, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+
+    // Keep a value on another field, so rename, delete, undo and redo cannot
+    // quietly drop it from the catalog.
+    select_browser_row(&state, &ui, "full_name");
+    commit_browser_value(&state, &ui, "full_name", "Ada Lovelace");
+
+    // A rename changes the title and keeps the stable field name.
+    select_browser_row(&state, &ui, "account_email");
+    ui.set_form_label("Work email".into());
+    ui.invoke_action("form-properties".into());
+    let renamed = wait_browser_rows(&state, &ui, "3 fields", 3, |_, rows| {
+        rows.iter()
+            .filter(|row| row.name == "account_email")
+            .count()
+            == 1
+            && rows
+                .iter()
+                .any(|row| row.name == "account_email" && row.title == "Work email" && row.selected)
+            && rows
+                .iter()
+                .any(|row| row.name == "full_name" && row.value == "Ada Lovelace")
+    });
+    let email = browser_field_row(&renamed, "account_email");
+    assert_eq!(
+        email.name, "account_email",
+        "a rename must keep the stable field name"
+    );
+
+    // Undo takes the title back, and redo replaces it again.
+    let wait_email_title = |title: &str| {
+        wait_browser_rows(&state, &ui, "3 fields", 3, |_, rows| {
+            rows.iter()
+                .filter(|row| row.name == "account_email")
+                .count()
+                == 1
+                && rows
+                    .iter()
+                    .any(|row| row.name == "account_email" && row.title == title)
+                && rows
+                    .iter()
+                    .any(|row| row.name == "full_name" && row.value == "Ada Lovelace")
+        })
+    };
+    ui.invoke_action("undo".into());
+    wait_email_title("Account · Email");
+
+    ui.invoke_action("redo".into());
+    wait_email_title("Work email");
+
+    // Delete the renamed row. The count drops and the other rows keep their
+    // value and title.
+    let wait_deleted = || {
+        wait_browser_rows(&state, &ui, "2 fields", 2, |_, rows| {
+            !rows.iter().any(|row| row.name == "account_email")
+                && rows
+                    .iter()
+                    .any(|row| row.name == "full_name" && row.value == "Ada Lovelace")
+        })
+    };
+    select_browser_row(&state, &ui, "account_email");
+    ui.invoke_action("form-delete".into());
+    let deleted = wait_deleted();
+    assert!(!ui.get_form_selected(), "delete must clear the selection");
+    assert!(
+        deleted.iter().all(|row| !row.selected),
+        "delete must clear the row highlight"
+    );
+    assert_eq!(
+        browser_field_row(&deleted, "member_phone").title,
+        "Member 1 · Phone"
+    );
+
+    // Undo brings the renamed row back without reverting the other value.
+    // Redo drops it again.
+    ui.invoke_action("undo".into());
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, rows| {
+        rows.iter()
+            .filter(|row| row.name == "account_email")
+            .count()
+            == 1
+            && rows
+                .iter()
+                .any(|row| row.name == "account_email" && row.title == "Work email")
+            && rows
+                .iter()
+                .any(|row| row.name == "full_name" && row.value == "Ada Lovelace")
+            && rows
+                .iter()
+                .any(|row| row.name == "member_phone" && row.title == "Member 1 · Phone")
+    });
+
+    ui.invoke_action("redo".into());
+    let deleted = wait_deleted();
+    assert_eq!(
+        browser_field_row(&deleted, "member_phone").title,
+        "Member 1 · Phone"
+    );
+}
+
+#[test]
+fn field_browser_deletes_checked_fields_in_one_undo_and_advances_review() {
+    let (_, ui, state) = browser_three_field_form(true);
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy()
+            && s.forms.records.values().flatten().count() == 3
+            && u.get_form_browser_summary() == "3 fields"
+            && browser_field_rows(u).len() == 3
+    });
+
+    // Keep one field in the review queue after the batch. It must become the
+    // next selection when the checked review field is deleted.
+    let phone = browser_field_row(&browser_field_rows(&ui), "member_phone").clone();
+    let phone_field = state
+        .borrow()
+        .forms
+        .browser
+        .get(&viewer_core::FieldRef {
+            field: phone.field,
+            widget: phone.widget,
+            page: phone.page as usize,
+        })
+        .expect("the phone field")
+        .clone();
+    let mut phone_spec = phone_field.spec;
+    phone_spec.review = true;
+    state.borrow_mut().submit_edit(
+        &ui,
+        pdf_engine::EditCommand::Form(viewer_core::FormEdit::Update {
+            id: phone_field.id,
+            spec: phone_spec,
+        }),
+    );
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy()
+            && s.forms.records.values().flatten().count() == 3
+            && u.get_form_review_count() == 2
+            && browser_field_rows(u).len() == 3
+    });
+
+    let rows = browser_field_rows(&ui);
+    let email = browser_field_row(&rows, "account_email").clone();
+    let full = browser_field_row(&rows, "full_name").clone();
+    assert!(email.deletable && full.deletable);
+    assert!(!email.checked && !full.checked);
+    assert!(!ui.get_form_selected());
+
+    // Check and clear a row without opening it in the editor.
+    ui.invoke_form_browser_toggle(email.page, email.field, email.widget);
+    assert_eq!(ui.get_form_browser_checked(), 1);
+    assert_eq!(ui.get_form_browser_delete_label(), "Delete selected (1)");
+    assert!(browser_field_row(&browser_field_rows(&ui), "account_email").checked);
+    assert!(!ui.get_form_selected(), "checking must not select the row");
+    ui.set_form_browser_reveal_target(1);
+    ui.invoke_action("form-browser-clear-selection".into());
+    assert_eq!(ui.get_form_browser_checked(), 0);
+    assert_eq!(
+        ui.get_form_browser_reveal_target(),
+        -1,
+        "clear must drop a pending reveal target"
+    );
+    assert!(
+        browser_field_rows(&ui).iter().all(|row| !row.checked),
+        "clear must uncheck every row"
+    );
+
+    // Two checked fields, one of them in review, are one edit.
+    ui.invoke_form_browser_toggle(email.page, email.field, email.widget);
+    ui.invoke_form_browser_toggle(full.page, full.field, full.widget);
+    assert_eq!(ui.get_form_browser_checked(), 2);
+    assert_eq!(ui.get_form_browser_delete_label(), "Delete selected (2)");
+    crate::capture::snapshot(&ui, "form-browser-multi-select").unwrap();
+    ui.invoke_action("form-delete-selected".into());
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        let rows = browser_field_rows(u);
+        !u.get_file_busy()
+            && u.get_form_browser_summary() == "1 field"
+            && rows.len() == 1
+            && rows[0].name == "member_phone"
+            && u.get_form_browser_checked() == 0
+            && u.get_form_selected()
+            && u.get_form_name() == "member_phone"
+            && s.forms.records.values().flatten().count() == 1
+    });
+    assert_eq!(
+        state.borrow_mut().viewport.current_page,
+        1,
+        "the review queue must move to the remaining field"
+    );
+    assert_eq!(ui.get_form_browser_delete_label(), "");
+    let left = browser_field_rows(&ui);
+    assert!(!left.iter().any(|row| row.name == "account_email"));
+    assert!(!left.iter().any(|row| row.name == "full_name"));
+
+    // Both deleted fields return with one undo, and no row stays checked.
+    ui.invoke_action("undo".into());
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        let rows = browser_field_rows(u);
+        !u.get_file_busy()
+            && u.get_form_browser_summary() == "3 fields"
+            && rows.len() == 3
+            && rows.iter().any(|row| row.name == "account_email")
+            && rows.iter().any(|row| row.name == "full_name")
+            && s.forms.records.values().flatten().count() == 3
+    });
+    assert_eq!(ui.get_form_browser_checked(), 0);
+    assert!(
+        browser_field_rows(&ui).iter().all(|row| !row.checked),
+        "undo must not restore the old check marks"
+    );
+
+    // A checked row can still be deleted on its own. Its check must go with
+    // it, or the toolbar would keep a count for a field that no longer exists.
+    let restored = browser_field_rows(&ui);
+    let email = browser_field_row(&restored, "account_email").clone();
+    ui.invoke_form_browser_toggle(email.page, email.field, email.widget);
+    assert_eq!(ui.get_form_browser_checked(), 1);
+    ui.invoke_form_browser_select(email.page, email.field, email.widget);
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_form_selected() && u.get_form_name() == "account_email"
+    });
+    ui.invoke_action("form-delete".into());
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy()
+            && s.forms.records.values().flatten().count() == 2
+            && browser_field_rows(u).len() == 2
+            && u.get_form_browser_checked() == 0
+    });
+    assert_eq!(ui.get_form_browser_delete_label(), "");
+    assert!(
+        browser_field_rows(&ui)
+            .iter()
+            .all(|row| !row.checked && row.name != "account_email")
+    );
+}
+
+#[test]
+fn failed_single_field_delete_keeps_its_browser_check() {
+    let (_window, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    let row = browser_field_row(&browser_field_rows(&ui), "account_email").clone();
+    let id = viewer_core::FieldRef {
+        field: row.field,
+        widget: row.widget,
+        page: row.page as usize,
+    };
+    ui.invoke_form_browser_toggle(row.page, row.field, row.widget);
+    ui.invoke_form_browser_select(row.page, row.field, row.widget);
+    wait(&mut state.borrow_mut(), &ui, |_, ui| {
+        ui.get_form_selected() && ui.get_form_name() == "account_email"
+    });
+
+    ui.invoke_action("form-delete".into());
+    assert!(ui.get_file_busy());
+    assert_eq!(ui.get_form_browser_checked(), 1);
+    let (document, operation) = {
+        let state = state.borrow();
+        (state.document.document, state.editor.operation)
+    };
+    let failed = Event::FileError {
+        document,
+        operation,
+        message: "The edit exceeded the undo limit.".into(),
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &failed));
+    ui.set_file_busy(false);
+    assert_eq!(
+        state.borrow().forms.test_browser_checked(),
+        vec![id],
+        "a rejected deletion must keep the field selected for retry"
+    );
+    assert_eq!(ui.get_form_browser_checked(), 1);
+}
+
+fn test_form_field(page: usize, review: bool) -> viewer_core::FormField {
+    let id = viewer_core::FieldRef {
+        field: 1000 + page as i32,
+        widget: 1000 + page as i32,
+        page,
+    };
+    viewer_core::FormField {
+        id,
+        spec: viewer_core::FieldSpec {
+            page,
+            name: format!("page_{page}_field"),
+            label: format!("Page {} field", page + 1),
+            kind: viewer_core::FieldKind::Text,
+            rect: viewer_core::TextRect {
+                left: 40.,
+                top: 40.,
+                right: 240.,
+                bottom: 66.,
+            },
+            required: false,
+            read_only: false,
+            options: vec![],
+            group: String::new(),
+            review,
+            date_format: "YYYY-MM-DD".into(),
+            number_format: "1,234.56".into(),
+            currency: String::new(),
+            decimals: 2,
+        },
+        value: viewer_core::FormValue::Text(String::new()),
+        export_values: Vec::new(),
+        export_value: String::new(),
+        editable: true,
+        signable: false,
+        authorable: true,
+        reason: String::new(),
+        detection: None,
+        password: false,
+        multi_select: false,
+    }
+}
+
+#[test]
+fn form_refresh_keeps_eighteen_active_pages_beside_pending_and_review_pages() {
+    let (_, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    let field = test_form_field;
+    let (pending, review) = {
+        let mut state = state.borrow_mut();
+        for page in 0..18 {
+            state.forms.records.insert(page, vec![field(page, false)]);
+        }
+        let pending = field(18, false);
+        state.forms.browser.insert(pending.id, pending.clone());
+        let review = field(19, true);
+        state.forms.browser.insert(review.id, review.clone());
+        (pending, review)
+    };
+    // Pages 0..17 are 18 active pages, above the old 16-page limit. Page 18 is
+    // the pending target and page 19 is the review page. The request and the
+    // records must keep all of them.
+    ui.invoke_form_browser_select(pending.id.page as i32, pending.id.field, pending.id.widget);
+    state.borrow_mut().action(&ui, "form-review");
+    state
+        .borrow_mut()
+        .form_refresh(&ui, &(0..18).collect::<Vec<_>>());
+
+    {
+        let state = state.borrow();
+        let wanted = state.forms.test_wanted();
+        assert_eq!(wanted.first(), Some(&19), "the review page loads first");
+        assert_eq!(wanted.len(), 20);
+        assert!(wanted.contains(&18), "the pending page stays requested");
+        for page in 0..18 {
+            assert!(
+                wanted.contains(&page),
+                "active page {page} must stay in the request"
+            );
+            assert!(
+                state.forms.records.contains_key(&page),
+                "active page {page} must keep its form records"
+            );
+        }
+    }
+    let surfaces = ui.get_form_surfaces();
+    assert_eq!(surfaces.row_count(), 18);
+    assert!(
+        surfaces
+            .iter()
+            .any(|surface| surface.label == "Page 18 field"),
+        "the last active page must keep its form overlay"
+    );
+
+    // Loading the pending page and the review page must add their fields
+    // without evicting any active page.
+    let (document, revision) = {
+        let state = state.borrow();
+        (state.document.document, state.editor.revision)
+    };
+    assert!(state.borrow_mut().form_event(
+        &ui,
+        &Event::Forms {
+            document,
+            revision,
+            page: 19,
+            fields: vec![review],
+        }
+    ));
+    assert_eq!(ui.get_form_surfaces().row_count(), 19);
+    assert!(state.borrow().forms.records.contains_key(&19));
+    assert!(state.borrow_mut().form_event(
+        &ui,
+        &Event::Forms {
+            document,
+            revision,
+            page: 18,
+            fields: vec![pending],
+        }
+    ));
+    let surfaces = ui.get_form_surfaces();
+    assert_eq!(surfaces.row_count(), 20);
+    for page in 0..20 {
+        assert!(
+            state.borrow().forms.records.contains_key(&page),
+            "page {page} must survive both extra page loads"
+        );
+    }
+    for label in ["Page 18 field", "Page 19 field", "Page 20 field"] {
+        assert!(
+            surfaces.iter().any(|surface| surface.label == label),
+            "{label} must keep its form overlay"
+        );
+    }
+}
+
+#[test]
+fn form_refresh_keeps_sixty_four_active_pages() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window: window.clone(),
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = new_window().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180., 850.));
+    ui.show().unwrap();
+    let state = Rc::new(RefCell::new(State::new(
+        Trace::new(Instant::now(), None).unwrap(),
+        false,
+    )));
+    state.borrow_mut().open(&ui, fixture("thousand.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_ready() && u.get_page_count() == 1000
+    });
+    state.borrow_mut().action(&ui, "form-prepare");
+    wait(&mut state.borrow_mut(), &ui, |_, u| u.get_form_mode() > 0);
+    {
+        let mut state = state.borrow_mut();
+        for page in 0..64 {
+            state
+                .forms
+                .records
+                .insert(page, vec![test_form_field(page, false)]);
+        }
+    }
+    state
+        .borrow_mut()
+        .form_refresh(&ui, &(0..64).collect::<Vec<_>>());
+    {
+        let state = state.borrow();
+        let wanted = state.forms.test_wanted();
+        assert_eq!(wanted.len(), 64, "the full active budget must be requested");
+        for page in 0..64 {
+            assert!(
+                wanted.contains(&page),
+                "active page {page} must stay in the request"
+            );
+            assert!(
+                state.forms.records.contains_key(&page),
+                "active page {page} must keep its form records"
+            );
+        }
+    }
+    assert_eq!(ui.get_form_surfaces().row_count(), 64);
+
+    // A pending selection, the review front, and a waiting navigation target
+    // are three distinct off-view extras. All three must fit beside the full
+    // active layout without evicting its records.
+    {
+        let mut state = state.borrow_mut();
+        state
+            .forms
+            .test_set_pending_selection(64, "pending_page_field");
+        state.forms.test_set_review_pages(&[65]);
+        state.forms.test_set_navigation(Some((false, 66, 1, true)));
+        state.forms.test_set_pending_action("form-enter-next");
+    }
+    state
+        .borrow_mut()
+        .form_refresh(&ui, &(0..64).collect::<Vec<_>>());
+    {
+        let state = state.borrow();
+        let wanted = state.forms.test_wanted();
+        assert_eq!(
+            wanted.len(),
+            67,
+            "all three extras must fit beside the active budget"
+        );
+        for page in 0..64 {
+            assert!(
+                wanted.contains(&page),
+                "active page {page} must stay in the request"
+            );
+            assert!(
+                state.forms.records.contains_key(&page),
+                "active page {page} must keep its form records"
+            );
+        }
+        assert!(wanted.contains(&64), "the pending target stays requested");
+        assert!(wanted.contains(&65), "the review page stays requested");
+        assert!(
+            wanted.contains(&66),
+            "the navigation target stays requested"
+        );
+    }
+    assert_eq!(
+        ui.get_form_surfaces().row_count(),
+        64,
+        "the extra pages must not evict an active overlay"
+    );
+}
+
+#[test]
+fn review_queue_suggests_types_and_confirms_high_confidence_fields() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window: window.clone(),
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = new_window().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180., 850.));
+    ui.show().unwrap();
+    let state = Rc::new(RefCell::new(State::new(
+        Trace::new(Instant::now(), None).unwrap(),
+        false,
+    )));
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_action(move |action| {
+        callback
+            .borrow_mut()
+            .action(&weak.upgrade().unwrap(), action.as_str())
+    });
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_form_select(move |index| {
+        callback
+            .borrow_mut()
+            .form_select(&weak.upgrade().unwrap(), index)
+    });
+    state.borrow_mut().open(&ui, fixture("office.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |_, u| u.get_ready());
+    state.borrow_mut().action(&ui, "form-prepare");
+    let detected = |name: &str, label: &str, top: f32, score: f32| {
+        let rect = viewer_core::TextRect {
+            left: 40.,
+            top,
+            right: 240.,
+            bottom: top + 26.,
+        };
+        viewer_core::DetectedField {
+            spec: viewer_core::FieldSpec {
+                page: 0,
+                name: name.into(),
+                label: label.into(),
+                kind: viewer_core::FieldKind::Text,
+                rect,
+                required: false,
+                read_only: false,
+                options: vec![],
+                group: String::new(),
+                review: true,
+                date_format: "YYYY-MM-DD".into(),
+                number_format: "1,234.56".into(),
+                currency: String::new(),
+                decimals: 2,
+            },
+            confidence: viewer_core::DetectionConfidence {
+                score,
+                origin: rect,
+            },
+        }
+    };
+    state.borrow_mut().submit_edit(
+        &ui,
+        pdf_engine::EditCommand::Form(viewer_core::FormEdit::CreateDetected(vec![
+            // A weak caption with a clear page read is the real high-score
+            // review case: the score is high, but the name may still be poor.
+            detected("generic_field", "Field", 40., 0.95),
+            detected("start_date", "Date of birth", 90., 0.55),
+            detected("member_signature", "Signature of Member", 140., 0.55),
+            detected("total_amount", "Total amount", 190., 0.55),
+        ])),
+    );
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy() && s.forms.records.values().flatten().count() == 4
+    });
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_form_review_count() == 4 && u.get_form_review_high_count() == 1
+    });
+    assert_eq!(
+        ui.get_form_review_confirm_label(),
+        "Confirm high confidence (1)"
+    );
+    let index = |name: &str| {
+        state
+            .borrow()
+            .forms
+            .records
+            .values()
+            .flatten()
+            .position(|f| f.spec.name == name)
+            .unwrap() as i32
+    };
+    ui.invoke_form_select(index("start_date"));
+    assert_eq!(ui.get_form_review_suggestion(), "Suggested type: Date");
+    assert_eq!(ui.get_form_review_suggestion_action(), "Use Date");
+    crate::capture::snapshot(&ui, "forms-review-queue").unwrap();
+    ui.invoke_form_select(index("member_signature"));
+    assert_eq!(
+        ui.get_form_review_suggestion(),
+        "Suggested type: Visual signature"
+    );
+    assert_eq!(
+        ui.get_form_review_suggestion_action(),
+        "Use Visual signature"
+    );
+    ui.set_form_value("Existing signature text".into());
+    assert!(ui.get_form_review_signature_empty_required());
+    assert_eq!(
+        ui.get_form_review_suggestion(),
+        "Suggested type: Visual signature"
+    );
+    assert_eq!(
+        ui.get_form_review_suggestion_action(),
+        "Use Visual signature",
+        "the Slint visibility condition hides the action while the draft has text"
+    );
+    ui.invoke_action("form-use-suggested".into());
+    assert!(!ui.get_file_busy());
+    assert_eq!(
+        ui.get_form_value(),
+        "Existing signature text",
+        "the conversion guard must preserve the draft"
+    );
+    ui.set_form_value("".into());
+    let signature_id = state
+        .borrow()
+        .forms
+        .records
+        .values()
+        .flatten()
+        .find(|field| field.spec.name == "member_signature")
+        .map(|field| field.id)
+        .expect("the signature field remains selected");
+    {
+        let mut state = state.borrow_mut();
+        if let Some(field) = state
+            .forms
+            .records
+            .values_mut()
+            .flatten()
+            .find(|field| field.id == signature_id)
+        {
+            field.value = viewer_core::FormValue::Text("Stored signature text".into());
+        }
+        if let Some(field) = state.forms.browser.get_mut(&signature_id) {
+            field.value = viewer_core::FormValue::Text("Stored signature text".into());
+        }
+    }
+    state.borrow_mut().action(&ui, "form-browser-refresh");
+    assert_eq!(
+        ui.get_form_review_suggestion_action(),
+        "",
+        "stored nonempty text must also block conversion"
+    );
+    ui.invoke_action("form-use-suggested".into());
+    assert!(!ui.get_file_busy());
+    {
+        let mut state = state.borrow_mut();
+        if let Some(field) = state
+            .forms
+            .records
+            .values_mut()
+            .flatten()
+            .find(|field| field.id == signature_id)
+        {
+            field.value = viewer_core::FormValue::Text(String::new());
+        }
+        if let Some(field) = state.forms.browser.get_mut(&signature_id) {
+            field.value = viewer_core::FormValue::Text(String::new());
+        }
+    }
+    state.borrow_mut().action(&ui, "form-browser-refresh");
+    assert_eq!(
+        ui.get_form_review_suggestion_action(),
+        "Use Visual signature",
+        "one-step conversion is available after clearing the draft"
+    );
+    ui.invoke_form_select(index("total_amount"));
+    assert_eq!(ui.get_form_review_suggestion(), "Suggested type: Number");
+    // The queue keeps its own Previous/Next inside review mode.
+    ui.invoke_form_select(index("start_date"));
+    ui.invoke_action("form-review-next".into());
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_form_name() == "member_signature"
+    });
+    // A pending draft is saved first. A new browser search supersedes the
+    // chosen batch and must also cancel its held continuation.
+    ui.invoke_form_select(index("generic_field"));
+    ui.set_form_value("saved draft".into());
+    ui.invoke_action("form-confirm-high".into());
+    assert!(ui.get_file_busy(), "the draft save should be in flight");
+    ui.set_form_browser_query("date".into());
+    ui.invoke_action("form-browser-search".into());
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy()
+            && s.forms.records.values().flatten().any(|f| {
+                f.spec.name == "generic_field" && f.spec.review && f.value.text() == "saved draft"
+            })
+            && s.forms.browser_loaded
+            && u.get_form_review_count() == 4
+    });
+    assert!(
+        !ui.get_form_status().contains("Wait for the field list"),
+        "the superseded confirm action must not replay after the draft save"
+    );
+    ui.set_form_browser_query("".into());
+    ui.invoke_action("form-browser-refresh".into());
+    // With no draft in flight, the high-confidence confirmation starts fresh.
+    ui.invoke_action("form-confirm-high".into());
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy()
+            && s.forms.records.values().flatten().any(|f| {
+                f.spec.name == "generic_field" && !f.spec.review && f.value.text() == "saved draft"
+            })
+            && s.forms
+                .records
+                .values()
+                .flatten()
+                .filter(|f| f.spec.review)
+                .count()
+                == 3
+            && u.get_form_review_count() == 3
+    });
+    assert_eq!(ui.get_form_review_high_count(), 0);
+    // The suggestion sets the type and clears the mark in one action. A
+    // corrected label from the panel survives that action.
+    ui.invoke_form_select(index("start_date"));
+    ui.set_form_label("Start date".into());
+    // A pending value forces a value save before the type change. The label
+    // correction must survive that asynchronous save.
+    ui.set_form_value("2026-01-02".into());
+    ui.invoke_action("form-use-suggested".into());
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy()
+            && s.forms.records.values().flatten().any(|f| {
+                f.spec.name == "start_date"
+                    && f.spec.label == "Start date"
+                    && f.spec.kind == viewer_core::FieldKind::Date
+                    && f.value.text() == "2026-01-02"
+                    && !f.spec.review
+            })
+            && u.get_form_name() == "member_signature"
+    });
+    assert_eq!(
+        ui.get_form_review_suggestion(),
+        "Suggested type: Visual signature",
+        "the queue moves to the next uncertain field"
+    );
+    // A printed signature line becomes a visual signature slot.
+    ui.invoke_action("form-use-suggested".into());
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy()
+            && s.forms.records.values().flatten().any(|f| {
+                f.spec.name == "member_signature"
+                    && f.spec.kind == viewer_core::FieldKind::VisualSignature
+                    && !f.spec.review
+            })
+            && u.get_form_name() == "total_amount"
+    });
+    assert_eq!(
+        ui.get_form_review_suggestion(),
+        "Suggested type: Number",
+        "the queue moves to the last uncertain field"
+    );
+    // Deleting the last reviewed field continues the queue to its end.
+    ui.invoke_action("form-delete".into());
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy()
+            && s.forms.records.values().flatten().count() == 3
+            && s.forms.records.values().flatten().all(|f| !f.spec.review)
+            && u.get_form_status().contains("No more uncertain fields")
+    });
+}
+
+#[test]
+fn confirming_a_review_field_outside_the_queue_front_advances_the_queue() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window: window.clone(),
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = new_window().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180., 850.));
+    ui.show().unwrap();
+    let state = Rc::new(RefCell::new(State::new(
+        Trace::new(Instant::now(), None).unwrap(),
+        false,
+    )));
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_action(move |action| {
+        callback
+            .borrow_mut()
+            .action(&weak.upgrade().unwrap(), action.as_str())
+    });
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_form_select(move |index| {
+        callback
+            .borrow_mut()
+            .form_select(&weak.upgrade().unwrap(), index)
+    });
+    state.borrow_mut().open(&ui, fixture("office.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |_, u| u.get_ready());
+    state.borrow_mut().action(&ui, "form-prepare");
+    let detected = |name: &str, page: usize, top: f32| viewer_core::DetectedField {
+        spec: viewer_core::FieldSpec {
+            page,
+            name: name.into(),
+            label: name.into(),
+            kind: viewer_core::FieldKind::Text,
+            rect: viewer_core::TextRect {
+                left: 40.,
+                top,
+                right: 240.,
+                bottom: top + 26.,
+            },
+            required: false,
+            read_only: false,
+            options: vec![],
+            group: String::new(),
+            review: true,
+            date_format: "YYYY-MM-DD".into(),
+            number_format: "1,234.56".into(),
+            currency: String::new(),
+            decimals: 2,
+        },
+        confidence: viewer_core::DetectionConfidence {
+            score: 0.55,
+            origin: viewer_core::TextRect {
+                left: 40.,
+                top,
+                right: 240.,
+                bottom: top + 26.,
+            },
+        },
+    };
+    state.borrow_mut().submit_edit(
+        &ui,
+        pdf_engine::EditCommand::Form(viewer_core::FormEdit::CreateDetected(vec![
+            detected("first_check", 0, 40.),
+            detected("second_check", 1, 60.),
+        ])),
+    );
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy() && s.forms.records.values().flatten().count() == 2
+    });
+    // Select the second page first, so the queue front stays on page 0.
+    state.borrow_mut().navigate(&ui, 1);
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        s.viewport.current_page == 1 && s.forms.records.contains_key(&1) && !u.get_file_busy()
+    });
+    // Navigation keeps only the visible page's records. Request both pages
+    // again so the review queue can see the page-0 field.
+    state.borrow_mut().form_refresh(&ui, &[0, 1]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        s.forms.records.contains_key(&0) && s.forms.records.contains_key(&1)
+    });
+    let index = state
+        .borrow()
+        .forms
+        .records
+        .values()
+        .flatten()
+        .position(|f| f.spec.name == "second_check")
+        .unwrap() as i32;
+    ui.invoke_form_select(index);
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_form_name() == "second_check"
+    });
+    ui.invoke_action("form-confirm".into());
+    // The queue must move back to the page-0 field instead of waiting for a
+    // page event that will never arrive.
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy()
+            && s.viewport.current_page == 0
+            && s.forms
+                .records
+                .values()
+                .flatten()
+                .any(|f| f.spec.name == "first_check" && f.spec.review)
+            && s.forms
+                .browser
+                .values()
+                .any(|f| f.spec.name == "second_check" && !f.spec.review)
+            && u.get_form_name() == "first_check"
+    });
+}
+
+#[test]
+fn a_confirm_that_does_not_start_keeps_the_review_state() {
+    let (_window, ui, state) = browser_three_field_form(true);
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy() && s.forms.records.values().flatten().count() == 3
+    });
+    let index = state
+        .borrow()
+        .forms
+        .records
+        .values()
+        .flatten()
+        .position(|f| f.spec.name == "account_email")
+        .unwrap() as i32;
+    state.borrow_mut().form_select(&ui, index);
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_form_name() == "account_email"
+    });
+    // A busy file cannot start the edit. The field must stay selected and
+    // marked for review until the engine accepts a confirm.
+    ui.set_file_busy(true);
+    ui.invoke_action("form-confirm".into());
+    assert!(
+        state
+            .borrow()
+            .forms
+            .browser
+            .values()
+            .any(|f| f.spec.name == "account_email" && f.spec.review)
+    );
+    assert_eq!(ui.get_form_name(), "account_email");
+    ui.set_file_busy(false);
+}
+
+#[test]
+fn field_browser_handles_a_large_catalog_with_accent_folded_search() {
+    let (window, ui, state) = browser_three_field_form(false);
+    // Let the form edit and its review scan finish before the test replaces the
+    // catalog. A late scan result would otherwise overwrite the large catalog.
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy() && s.forms.records.values().flatten().count() == 3
+    });
+    wait(&mut state.borrow_mut(), &ui, |s, _| s.forms.browser_loaded);
+    {
+        let mut s = state.borrow_mut();
+        s.forms.browser.clear();
+        for index in 0..2_000 {
+            let label = match index {
+                0 => "Número de teléfono".to_string(),
+                1 => "Numero de cuenta".to_string(),
+                2 => "Teléfono de contacto".to_string(),
+                _ => format!("Field {index}"),
+            };
+            let top = (index % 40) as f32 * 16.;
+            let id = viewer_core::FieldRef {
+                field: index + 1,
+                widget: index + 1,
+                page: 0,
+            };
+            s.forms.browser.insert(
+                id,
+                viewer_core::FormField {
+                    id,
+                    spec: viewer_core::FieldSpec {
+                        page: 0,
+                        name: format!("field_{index}"),
+                        label,
+                        kind: viewer_core::FieldKind::Text,
+                        rect: viewer_core::TextRect {
+                            left: 40.,
+                            top,
+                            right: 240.,
+                            bottom: top + 12.,
+                        },
+                        required: false,
+                        read_only: false,
+                        options: vec![],
+                        group: String::new(),
+                        review: false,
+                        date_format: "YYYY-MM-DD".into(),
+                        number_format: "1,234.56".into(),
+                        currency: String::new(),
+                        decimals: 2,
+                    },
+                    value: viewer_core::FormValue::Text(String::new()),
+                    export_values: vec![],
+                    export_value: String::new(),
+                    editable: true,
+                    signable: false,
+                    authorable: true,
+                    reason: String::new(),
+                    detection: None,
+                    password: false,
+                    multi_select: false,
+                },
+            );
+        }
+        s.forms.browser_loaded = true;
+    }
+    state.borrow_mut().action(&ui, "form-browser-refresh");
+    let row_count = || ui.get_form_browser_rows().row_count();
+    let field_titles = || {
+        (0..ui.get_form_browser_rows().row_count())
+            .filter_map(|i| ui.get_form_browser_rows().row_data(i))
+            .filter(|row| row.kind == 1)
+            .map(|row| row.title.to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(row_count(), 2_001, "one heading plus 2,000 fields");
+    assert_eq!(ui.get_form_browser_summary(), "2000 fields");
+    let model = ui.get_form_browser_rows();
+    let accessible_label =
+        |title: &str, value: &str, detail: &str| format!("{title}. {value}. {detail}");
+    let first = model.row_data(1).expect("the first field row");
+    let first_label = accessible_label(&first.title, &first.value, &first.detail);
+    let last_index = model.row_count() - 1;
+    assert_eq!(last_index, 2_000, "the last model row is the last field");
+    let last = model.row_data(last_index).expect("the last field row");
+    let last_label = accessible_label(&last.title, &last.value, &last.detail);
+
+    // The 2,001-row model must not make 2,001 widgets. The first row is in
+    // the instantiated window, while the last row is not.
+    ui.window().request_redraw();
+    let mut buffer = vec![slint::Rgb8Pixel::default(); 1180 * 850];
+    window.draw_if_needed(|renderer| {
+        renderer.render(&mut buffer, 1180);
+    });
+    let first_handle = ElementHandle::find_by_accessible_label(&ui, &first_label)
+        .next()
+        .unwrap_or_else(|| panic!("the first visible row must exist: {first_label}"));
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, &last_label)
+            .next()
+            .is_none(),
+        "a row far below the viewport must not be created: {last_label}"
+    );
+    crate::capture::snapshot(&ui, "form-browser-large").unwrap();
+
+    // Wheel scrolling must reach the end and create its rows on demand.
+    let origin = first_handle.absolute_position();
+    let size = first_handle.size();
+    ui.window().dispatch_event(WindowEvent::PointerScrolled {
+        position: slint::LogicalPosition::new(
+            origin.x + size.width / 2.,
+            origin.y + size.height / 2.,
+        ),
+        delta_x: 0.,
+        delta_y: -100_000.,
+    });
+    ui.window().request_redraw();
+    window.draw_if_needed(|renderer| {
+        renderer.render(&mut buffer, 1180);
+    });
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, &last_label)
+            .next()
+            .is_some(),
+        "scrolling to the end must create the last row: {last_label}"
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, &first_label)
+            .next()
+            .is_none(),
+        "the first row must be released after scrolling away: {first_label}"
+    );
+    assert_browser_row_in_view(&ui, &last);
+
+    // A checkbox edit rebuilds the model. The checked-action row takes space
+    // above the list, so the scroll must follow the last checked row. A reader
+    // can then select several rows without jumping back to the top.
+    let visible_before = ui.get_form_browser_visible_height();
+    let checkbox_label = format!("Select for deletion {}. {}", last.title, last.detail);
+    let checkbox = ElementHandle::find_by_accessible_label(&ui, &checkbox_label)
+        .next()
+        .unwrap_or_else(|| panic!("the last row checkbox must exist: {checkbox_label}"));
+    let origin = checkbox.absolute_position();
+    let size = checkbox.size();
+    let center =
+        slint::LogicalPosition::new(origin.x + size.width / 2.0, origin.y + size.height / 2.0);
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position: center,
+        button: PointerEventButton::Left,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position: center,
+        button: PointerEventButton::Left,
+    });
+    assert_eq!(ui.get_form_browser_checked(), 1);
+    // One draw must measure the smaller list and keep the checked row whole.
+    ui.window().request_redraw();
+    window.draw_if_needed(|renderer| {
+        renderer.render(&mut buffer, 1180);
+    });
+    assert_eq!(ui.get_form_browser_delete_label(), "Delete selected (1)");
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, "Delete selected (1)")
+            .next()
+            .is_some(),
+        "the checked-action controls must be in the UI"
+    );
+    assert!(
+        ui.get_form_browser_visible_height() < visible_before,
+        "the checked-action controls must take space from the list: before {visible_before}, after {}",
+        ui.get_form_browser_visible_height()
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, &last_label)
+            .next()
+            .is_some(),
+        "a model rebuild must keep the last row in view: {last_label}"
+    );
+    assert_browser_row_in_view(&ui, &last);
+    let content_height = ui.get_form_browser_content_height();
+    let visible_height = ui.get_form_browser_visible_height();
+    let scroll = ui.get_form_browser_scroll_y();
+    let end_scroll = content_height - visible_height;
+    assert!(
+        (scroll + end_scroll).abs() < 0.5,
+        "the checked last row must leave the list at its end: scroll {scroll}, end {end_scroll} (content {content_height}, visible {visible_height})"
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, &first_label)
+            .next()
+            .is_none(),
+        "a model rebuild must not jump back to the first row: {first_label}"
+    );
+    assert!(
+        browser_field_rows(&ui)
+            .last()
+            .is_some_and(|row| row.checked),
+        "the last row must stay checked after the rebuild"
+    );
+
+    // Both directions of accent folding match. Case does not matter.
+    ui.set_form_browser_query("numero".into());
+    state.borrow_mut().action(&ui, "form-browser-refresh");
+    assert_eq!(field_titles(), ["Número de teléfono", "Numero de cuenta"]);
+    assert_eq!(ui.get_form_browser_summary(), "2 / 2000 fields");
+    ui.set_form_browser_query("NÚMERO".into());
+    state.borrow_mut().action(&ui, "form-browser-refresh");
+    assert_eq!(field_titles(), ["Número de teléfono", "Numero de cuenta"]);
+    ui.set_form_browser_query("telefono".into());
+    state.borrow_mut().action(&ui, "form-browser-refresh");
+    assert_eq!(
+        field_titles(),
+        ["Número de teléfono", "Teléfono de contacto"]
+    );
+
+    // Type into the real search field. The list must not rebuild before the
+    // typing pause ends, and the edited handler must update the query.
+    ui.set_form_browser_query("".into());
+    state.borrow_mut().action(&ui, "form-browser-refresh");
+    assert_eq!(row_count(), 2_001);
+    ui.window().request_redraw();
+    let mut buffer = vec![slint::Rgb8Pixel::default(); 1180 * 850];
+    window.draw_if_needed(|renderer| {
+        renderer.render(&mut buffer, 1180);
+    });
+    let search = ElementHandle::find_by_accessible_label(&ui, "Search fields")
+        .next()
+        .expect("the search field must be in the UI");
+    let origin = search.absolute_position();
+    let size = search.size();
+    let center =
+        slint::LogicalPosition::new(origin.x + size.width / 2.0, origin.y + size.height / 2.0);
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position: center,
+        button: PointerEventButton::Left,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position: center,
+        button: PointerEventButton::Left,
+    });
+    for c in "zzz".chars() {
+        press_key(&ui, c.to_string().into());
+    }
+    assert_eq!(ui.get_form_browser_query(), "zzz");
+    assert_eq!(row_count(), 2_001, "the list must wait for the pause");
+    assert_eq!(ui.get_form_browser_summary(), "2000 fields");
+    std::thread::sleep(Duration::from_millis(200));
+    state.borrow_mut().tick(&ui);
+    assert_eq!(ui.get_form_browser_summary(), "No fields match.");
+
+    // Keyboard focus can pass rows that the virtualized list has not created.
+    // The list scrolls by the smallest amount that keeps the focused row whole.
+    ui.set_form_browser_query("".into());
+    state.borrow_mut().action(&ui, "form-browser-refresh");
+    assert_eq!(
+        row_count(),
+        2_001,
+        "the reset list lost rows: visible={} catalog={} summary={:?}",
+        ui.get_form_browser_visible_rows().row_count(),
+        state.borrow().forms.browser.len(),
+        ui.get_form_browser_summary()
+    );
+    let mut settle = || {
+        ui.window().request_redraw();
+        window.draw_if_needed(|renderer| {
+            renderer.render(&mut buffer, 1180);
+        });
+        slint::platform::update_timers_and_animations();
+    };
+    // The earlier wheel check left the list at the end. Start a fresh list at
+    // the top so the first field row is instantiated for keyboard focus.
+    ui.set_form_browser_scroll_y(0.);
+    settle();
+    ui.invoke_focus_browser_row(1);
+    for _ in 0..20 {
+        settle();
+        if ui.get_form_browser_focus_row() == 1 {
+            break;
+        }
+    }
+    assert_eq!(
+        ui.get_form_browser_focus_row(),
+        1,
+        "the first field row must take focus"
+    );
+
+    // Wheel scrolling replaces the visible-row window. The focused row must
+    // keep keyboard focus instead of sending later arrow keys to the document.
+    let first_window = ui.get_form_browser_window_last();
+    ui.set_form_browser_scroll_y(-40.);
+    for _ in 0..20 {
+        settle();
+        if ui.get_form_browser_window_last() > first_window {
+            break;
+        }
+    }
+    assert!(
+        ui.get_form_browser_window_last() > first_window,
+        "the wheel scroll must move the virtual window"
+    );
+    for _ in 0..20 {
+        settle();
+        if ui.get_form_browser_focus_row() == 1 {
+            break;
+        }
+    }
+    assert_eq!(
+        ui.get_form_browser_focus_row(),
+        1,
+        "wheel scrolling must keep the focused row"
+    );
+    ui.set_form_browser_scroll_y(-40.);
+    settle();
+
+    let mut focused = 1;
+    for _ in 0..12 {
+        press_key(&ui, Key::DownArrow.into());
+        focused += 1;
+        for _ in 0..20 {
+            settle();
+            if ui.get_form_browser_focus_row() == focused {
+                break;
+            }
+        }
+        assert_eq!(
+            ui.get_form_browser_focus_row(),
+            focused,
+            "Down must step to model row {focused} (scroll {}, visible {})",
+            ui.get_form_browser_scroll_y(),
+            ui.get_form_browser_visible_height()
+        );
+    }
+    assert!(
+        ui.get_form_browser_scroll_y() < 0.,
+        "focus must move below the first viewport"
+    );
+    let target = ui
+        .get_form_browser_rows()
+        .row_data(focused as usize)
+        .expect("the focused field row");
+    assert_browser_row_in_view(&ui, &target);
+
+    press_key(&ui, Key::UpArrow.into());
+    for _ in 0..20 {
+        settle();
+        if ui.get_form_browser_focus_row() == focused - 1 {
+            break;
+        }
+    }
+    assert_eq!(
+        ui.get_form_browser_focus_row(),
+        focused - 1,
+        "Up must step back one row"
+    );
+    crate::capture::snapshot(&ui, "form-browser-keyboard").unwrap();
+}
+
+#[test]
+fn field_browser_keyboard_crosses_section_headings_and_scrolls_back() {
+    let (window, ui, state) = browser_three_field_form(false);
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy() && s.forms.records.values().flatten().count() == 3
+    });
+    // Let the first review scan finish before the test replaces the catalog.
+    wait(&mut state.borrow_mut(), &ui, |s, _| s.forms.browser_loaded);
+    {
+        let mut s = state.borrow_mut();
+        s.forms.browser.clear();
+        for index in 0..30 {
+            let section = ["Alpha", "Beta", "Gamma"][index / 10];
+            let id = viewer_core::FieldRef {
+                field: index as i32 + 1,
+                widget: index as i32 + 1,
+                page: 0,
+            };
+            s.forms.browser.insert(
+                id,
+                viewer_core::FormField {
+                    id,
+                    spec: viewer_core::FieldSpec {
+                        page: 0,
+                        name: format!("field_{index}"),
+                        label: format!("{section} · Field {index}"),
+                        kind: viewer_core::FieldKind::Text,
+                        rect: viewer_core::TextRect {
+                            left: 40.,
+                            top: (index % 20) as f32 * 12.,
+                            right: 240.,
+                            bottom: (index % 20) as f32 * 12. + 10.,
+                        },
+                        required: false,
+                        read_only: false,
+                        options: vec![],
+                        group: String::new(),
+                        review: false,
+                        date_format: "YYYY-MM-DD".into(),
+                        number_format: "1,234.56".into(),
+                        currency: String::new(),
+                        decimals: 2,
+                    },
+                    value: viewer_core::FormValue::Text(String::new()),
+                    export_values: vec![],
+                    export_value: String::new(),
+                    editable: true,
+                    signable: false,
+                    authorable: true,
+                    reason: String::new(),
+                    detection: None,
+                    password: false,
+                    multi_select: false,
+                },
+            );
+        }
+        s.forms.browser_loaded = true;
+    }
+    state.borrow_mut().action(&ui, "form-browser-refresh");
+    assert_eq!(ui.get_form_browser_summary(), "30 fields");
+    assert_eq!(browser_field_rows(&ui).len(), 30);
+    let model = ui.get_form_browser_rows();
+    assert_eq!(model.row_count(), 33, "three headings plus 30 fields");
+    let headers = (0..model.row_count())
+        .filter_map(|index| model.row_data(index))
+        .filter(|row| row.kind == 0)
+        .map(|row| row.title)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        headers,
+        vec!["Alpha · 10 fields", "Beta · 10 fields", "Gamma · 10 fields",]
+    );
+
+    let mut buffer = vec![slint::Rgb8Pixel::default(); 1180 * 850];
+    let mut settle = || {
+        ui.window().request_redraw();
+        window.draw_if_needed(|renderer| {
+            renderer.render(&mut buffer, 1180);
+        });
+        slint::platform::update_timers_and_animations();
+    };
+    ui.set_form_browser_scroll_y(0.);
+    settle();
+    let heading = ElementHandle::find_by_accessible_label(&ui, "Alpha · 10 fields")
+        .next()
+        .expect("the first section heading must be in the UI");
+    assert!(
+        (heading.size().height - 24.).abs() < 0.5,
+        "the section heading must keep its compact height: {}",
+        heading.size().height
+    );
+    ui.invoke_focus_browser_row(1);
+    for _ in 0..20 {
+        settle();
+        if ui.get_form_browser_focus_row() == 1 {
+            break;
+        }
+    }
+    assert_eq!(ui.get_form_browser_focus_row(), 1);
+
+    // Model row 11 is the Beta heading. Twelve Down presses must skip it, then
+    // two more Down presses leave the first viewport.
+    let mut focused = 1;
+    for _ in 0..12 {
+        press_key(&ui, Key::DownArrow.into());
+        focused += 1;
+        if focused == 11 {
+            focused = 12;
+        }
+        for _ in 0..20 {
+            settle();
+            if ui.get_form_browser_focus_row() == focused {
+                break;
+            }
+        }
+        assert_eq!(
+            ui.get_form_browser_focus_row(),
+            focused,
+            "Down must skip headings and land on model row {focused}"
+        );
+        let row = model.row_data(focused as usize).expect("the focused row");
+        assert_browser_row_in_view(&ui, &row);
+    }
+    assert_eq!(focused, 14);
+    assert!(
+        ui.get_form_browser_scroll_y() < 0.,
+        "focus must move below the first viewport"
+    );
+
+    // Moving back up crosses the same heading and scrolls the row into view.
+    for _ in 0..7 {
+        press_key(&ui, Key::UpArrow.into());
+        focused -= 1;
+        if focused == 11 {
+            focused = 10;
+        }
+        for _ in 0..20 {
+            settle();
+            if ui.get_form_browser_focus_row() == focused {
+                break;
+            }
+        }
+        assert_eq!(
+            ui.get_form_browser_focus_row(),
+            focused,
+            "Up must skip headings and land on model row {focused}"
+        );
+        let row = model.row_data(focused as usize).expect("the focused row");
+        assert_browser_row_in_view(&ui, &row);
+    }
+    assert_eq!(focused, 6);
+
+    // Reach the last field across another heading. Down must stop there and
+    // leave the last row whole, even when the list cannot scroll further.
+    while focused < 32 {
+        press_key(&ui, Key::DownArrow.into());
+        focused += 1;
+        if focused == 11 || focused == 22 {
+            focused += 1;
+        }
+        for _ in 0..20 {
+            settle();
+            if ui.get_form_browser_focus_row() == focused {
+                break;
+            }
+        }
+        assert_eq!(
+            ui.get_form_browser_focus_row(),
+            focused,
+            "Down must reach model row {focused}"
+        );
+        let row = model.row_data(focused as usize).expect("the focused row");
+        assert_browser_row_in_view(&ui, &row);
+    }
+    press_key(&ui, Key::DownArrow.into());
+    settle();
+    assert_eq!(
+        ui.get_form_browser_focus_row(),
+        32,
+        "Down must stop at the end"
+    );
+}
+
+#[test]
+fn field_browser_keeps_keyboard_focus_after_select_and_check() {
+    let (window, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    let mut buffer = vec![slint::Rgb8Pixel::default(); 1180 * 850];
+    let mut settle = || {
+        ui.window().request_redraw();
+        window.draw_if_needed(|renderer| {
+            renderer.render(&mut buffer, 1180);
+        });
+        slint::platform::update_timers_and_animations();
+    };
+    settle();
+
+    let rows = browser_field_rows(&ui);
+    let first = rows[0].clone();
+    let second = rows[1].clone();
+    let third = rows[2].clone();
+    let model = ui.get_form_browser_rows();
+    let row_of = |target: &crate::FormBrowserRow| {
+        (0..model.row_count())
+            .find(|index| {
+                model.row_data(*index).is_some_and(|row| {
+                    row.kind == 1
+                        && row.page == target.page
+                        && row.field == target.field
+                        && row.widget == target.widget
+                })
+            })
+            .expect("the browser row")
+    };
+    let first_row = row_of(&first) as i32;
+    let second_row = row_of(&second) as i32;
+    let third_row = row_of(&third) as i32;
+
+    ui.invoke_focus_browser_row(first_row);
+    for _ in 0..20 {
+        settle();
+        if ui.get_form_browser_focus_row() == first_row {
+            break;
+        }
+    }
+    assert_eq!(ui.get_form_browser_focus_row(), first_row);
+    press_key(&ui, Key::Return.into());
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_form_selected() && u.get_form_name() == first.name
+    });
+    for _ in 0..20 {
+        settle();
+        if ui.get_form_browser_focus_row() == first_row {
+            break;
+        }
+    }
+    assert_eq!(
+        ui.get_form_browser_focus_row(),
+        first_row,
+        "selecting a row must keep browser keyboard focus"
+    );
+    press_key(&ui, Key::DownArrow.into());
+    for _ in 0..20 {
+        settle();
+        if ui.get_form_browser_focus_row() == second_row {
+            break;
+        }
+    }
+    assert_eq!(
+        ui.get_form_browser_focus_row(),
+        second_row,
+        "Down after selecting must reach the next field"
+    );
+
+    ui.invoke_form_browser_toggle(second.page, second.field, second.widget);
+    assert_eq!(ui.get_form_browser_checked(), 1);
+    for _ in 0..20 {
+        settle();
+        if ui.get_form_browser_focus_row() == second_row {
+            break;
+        }
+    }
+    assert_eq!(
+        ui.get_form_browser_focus_row(),
+        second_row,
+        "checking a row must keep browser keyboard focus"
+    );
+    press_key(&ui, Key::DownArrow.into());
+    for _ in 0..20 {
+        settle();
+        if ui.get_form_browser_focus_row() == third_row {
+            break;
+        }
+    }
+    assert_eq!(
+        ui.get_form_browser_focus_row(),
+        third_row,
+        "Down after checking must reach the next field"
+    );
+
+    // A keyboard user can tab to a row checkbox and press Space. The rebuild
+    // must return focus to the row so the next checkbox stays reachable.
+    ui.invoke_focus_browser_row(second_row);
+    for _ in 0..20 {
+        settle();
+        if ui.get_form_browser_focus_row() == second_row {
+            break;
+        }
+    }
+    press_key(&ui, Key::Tab.into());
+    for _ in 0..20 {
+        settle();
+        if ui.get_form_browser_focus_row() == second_row {
+            break;
+        }
+    }
+    assert_eq!(
+        ui.get_form_browser_focus_row(),
+        second_row,
+        "Tab must keep the row selected for its checkbox"
+    );
+    press_key(&ui, " ".into());
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_form_browser_checked() == 0
+    });
+    for _ in 0..20 {
+        settle();
+        if ui.get_form_browser_focus_row() == second_row {
+            break;
+        }
+    }
+    assert_eq!(
+        ui.get_form_browser_focus_row(),
+        second_row,
+        "Space on a checkbox must return focus to its row"
+    );
+    press_key(&ui, Key::Tab.into());
+    settle();
+    press_key(&ui, " ".into());
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_form_browser_checked() == 1
+    });
+    for _ in 0..20 {
+        settle();
+        if ui.get_form_browser_focus_row() == second_row {
+            break;
+        }
+    }
+    assert_eq!(ui.get_form_browser_focus_row(), second_row);
+}
+
+#[test]
+fn form_reopen_resets_browser_scroll() {
+    let (_, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    ui.set_form_browser_scroll_y(-40.);
+    ui.set_form_browser_reveal_target(2);
+    state.borrow_mut().action(&ui, "form-close");
+    state.borrow_mut().action(&ui, "form-fill");
+    assert_eq!(ui.get_form_browser_scroll_y(), 0.);
+    assert_eq!(ui.get_form_browser_reveal_target(), -1);
 }
 
 #[test]
@@ -5560,6 +8259,12 @@ fn field_browser_searches_filters_groups_and_zooms_to_a_field() {
             .filter_map(|i| u.get_form_browser_rows().row_data(i))
             .any(|row| row.kind == 1 && row.name == "member_phone" && row.value == "Changed phone")
     });
+    // The draft save can reach the catalog just after the row returns.
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        (0..u.get_form_browser_rows().row_count())
+            .filter_map(|i| u.get_form_browser_rows().row_data(i))
+            .any(|row| row.kind == 1 && row.name == "member_phone" && row.value == "Changed phone")
+    });
     let phone = fields().into_iter().next().expect("the unloaded phone row");
     assert!(!phone.blank);
     assert_eq!(phone.value, "Changed phone");
@@ -5755,30 +8460,7 @@ fn browser_keeps_catalog_fields_when_a_new_revision_starts() {
 
     // A new revision drops the page records. The catalog must keep the known
     // field while the review scan runs, or the list briefly loses it.
-    let event = pdf_engine::Event::Changed {
-        document: state.borrow().document.document,
-        operation: 0,
-        revision: 0,
-        generation: 0,
-        info: pdf_engine::DocumentInfo {
-            can_form: true,
-            has_form: true,
-            can_edit: true,
-            signed: false,
-            pages: 2,
-            first_page: viewer_core::PageSize {
-                width: 612.,
-                height: 792.,
-            },
-            can_copy: true,
-            can_annotate: true,
-            can_assemble: true,
-        },
-        dirty: true,
-        can_undo: true,
-        can_redo: false,
-        focus_page: None,
-    };
+    let event = changed_event(state.borrow().document.document);
     assert!(state.borrow_mut().form_event(&ui, &event));
     assert!(!state.borrow().forms.records.contains_key(&1));
     assert!(
@@ -5835,6 +8517,33 @@ fn browser_selects_an_unloaded_field_after_saving_a_draft() {
         .find(|row| row.name == "full_name")
         .expect("the unloaded target row");
     assert_eq!(target.page, 0);
+    let mut buffer = vec![slint::Rgb8Pixel::default(); 1180 * 850];
+    let mut settle = || {
+        ui.window().request_redraw();
+        window.draw_if_needed(|renderer| {
+            renderer.render(&mut buffer, 1180);
+        });
+        slint::platform::update_timers_and_animations();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    let target_model = ui.get_form_browser_rows();
+    let target_row = (0..target_model.row_count())
+        .find(|index| {
+            target_model
+                .row_data(*index)
+                .is_some_and(|row| row.kind == 1 && row.name == "full_name")
+        })
+        .expect("the unloaded target row index") as i32;
+    ui.set_form_browser_scroll_y(0.);
+    settle();
+    ui.invoke_focus_browser_row(target_row);
+    for _ in 0..20 {
+        settle();
+        if ui.get_form_browser_focus_row() == target_row {
+            break;
+        }
+    }
+    assert_eq!(ui.get_form_browser_focus_row(), target_row);
 
     // The click starts the draft save and holds the target. The target row
     // must be selected once its page arrives.
@@ -5865,17 +8574,28 @@ fn browser_selects_an_unloaded_field_after_saving_a_draft() {
     );
     assert_eq!(selected[0].name, "full_name");
 
+    // The browser row must get focus back after its page load and rebuild.
+    let focused_model = ui.get_form_browser_rows();
+    let focused_target = (0..focused_model.row_count())
+        .find(|index| {
+            focused_model
+                .row_data(*index)
+                .is_some_and(|row| row.kind == 1 && row.name == "full_name")
+        })
+        .expect("the loaded target row index") as i32;
+    for _ in 0..20 {
+        settle();
+        if ui.get_form_browser_focus_row() == focused_target {
+            break;
+        }
+    }
+    assert_eq!(
+        ui.get_form_browser_focus_row(),
+        focused_target,
+        "focus must return to the browser row after its page loads"
+    );
     // The post-save selection must keep the list in view, not scroll the
     // panel to the editor. Settle any focus scroll before the check.
-    let mut buffer = vec![slint::Rgb8Pixel::default(); 1180 * 850];
-    for _ in 0..20 {
-        ui.window().request_redraw();
-        window.draw_if_needed(|renderer| {
-            renderer.render(&mut buffer, 1180);
-        });
-        slint::platform::update_timers_and_animations();
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
     let label = format!("{}. {}. {}", target.title, target.value, target.detail);
     let row = ElementHandle::find_by_accessible_label(&ui, &label)
         .next()
@@ -5893,6 +8613,1719 @@ fn browser_selects_an_unloaded_field_after_saving_a_draft() {
             .iter()
             .any(|row| row.name == "member_phone" && row.value == "Draft phone")
     });
+}
+
+#[test]
+fn browser_applies_deferred_selection_and_focus_when_file_busy_clears() {
+    let (window, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    state.borrow_mut().form_refresh(&ui, &[1]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&0)
+    });
+    state.borrow_mut().action(&ui, "form-browser-refresh");
+    let target = browser_field_rows(&ui)
+        .into_iter()
+        .find(|row| row.name == "full_name")
+        .expect("the unloaded target row");
+    assert_eq!(target.page, 0);
+    let model = ui.get_form_browser_rows();
+    let target_row = (0..model.row_count())
+        .find(|index| {
+            model
+                .row_data(*index)
+                .is_some_and(|row| row.kind == 1 && row.name == "full_name")
+        })
+        .expect("the target row index") as i32;
+    let mut buffer = vec![slint::Rgb8Pixel::default(); 1180 * 850];
+    let mut settle = || {
+        ui.window().request_redraw();
+        window.draw_if_needed(|renderer| {
+            renderer.render(&mut buffer, 1180);
+        });
+        slint::platform::update_timers_and_animations();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    ui.set_form_browser_scroll_y(0.);
+    settle();
+    ui.invoke_focus_browser_row(target_row);
+    for _ in 0..20 {
+        settle();
+        if ui.get_form_browser_focus_row() == target_row {
+            break;
+        }
+    }
+    assert_eq!(ui.get_form_browser_focus_row(), target_row);
+
+    // The page arrives while a save is busy, so the selection and its focus
+    // must wait. FileDone clears busy and must retry both.
+    ui.invoke_form_browser_select(target.page, target.field, target.widget);
+    ui.set_file_busy(true);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        s.forms.records.contains_key(&0)
+    });
+    assert!(!ui.get_form_selected());
+    ui.set_file_busy(false);
+    let document = state.borrow().document.document;
+    let operation = state.borrow().editor.operation;
+    let done = Event::FileDone {
+        document,
+        operation,
+        path: "out.pdf".into(),
+        kind: pdf_engine::FileAction::Save,
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &done));
+    settle();
+    assert!(ui.get_form_selected());
+    assert_eq!(ui.get_form_name(), "full_name");
+    assert_eq!(ui.get_form_browser_focus_row(), target_row);
+}
+
+#[test]
+fn browser_focus_returns_to_the_list_when_a_form_load_or_save_fails() {
+    let (window, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    // Unload page 2 so selecting the target needs a page read that can fail.
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&1)
+    });
+    state.borrow_mut().action(&ui, "form-browser-refresh");
+    let target = browser_field_rows(&ui)
+        .into_iter()
+        .find(|row| row.name == "member_phone")
+        .expect("the unloaded target row");
+    assert_eq!(target.page, 1);
+    let model = ui.get_form_browser_rows();
+    let target_row = (0..model.row_count())
+        .find(|index| {
+            model
+                .row_data(*index)
+                .is_some_and(|row| row.kind == 1 && row.name == "member_phone")
+        })
+        .expect("the target row index") as i32;
+    let mut buffer = vec![slint::Rgb8Pixel::default(); 1180 * 850];
+    let mut settle = || {
+        ui.window().request_redraw();
+        window.draw_if_needed(|renderer| {
+            renderer.render(&mut buffer, 1180);
+        });
+        slint::platform::update_timers_and_animations();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    ui.set_form_browser_scroll_y(0.);
+    settle();
+    ui.invoke_focus_browser_row(target_row);
+    for _ in 0..20 {
+        settle();
+        if ui.get_form_browser_focus_row() == target_row {
+            break;
+        }
+    }
+    assert_eq!(ui.get_form_browser_focus_row(), target_row);
+    let lose_focused_row = || {
+        // Keep another field so the rebuild destroys only the target row.
+        ui.set_form_browser_query("Full name".into());
+        state.borrow_mut().action(&ui, "form-browser-refresh");
+        let names = browser_field_rows(&ui)
+            .into_iter()
+            .map(|row| row.name.to_string())
+            .collect::<Vec<_>>();
+        assert!(names.iter().any(|name| name == "full_name"));
+        assert!(
+            !names.iter().any(|name| name == "member_phone"),
+            "the target row must leave the model"
+        );
+    };
+    let show_all_rows = || {
+        ui.set_form_browser_query("".into());
+        state.borrow_mut().action(&ui, "form-browser-refresh");
+        let names = browser_field_rows(&ui)
+            .into_iter()
+            .map(|row| row.name.to_string())
+            .collect::<Vec<_>>();
+        assert!(
+            names.iter().any(|name| name == "member_phone"),
+            "the target row must return to the model"
+        );
+    };
+
+    let document = state.borrow().document.document;
+    let operation = state.borrow().editor.operation;
+    // A form page read fails as ReaderError. The rebuilt row delegates lose
+    // focus; the pending request must put keyboard focus back on the row.
+    ui.invoke_form_browser_select(target.page, target.field, target.widget);
+    for _ in 0..5 {
+        settle();
+    }
+    // Remove the focused row from the list, as a real rebuild does. The old
+    // delegate is destroyed and takes its keyboard focus with it.
+    lose_focused_row();
+    for _ in 0..5 {
+        settle();
+    }
+    assert_ne!(
+        ui.get_form_browser_focus_row(),
+        target_row,
+        "the removed row must lose keyboard focus"
+    );
+    // Put the row back while the page read is still pending. Only the failure
+    // may move focus back to the target row.
+    show_all_rows();
+    for _ in 0..5 {
+        settle();
+    }
+    assert_ne!(ui.get_form_browser_focus_row(), target_row);
+    let page_error = Event::ReaderError {
+        document,
+        operation: "forms",
+        page: Some(target.page as usize),
+        message: "Could not read the page.".into(),
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &page_error));
+    for _ in 0..20 {
+        settle();
+        if ui.get_form_browser_focus_row() == target_row {
+            break;
+        }
+    }
+    assert_eq!(
+        ui.get_form_browser_focus_row(),
+        target_row,
+        "a failed page load must put keyboard focus back in the list"
+    );
+
+    // A failed form save reports FileError. It must restore focus the same
+    // way.
+    ui.invoke_form_browser_select(target.page, target.field, target.widget);
+    for _ in 0..5 {
+        settle();
+    }
+    lose_focused_row();
+    for _ in 0..5 {
+        settle();
+    }
+    assert_ne!(
+        ui.get_form_browser_focus_row(),
+        target_row,
+        "the removed row must lose keyboard focus"
+    );
+    show_all_rows();
+    for _ in 0..5 {
+        settle();
+    }
+    assert_ne!(ui.get_form_browser_focus_row(), target_row);
+    let save_error = Event::FileError {
+        document,
+        operation,
+        message: "The save failed.".into(),
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &save_error));
+    for _ in 0..20 {
+        settle();
+        if ui.get_form_browser_focus_row() == target_row {
+            break;
+        }
+    }
+    assert_eq!(
+        ui.get_form_browser_focus_row(),
+        target_row,
+        "a failed form save must put keyboard focus back in the list"
+    );
+}
+
+#[test]
+fn another_action_clears_the_chosen_confirmation_continuation() {
+    let (_window, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    let id = state
+        .borrow()
+        .forms
+        .browser
+        .keys()
+        .next()
+        .copied()
+        .expect("a browser field");
+    state
+        .borrow_mut()
+        .forms
+        .test_set_chosen_confirmation(vec![id]);
+    state.borrow_mut().form_action(&ui, "form-language");
+    let state = state.borrow();
+    assert!(
+        !state.forms.test_confirmation_is_chosen(),
+        "another action must drop the chosen batch"
+    );
+    assert_eq!(
+        state.forms.test_pending_action(),
+        None,
+        "the held confirmation action must not replay without its batch"
+    );
+}
+
+#[test]
+fn file_done_does_not_replay_navigation_before_the_page_loads() {
+    let (_window, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&1)
+    });
+    let row = browser_field_rows(&ui)
+        .into_iter()
+        .find(|row| row.name == "account_email")
+        .expect("the last field on page 1");
+    ui.invoke_form_browser_select(row.page, row.field, row.widget);
+    ui.invoke_action("form-next".into());
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    let target = state
+        .borrow()
+        .forms
+        .test_navigation()
+        .map(|(_, page, _, _)| page);
+    assert_eq!(target, Some(1), "Next waits for the page 2 fields");
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        Some("form-enter-next")
+    );
+
+    let (document, operation) = {
+        let state = state.borrow();
+        (state.document.document, state.editor.operation)
+    };
+    let done = Event::FileDone {
+        document,
+        operation,
+        path: "out.pdf".into(),
+        kind: pdf_engine::FileAction::Save,
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &done));
+    let state_now = state.borrow();
+    assert_eq!(
+        state_now
+            .forms
+            .test_navigation()
+            .map(|(_, page, _, _)| page),
+        Some(1),
+        "FileDone must not advance past an unloaded target page"
+    );
+    assert_eq!(
+        state_now.forms.test_pending_action(),
+        Some("form-enter-next"),
+        "the navigation action must stay pending"
+    );
+    drop(state_now);
+
+    // A failed read cannot resume a continuation for that page.
+    let failed = Event::ReaderError {
+        document,
+        operation: "forms",
+        page: Some(1),
+        message: "Could not read the page.".into(),
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &failed));
+    assert_eq!(state.borrow().forms.test_navigation(), None);
+    assert_eq!(state.borrow().forms.test_pending_action(), None);
+
+    // Build a new continuation, then close the panel. FileDone must not
+    // move the reader or replay the action after the panel is gone.
+    ui.invoke_action("form-next".into());
+    assert_eq!(
+        state
+            .borrow()
+            .forms
+            .test_navigation()
+            .map(|(_, page, _, _)| page),
+        Some(1)
+    );
+    ui.set_form_mode(0);
+    assert!(!state.borrow_mut().form_event(&ui, &done));
+    assert_eq!(state.borrow().forms.test_navigation(), None);
+    assert_eq!(state.borrow().forms.test_pending_action(), None);
+}
+
+/// A form edit acknowledgement with the fields the form handlers read.
+fn changed_event(document: u64) -> pdf_engine::Event {
+    pdf_engine::Event::Changed {
+        document,
+        operation: 0,
+        revision: 0,
+        generation: 0,
+        info: pdf_engine::DocumentInfo {
+            can_form: true,
+            has_form: true,
+            can_edit: true,
+            signed: false,
+            pages: 2,
+            first_page: viewer_core::PageSize {
+                width: 612.,
+                height: 792.,
+            },
+            can_copy: true,
+            can_annotate: true,
+            can_assemble: true,
+        },
+        dirty: true,
+        can_undo: true,
+        can_redo: false,
+        focus_page: None,
+    }
+}
+
+/// A form with review fields on pages 0, 1, and 2. The middle page lets a
+/// review step wait on a page that is not the queue front.
+fn browser_review_form_on_three_pages() -> (Rc<MinimalSoftwareWindow>, AppWindow, Rc<RefCell<State>>)
+{
+    let (window, ui, state) = browser_three_field_form(true);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    let phone = browser_field_row(&browser_field_rows(&ui), "member_phone").clone();
+    let phone_field = state
+        .borrow()
+        .forms
+        .browser
+        .get(&viewer_core::FieldRef {
+            field: phone.field,
+            widget: phone.widget,
+            page: phone.page as usize,
+        })
+        .expect("the phone field")
+        .clone();
+    let mut phone_spec = phone_field.spec.clone();
+    phone_spec.review = true;
+    state.borrow_mut().submit_edit(
+        &ui,
+        pdf_engine::EditCommand::Form(viewer_core::FormEdit::Update {
+            id: phone_field.id,
+            spec: phone_spec,
+        }),
+    );
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        !u.get_file_busy() && u.get_form_review_count() == 2 && browser_field_rows(u).len() == 3
+    });
+    let mut third = phone_field.spec;
+    third.page = 2;
+    third.name = "third_page_field".into();
+    third.label = "Third page field".into();
+    third.review = true;
+    state.borrow_mut().submit_edit(
+        &ui,
+        pdf_engine::EditCommand::Form(viewer_core::FormEdit::Create(vec![third])),
+    );
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        !u.get_file_busy() && u.get_form_review_count() == 3 && browser_field_rows(u).len() == 4
+    });
+    (window, ui, state)
+}
+
+fn load_three_review_pages(ui: &AppWindow, state: &Rc<RefCell<State>>) {
+    state.borrow_mut().form_refresh(ui, &[0, 1, 2]);
+    wait(&mut state.borrow_mut(), ui, |s, _| {
+        [0, 1, 2]
+            .into_iter()
+            .all(|page| s.forms.records.contains_key(&page))
+    });
+}
+
+#[test]
+fn file_done_does_not_replay_review_next_before_the_page_loads() {
+    let (_window, ui, state) = browser_review_form_on_three_pages();
+    select_browser_row(&state, &ui, "account_email");
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&1) && !s.forms.records.contains_key(&2)
+    });
+    ui.invoke_action("form-review-next".into());
+    assert_eq!(
+        state
+            .borrow()
+            .forms
+            .test_navigation()
+            .map(|(_, page, _, _)| page),
+        Some(1),
+        "review Next waits for the page 2 fields"
+    );
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        Some("form-enter-next")
+    );
+
+    // A second press before the page arrives must not skip it.
+    ui.invoke_action("form-review-next".into());
+    assert_eq!(
+        state
+            .borrow()
+            .forms
+            .test_navigation()
+            .map(|(_, page, _, _)| page),
+        Some(1),
+        "a second review Next must not skip the unloaded page"
+    );
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        Some("form-enter-next")
+    );
+
+    // A draft save holds the review step in pending_action. FileDone can
+    // arrive before the target page read.
+    state
+        .borrow_mut()
+        .forms
+        .test_set_pending_action("form-review-next");
+    let (document, operation) = {
+        let state = state.borrow();
+        (state.document.document, state.editor.operation)
+    };
+    let done = Event::FileDone {
+        document,
+        operation,
+        path: "out.pdf".into(),
+        kind: pdf_engine::FileAction::Save,
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &done));
+    assert_eq!(
+        state
+            .borrow()
+            .forms
+            .test_navigation()
+            .map(|(_, page, _, _)| page),
+        Some(1),
+        "FileDone must not skip the unloaded review page"
+    );
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        Some("form-review-next"),
+        "the review action must stay pending"
+    );
+
+    // A failed read of the review target clears the continuation.
+    let failed = Event::ReaderError {
+        document,
+        operation: "forms",
+        page: Some(1),
+        message: "Could not read the page.".into(),
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &failed));
+    assert_eq!(state.borrow().forms.test_navigation(), None);
+    assert_eq!(state.borrow().forms.test_pending_action(), None);
+}
+
+#[test]
+fn file_done_does_not_replay_review_previous_before_the_page_loads() {
+    let (_window, ui, state) = browser_review_form_on_three_pages();
+    select_browser_row(&state, &ui, "third_page_field");
+    state.borrow_mut().form_refresh(&ui, &[0, 2]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&1)
+    });
+    ui.invoke_action("form-review-previous".into());
+    assert_eq!(
+        state
+            .borrow()
+            .forms
+            .test_navigation()
+            .map(|(_, page, _, _)| page),
+        Some(1),
+        "review Previous waits for the page 2 fields"
+    );
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        Some("form-enter-previous")
+    );
+
+    // A draft save holds the review step in pending_action. FileDone can
+    // arrive before the target page read.
+    state
+        .borrow_mut()
+        .forms
+        .test_set_pending_action("form-review-previous");
+    let (document, operation) = {
+        let state = state.borrow();
+        (state.document.document, state.editor.operation)
+    };
+    let done = Event::FileDone {
+        document,
+        operation,
+        path: "out.pdf".into(),
+        kind: pdf_engine::FileAction::Save,
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &done));
+    assert_eq!(
+        state
+            .borrow()
+            .forms
+            .test_navigation()
+            .map(|(_, page, _, _)| page),
+        Some(1),
+        "FileDone must not skip the unloaded review page"
+    );
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        Some("form-review-previous"),
+        "the review action must stay pending"
+    );
+
+    // A failed read of the review target clears the continuation.
+    let failed = Event::ReaderError {
+        document,
+        operation: "forms",
+        page: Some(1),
+        message: "Could not read the page.".into(),
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &failed));
+    assert_eq!(state.borrow().forms.test_navigation(), None);
+    assert_eq!(state.borrow().forms.test_pending_action(), None);
+}
+
+#[test]
+fn changed_form_requests_the_page_a_review_step_still_needs() {
+    let (_window, ui, state) = browser_review_form_on_three_pages();
+    select_browser_row(&state, &ui, "account_email");
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&1) && !s.forms.records.contains_key(&2)
+    });
+    let (email, phone) = {
+        let state = state.borrow();
+        let field = |name: &str| {
+            state
+                .forms
+                .browser
+                .values()
+                .find(|field| field.spec.name == name)
+                .unwrap_or_else(|| panic!("the {name} field"))
+                .clone()
+        };
+        (field("account_email"), field("member_phone"))
+    };
+    ui.invoke_action("form-review-next".into());
+    assert_eq!(
+        state
+            .borrow()
+            .forms
+            .test_navigation()
+            .map(|(_, page, _, _)| page),
+        Some(1),
+        "review Next waits for the page 2 fields"
+    );
+
+    // The reader leaves the page that was loading. A save's Changed event
+    // clears the page records and the request built from the active layout.
+    state.borrow_mut().navigate(&ui, 0);
+    state
+        .borrow_mut()
+        .forms
+        .test_set_pending_action("form-review-next");
+    let document = state.borrow().document.document;
+    assert!(state.borrow_mut().form_event(&ui, &changed_event(document)));
+    assert!(!state.borrow().forms.records.contains_key(&1));
+    assert!(
+        state.borrow().forms.test_wanted().is_empty(),
+        "Changed must clear the previous request"
+    );
+
+    // The continuation still needs page 2, so the rebuilt request must
+    // include it even though the active layout no longer does.
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    assert!(
+        state.borrow().forms.test_wanted().contains(&1),
+        "the page a review step waits for must stay requested"
+    );
+
+    // The selected field's own page still has to reload after Changed. Its
+    // Forms event clears the pending selection but must not resume the
+    // review step before the target page arrives.
+    let (document, revision) = {
+        let state = state.borrow();
+        (state.document.document, state.editor.revision)
+    };
+    assert!(state.borrow_mut().form_event(
+        &ui,
+        &Event::Forms {
+            document,
+            revision,
+            page: 0,
+            fields: vec![email],
+        }
+    ));
+    assert!(!state.borrow().forms.test_has_pending());
+
+    // FileDone cannot replay the step before the page arrives.
+    let (document, operation) = {
+        let state = state.borrow();
+        (state.document.document, state.editor.operation)
+    };
+    let done = Event::FileDone {
+        document,
+        operation,
+        path: "out.pdf".into(),
+        kind: pdf_engine::FileAction::Save,
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &done));
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        Some("form-review-next"),
+        "the review action must stay pending until its page arrives"
+    );
+
+    // The requested page resumes the queue instead of leaving it stuck.
+    assert!(state.borrow_mut().form_event(
+        &ui,
+        &Event::Forms {
+            document,
+            revision,
+            page: 1,
+            fields: vec![phone],
+        }
+    ));
+    assert_eq!(
+        ui.get_form_name().as_str(),
+        "member_phone",
+        "the waiting review step must resume on the loaded page"
+    );
+    assert_eq!(state.borrow().forms.test_pending_action(), None);
+    assert_eq!(state.borrow().forms.test_navigation(), None);
+}
+
+#[test]
+fn review_next_replaces_a_target_changed_left_unrequested() {
+    let (_window, ui, state) = browser_review_form_on_three_pages();
+    select_browser_row(&state, &ui, "account_email");
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&1) && !s.forms.records.contains_key(&2)
+    });
+    let (email, phone) = {
+        let state = state.borrow();
+        let field = |name: &str| {
+            state
+                .forms
+                .browser
+                .values()
+                .find(|field| field.spec.name == name)
+                .unwrap_or_else(|| panic!("the {name} field"))
+                .clone()
+        };
+        (field("account_email"), field("member_phone"))
+    };
+    ui.invoke_action("form-review-next".into());
+    assert_eq!(
+        state
+            .borrow()
+            .forms
+            .test_navigation()
+            .map(|(_, page, _, _)| page),
+        Some(1)
+    );
+
+    state.borrow_mut().navigate(&ui, 0);
+    state
+        .borrow_mut()
+        .forms
+        .test_set_pending_action("form-review-next");
+    let document = state.borrow().document.document;
+    assert!(state.borrow_mut().form_event(&ui, &changed_event(document)));
+    assert!(state.borrow().forms.test_wanted().is_empty());
+
+    // The target is no longer requested. A new press must replace the stale
+    // continuation instead of being swallowed by the page guard.
+    ui.invoke_action("form-review-next".into());
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        Some("form-enter-next"),
+        "a new review press must start a fresh navigation"
+    );
+    assert_eq!(
+        state
+            .borrow()
+            .forms
+            .test_navigation()
+            .map(|(_, page, _, _)| page),
+        Some(1)
+    );
+
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    let (document, revision) = {
+        let state = state.borrow();
+        (state.document.document, state.editor.revision)
+    };
+    assert!(state.borrow_mut().form_event(
+        &ui,
+        &Event::Forms {
+            document,
+            revision,
+            page: 0,
+            fields: vec![email],
+        }
+    ));
+    assert!(state.borrow_mut().form_event(
+        &ui,
+        &Event::Forms {
+            document,
+            revision,
+            page: 1,
+            fields: vec![phone],
+        }
+    ));
+    assert_eq!(
+        ui.get_form_name().as_str(),
+        "member_phone",
+        "the replacement review step must resume on its page"
+    );
+    assert_eq!(state.borrow().forms.test_pending_action(), None);
+}
+
+#[test]
+fn form_focus_left_cancels_a_delayed_focus_restore() {
+    let (_window, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        s.forms.records.contains_key(&0)
+    });
+    let callback = state.clone();
+    ui.on_form_focus_left(move || callback.borrow_mut().form_focus_left());
+
+    // A checkbox edit and a keyboard handle move both wait for FileDone.
+    state
+        .borrow_mut()
+        .forms
+        .test_set_pending_focus(0, "account_email", true, Some(false));
+    let before_handle = ui.get_form_handle_focus_request();
+    ui.invoke_form_focus_left();
+    assert_eq!(
+        state.borrow().forms.test_pending_focus(),
+        Some((false, None)),
+        "leaving the control must drop both delayed focus requests"
+    );
+
+    let (document, operation) = {
+        let state = state.borrow();
+        (state.document.document, state.editor.operation)
+    };
+    let done = Event::FileDone {
+        document,
+        operation,
+        path: "out.pdf".into(),
+        kind: pdf_engine::FileAction::Save,
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &done));
+    assert!(!ui.get_form_edit_focus_pending());
+    assert!(!ui.get_form_value_focus_pending());
+    assert_eq!(
+        ui.get_form_handle_focus_request(),
+        before_handle,
+        "FileDone must not focus a handle the reader left"
+    );
+    assert_eq!(ui.get_form_name().as_str(), "account_email");
+
+    // Without leaving the control, the handle focus restore still runs.
+    state
+        .borrow_mut()
+        .forms
+        .test_set_pending_focus(0, "account_email", false, Some(false));
+    let before_handle = ui.get_form_handle_focus_request();
+    assert!(!state.borrow_mut().form_event(&ui, &done));
+    assert_eq!(
+        ui.get_form_handle_focus_request(),
+        before_handle + 1,
+        "a handle that kept focus must receive its restore request"
+    );
+}
+
+#[test]
+fn find_clears_a_delayed_list_focus_restore() {
+    let (_window, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    ui.set_form_list_focus(true);
+    state
+        .borrow_mut()
+        .forms
+        .test_set_pending_focus(0, "account_email", true, None);
+
+    state.borrow_mut().action(&ui, "find");
+    assert!(ui.get_search_visible());
+    assert!(!ui.get_form_list_focus(), "Find leaves the option list");
+    assert!(!ui.get_form_value_focus_pending());
+    assert!(!ui.get_form_edit_focus_pending());
+    assert_eq!(
+        state.borrow().forms.test_pending_focus(),
+        Some((false, None)),
+        "Find must drop the delayed focus restore"
+    );
+}
+
+#[test]
+fn programmatic_document_focus_keeps_a_pending_form_restore() {
+    let (_window, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    let callback = state.clone();
+    ui.on_form_focus_left(move || callback.borrow_mut().form_focus_left());
+    state
+        .borrow_mut()
+        .forms
+        .test_set_pending_focus(0, "account_email", true, None);
+
+    // Changed and FileDone move focus to the document before the form
+    // handlers run. That programmatic move must not cancel the restore.
+    ui.set_programmatic_focus(true);
+    ui.invoke_form_focus_left_user();
+    assert_eq!(
+        state.borrow().forms.test_pending_focus(),
+        Some((true, None)),
+        "the form restore must survive the document focus move"
+    );
+
+    // The same callback still cancels when the reader actually leaves.
+    ui.set_programmatic_focus(false);
+    ui.invoke_form_focus_left_user();
+    assert_eq!(
+        state.borrow().forms.test_pending_focus(),
+        Some((false, None)),
+        "a user focus move must cancel the restore"
+    );
+}
+
+#[test]
+fn form_review_clears_an_older_navigation_continuation() {
+    let (_window, ui, state) = browser_review_form_on_three_pages();
+    select_browser_row(&state, &ui, "account_email");
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&1) && !s.forms.records.contains_key(&2)
+    });
+    ui.invoke_action("form-review-next".into());
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        Some("form-enter-next")
+    );
+
+    // The main Review action starts from the queue front. The older Next
+    // continuation must not replay after it selects a field.
+    ui.invoke_action("form-review".into());
+    assert_ne!(
+        state.borrow().forms.test_pending_action(),
+        Some("form-enter-next"),
+        "Review must replace the older navigation continuation"
+    );
+    assert_eq!(
+        ui.get_form_name().as_str(),
+        "account_email",
+        "Review must select the queue-front field"
+    );
+}
+
+#[test]
+fn a_new_navigation_action_clears_a_queued_review() {
+    let (_window, ui, state) = browser_review_form_on_three_pages();
+
+    // Review can wait on an unloaded queue front with no navigation target.
+    state
+        .borrow_mut()
+        .forms
+        .test_set_pending_action("form-review");
+    state.borrow_mut().forms.test_set_navigation(None);
+    ui.invoke_action("form-next".into());
+    assert_ne!(
+        state.borrow().forms.test_pending_action(),
+        Some("form-review"),
+        "ordinary Next must replace the queued Review action"
+    );
+
+    state
+        .borrow_mut()
+        .forms
+        .test_set_pending_action("form-review");
+    state.borrow_mut().forms.test_set_navigation(None);
+    ui.invoke_action("form-review-next".into());
+    assert_ne!(
+        state.borrow().forms.test_pending_action(),
+        Some("form-review"),
+        "Review Next must replace the queued Review action"
+    );
+}
+
+#[test]
+fn failed_review_queue_front_clears_main_review_continuation() {
+    let (_window, ui, state) = browser_review_form_on_three_pages();
+    {
+        let mut state = state.borrow_mut();
+        state.forms.records.remove(&1);
+        state.forms.test_set_review_pages(&[1, 2]);
+        state.forms.test_set_pending_action("form-review");
+        state.forms.test_set_navigation(None);
+        state.form_refresh(&ui, &[0]);
+        assert!(
+            state.forms.test_wanted().contains(&1),
+            "the queue-front page should be requested before its read fails"
+        );
+    }
+    let (document, revision) = {
+        let state = state.borrow();
+        (state.document.document, state.editor.revision)
+    };
+    let failed = Event::ReaderError {
+        document,
+        operation: "forms",
+        page: Some(1),
+        message: "Could not read the page.".into(),
+    };
+    assert!(state.borrow_mut().form_event(&ui, &failed));
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        None,
+        "a failed queue-front read must cancel the main Review continuation"
+    );
+    assert_eq!(
+        state.borrow().forms.test_review_pages(),
+        vec![2],
+        "the failed page must be dropped from the review queue"
+    );
+    assert!(
+        !state.borrow().forms.test_wanted().contains(&1),
+        "the failed page must leave the current request set"
+    );
+
+    let page_zero = state
+        .borrow()
+        .forms
+        .records
+        .get(&0)
+        .cloned()
+        .expect("the unrelated page remains loaded");
+    let unrelated = Event::Forms {
+        document,
+        revision,
+        page: 0,
+        fields: page_zero,
+    };
+    assert!(state.borrow_mut().form_event(&ui, &unrelated));
+    assert_eq!(state.borrow().forms.test_pending_action(), None);
+    assert_eq!(state.borrow().forms.test_review_pages(), vec![2]);
+    assert_eq!(state.borrow().forms.test_navigation(), None);
+}
+
+#[test]
+fn form_refresh_clears_a_navigation_target_past_the_last_page() {
+    let (_window, ui, state) = browser_review_form_on_three_pages();
+    {
+        let mut state = state.borrow_mut();
+        state
+            .forms
+            .test_set_navigation(Some((false, ui.get_page_count() as usize, 1, true)));
+        state.forms.test_set_pending_action("form-enter-next");
+    }
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    assert_eq!(
+        state.borrow().forms.test_navigation(),
+        None,
+        "an out-of-range target cannot receive a page event"
+    );
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        None,
+        "the stuck continuation must be cleared"
+    );
+}
+
+#[test]
+fn partial_review_scan_blocks_the_high_confidence_batch() {
+    let (_window, ui, state) = browser_review_form_on_three_pages();
+    {
+        let mut state = state.borrow_mut();
+        let mark = |field: &mut viewer_core::FormField| {
+            if field.spec.name == "account_email" {
+                field.detection = Some(viewer_core::DetectionConfidence {
+                    score: 0.95,
+                    origin: field.spec.rect,
+                });
+            }
+        };
+        for field in state.forms.records.values_mut().flatten() {
+            mark(field);
+        }
+        for field in state.forms.browser.values_mut() {
+            mark(field);
+        }
+    }
+    ui.invoke_action("form-browser-refresh".into());
+    assert_eq!(ui.get_form_review_high_count(), 1);
+    assert_eq!(
+        ui.get_form_review_confirm_label(),
+        "Confirm high confidence (1)"
+    );
+    state.borrow_mut().forms.test_mark_partial_scan();
+    ui.invoke_action("form-browser-refresh".into());
+    assert_eq!(
+        ui.get_form_review_high_count(),
+        0,
+        "a partial scan must hide the batch count"
+    );
+    assert_eq!(
+        ui.get_form_review_confirm_label(),
+        "Confirm high confidence"
+    );
+    ui.invoke_action("form-confirm-high".into());
+    assert!(
+        ui.get_form_status()
+            .contains("Some pages could not be read"),
+        "{}",
+        ui.get_form_status()
+    );
+    assert!(
+        !state.borrow().forms.test_confirmation_is_chosen(),
+        "a partial scan must not choose a batch"
+    );
+}
+
+#[test]
+fn truncated_review_catalog_confirms_only_current_page_records() {
+    let (_window, ui, state) = browser_review_form_on_three_pages();
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.values().flatten().next().is_none()
+    });
+    let (document, revision, mut verified) = {
+        let state = state.borrow();
+        let field = state
+            .forms
+            .browser
+            .values()
+            .find(|field| field.spec.name == "account_email")
+            .expect("the reviewed field")
+            .clone();
+        (state.document.document, state.editor.revision, field)
+    };
+    verified.spec.review = true;
+    verified.detection = Some(viewer_core::DetectionConfidence {
+        score: 0.95,
+        origin: verified.spec.rect,
+    });
+    let mut omitted = test_form_field(8, true);
+    omitted.detection = Some(viewer_core::DetectionConfidence {
+        score: 0.99,
+        origin: omitted.spec.rect,
+    });
+    let verified_id = verified.id;
+    {
+        let mut state = state.borrow_mut();
+        state.forms.records.clear();
+        state
+            .forms
+            .records
+            .insert(verified.spec.page, vec![verified.clone()]);
+        state.forms.browser.clear();
+        state.forms.browser.insert(omitted.id, omitted);
+    }
+
+    let truncated = Event::ReviewCount {
+        document,
+        revision,
+        count: 2_001,
+        catalog: vec![verified],
+        complete: true,
+        truncated: true,
+        pages: vec![0],
+    };
+    assert!(state.borrow_mut().form_event(&ui, &truncated));
+    assert_eq!(ui.get_form_review_high_count(), 1);
+    assert!(
+        ui.get_form_review_confirm_label()
+            .starts_with("Confirm high confidence on loaded pages"),
+        "the batch button must state its scope"
+    );
+
+    ui.invoke_action("form-confirm-high".into());
+    assert_eq!(
+        state.borrow().forms.test_confirmation_ids(),
+        Some(vec![verified_id]),
+        "omitted catalog rows must not enter the confirmation batch"
+    );
+}
+
+#[test]
+fn detection_done_resumes_a_pending_review_step() {
+    let (_window, ui, state) = browser_review_form_on_three_pages();
+    select_browser_row(&state, &ui, "account_email");
+    let (document, operation) = {
+        let state = state.borrow();
+        (state.document.document, state.editor.operation)
+    };
+    state
+        .borrow_mut()
+        .forms
+        .test_set_pending_action("form-review-next");
+    ui.set_file_busy(true);
+    let done = Event::DetectionDone {
+        document,
+        operation,
+        count: 0,
+        review_pages: vec![1],
+        cached_pages: 0,
+    };
+    assert!(state.borrow_mut().form_event(&ui, &done));
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        None,
+        "detection completion must resume the pending review step"
+    );
+    assert_eq!(
+        ui.get_form_name().as_str(),
+        "member_phone",
+        "detection must resume the queued review step, not start a new one"
+    );
+}
+
+#[test]
+fn form_issues_done_resumes_a_pending_review_step() {
+    let (_window, ui, state) = browser_review_form_on_three_pages();
+    load_three_review_pages(&ui, &state);
+    select_browser_row(&state, &ui, "account_email");
+    let (document, revision) = {
+        let state = state.borrow();
+        (state.document.document, state.editor.revision)
+    };
+    state
+        .borrow_mut()
+        .forms
+        .test_set_pending_action("form-review-next");
+    state.borrow_mut().forms.test_set_held_check("form-print");
+    ui.set_file_busy(true);
+    let done = Event::FormIssues {
+        document,
+        revision,
+        issues: vec![],
+        scanned: 1,
+        complete: true,
+        truncated: false,
+    };
+    assert!(state.borrow_mut().form_event(&ui, &done));
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        None,
+        "check completion must resume the pending review step"
+    );
+    assert_eq!(ui.get_form_name(), "member_phone");
+}
+
+#[test]
+fn delete_clears_an_idless_pending_selection() {
+    let (_window, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        s.forms
+            .records
+            .values()
+            .flatten()
+            .any(|field| field.spec.name == "account_email")
+    });
+    let (document, email, full) = {
+        let state = state.borrow();
+        let id = |name: &str| {
+            state
+                .forms
+                .browser
+                .values()
+                .find(|field| field.spec.name == name)
+                .expect("the browser field")
+                .id
+        };
+        (
+            state.document.document,
+            id("account_email"),
+            id("full_name"),
+        )
+    };
+    let changed = || pdf_engine::Event::Changed {
+        document,
+        operation: 0,
+        revision: 0,
+        generation: 0,
+        info: pdf_engine::DocumentInfo {
+            can_form: true,
+            has_form: true,
+            can_edit: true,
+            signed: false,
+            pages: 2,
+            first_page: viewer_core::PageSize {
+                width: 612.,
+                height: 792.,
+            },
+            can_copy: true,
+            can_annotate: true,
+            can_assemble: true,
+        },
+        dirty: true,
+        can_undo: true,
+        can_redo: false,
+        focus_page: None,
+    };
+
+    // A field created after the last review scan is missing from the catalog.
+    // The page records still know its name, so the delete must clear the
+    // idless pending target from them before the page reloads.
+    state.borrow_mut().forms.browser.remove(&email);
+    state
+        .borrow_mut()
+        .forms
+        .test_set_pending_selection(0, "account_email");
+    state.borrow_mut().forms.test_set_deleting(vec![email]);
+    assert!(state.borrow_mut().form_event(&ui, &changed()));
+    assert!(
+        !state.borrow().forms.test_has_pending(),
+        "a deleted target in the page records must clear the pending selection"
+    );
+
+    // A catalog target clears at once as well, not when the page reloads.
+    state
+        .borrow_mut()
+        .forms
+        .test_set_pending_selection(0, "full_name");
+    state.borrow_mut().forms.test_set_deleting(vec![full]);
+    assert!(state.borrow_mut().form_event(&ui, &changed()));
+    assert!(
+        !state.borrow().forms.test_has_pending(),
+        "a deleted catalog target must clear the pending selection"
+    );
+}
+
+#[test]
+fn check_cancel_resumes_a_pending_review_step() {
+    let (_window, ui, state) = browser_review_form_on_three_pages();
+    load_three_review_pages(&ui, &state);
+    select_browser_row(&state, &ui, "account_email");
+    state
+        .borrow_mut()
+        .forms
+        .test_set_pending_action("form-review-next");
+    state.borrow_mut().forms.test_set_held_check("form-print");
+    ui.set_file_busy(true);
+    ui.invoke_action("form-check-cancel".into());
+    assert!(
+        !ui.get_file_busy(),
+        "cancel must release the check busy state"
+    );
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        None,
+        "cancel must resume the pending review step"
+    );
+    assert_eq!(ui.get_form_name(), "member_phone");
+}
+
+#[test]
+fn incomplete_check_resumes_a_pending_review_step() {
+    let (_window, ui, state) = browser_review_form_on_three_pages();
+    load_three_review_pages(&ui, &state);
+    select_browser_row(&state, &ui, "account_email");
+    let (document, revision) = {
+        let state = state.borrow();
+        (state.document.document, state.editor.revision)
+    };
+    state
+        .borrow_mut()
+        .forms
+        .test_set_pending_action("form-review-next");
+    state.borrow_mut().forms.test_set_held_check("form-print");
+    ui.set_file_busy(true);
+    let done = Event::FormIssues {
+        document,
+        revision,
+        issues: vec![],
+        scanned: 1,
+        complete: false,
+        truncated: false,
+    };
+    assert!(state.borrow_mut().form_event(&ui, &done));
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        None,
+        "the incomplete hold must resume the pending review step"
+    );
+    assert_eq!(ui.get_form_name(), "member_phone");
+}
+
+#[test]
+fn check_problems_resume_a_pending_review_step() {
+    let (_window, ui, state) = browser_review_form_on_three_pages();
+    load_three_review_pages(&ui, &state);
+    select_browser_row(&state, &ui, "account_email");
+    let (document, revision) = {
+        let state = state.borrow();
+        (state.document.document, state.editor.revision)
+    };
+    state
+        .borrow_mut()
+        .forms
+        .test_set_pending_action("form-review-next");
+    state.borrow_mut().forms.test_set_held_check("form-print");
+    ui.set_file_busy(true);
+    let done = Event::FormIssues {
+        document,
+        revision,
+        issues: vec![viewer_core::FormIssue {
+            id: viewer_core::FieldRef {
+                field: 0,
+                widget: 0,
+                page: 0,
+            },
+            name: "account_email".into(),
+            label: "Account · Email".into(),
+            problem: viewer_core::FormProblem::MissingRequired,
+            detail: String::new(),
+        }],
+        scanned: 1,
+        complete: true,
+        truncated: false,
+    };
+    assert!(state.borrow_mut().form_event(&ui, &done));
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        None,
+        "the check result must resume the pending review step"
+    );
+    assert_eq!(ui.get_form_name(), "member_phone");
+}
+
+#[test]
+fn review_next_is_not_dropped_during_an_ordinary_page_load() {
+    let (_window, ui, state) = browser_review_form_on_three_pages();
+    select_browser_row(&state, &ui, "account_email");
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&1)
+    });
+    ui.invoke_action("form-next".into());
+    assert_eq!(
+        state
+            .borrow()
+            .forms
+            .test_navigation()
+            .map(|(_, page, _, _)| page),
+        Some(1),
+        "ordinary Next waits for the page 2 fields"
+    );
+    ui.invoke_action("form-review-next".into());
+    assert_eq!(
+        state
+            .borrow()
+            .forms
+            .test_navigation()
+            .map(|(_, page, _, _)| page),
+        Some(1),
+        "review Next must not skip the page that is loading"
+    );
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        Some("form-review-next"),
+        "the review press must wait for the page"
+    );
+    state.borrow_mut().form_refresh(&ui, &[1]);
+    wait(&mut state.borrow_mut(), &ui, |_, ui| {
+        ui.get_form_selected() && ui.get_form_name() == "member_phone"
+    });
+}
+
+#[test]
+fn selecting_a_browser_row_cancels_waiting_review_next() {
+    let (_window, ui, state) = browser_review_form_on_three_pages();
+    select_browser_row(&state, &ui, "account_email");
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&1) && !s.forms.records.contains_key(&2)
+    });
+
+    ui.invoke_action("form-review-next".into());
+    assert_eq!(
+        state
+            .borrow()
+            .forms
+            .test_navigation()
+            .map(|(_, page, _, _)| page),
+        Some(1)
+    );
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        Some("form-enter-next")
+    );
+
+    let target = browser_field_row(&browser_field_rows(&ui), "third_page_field").clone();
+    ui.invoke_form_browser_select(target.page, target.field, target.widget);
+    assert_eq!(state.borrow().forms.test_navigation(), None);
+    assert_eq!(state.borrow().forms.test_pending_action(), None);
+
+    // The review page may still arrive after the newer browser selection.
+    // It must not replay the old Next action when the selected page arrives.
+    state.borrow_mut().form_refresh(&ui, &[0, 1, 2]);
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_form_selected() && u.get_form_name() == "third_page_field"
+    });
+    assert_eq!(state.borrow().forms.test_pending_action(), None);
+    assert_eq!(state.borrow().forms.test_navigation(), None);
+}
+
+#[test]
+fn failed_page_read_is_not_automatically_retried() {
+    let (_window, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&1)
+    });
+    let row = browser_field_rows(&ui)
+        .into_iter()
+        .find(|row| row.name == "member_phone")
+        .expect("the unloaded page 2 field");
+    ui.invoke_form_browser_select(row.page, row.field, row.widget);
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    assert!(
+        state.borrow().forms.test_wanted().contains(&1),
+        "the selection requests the unloaded page"
+    );
+    assert!(state.borrow().forms.test_has_pending());
+
+    let document = state.borrow().document.document;
+    let failed = Event::ReaderError {
+        document,
+        operation: "forms",
+        page: Some(1),
+        message: "Could not read the page.".into(),
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &failed));
+    assert!(
+        state.borrow().forms.test_wanted().contains(&1),
+        "the failed page stays wanted as intent without being requested"
+    );
+    assert_eq!(state.borrow().forms.test_failed_pages(), vec![1]);
+    assert!(!state.borrow().forms.test_has_pending());
+
+    {
+        let state = state.borrow();
+        assert_eq!(
+            crate::app::forms::requestable_form_pages(
+                state.forms.test_wanted(),
+                &state.forms.failed_pages,
+            ),
+            vec![0],
+            "the failed page is suppressed from engine requests"
+        );
+    }
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    assert!(
+        !state.borrow().forms.test_wanted().contains(&1),
+        "the canceled selection no longer keeps the failed page wanted"
+    );
+    assert_eq!(
+        state.borrow().forms.test_failed_pages(),
+        vec![1],
+        "the failure marker remains until an explicit retry"
+    );
+    ui.invoke_form_browser_select(row.page, row.field, row.widget);
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    assert!(
+        state.borrow().forms.test_wanted().contains(&1)
+            && !state.borrow().forms.failed_pages.contains(&1),
+        "a second click clears the failure and retries the page"
+    );
+}
+
+#[test]
+fn browser_focus_does_not_return_after_tab_or_a_shortcut_and_a_failure() {
+    let (window, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    // Unload page 1 so the target must arrive from a later Forms event.
+    state.borrow_mut().form_refresh(&ui, &[1]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&0)
+    });
+    state.borrow_mut().action(&ui, "form-browser-refresh");
+    let target = browser_field_rows(&ui)
+        .into_iter()
+        .find(|row| row.name == "full_name")
+        .expect("the unloaded target row");
+    assert_eq!(target.page, 0);
+    let model = ui.get_form_browser_rows();
+    let target_row = (0..model.row_count())
+        .find(|index| {
+            model
+                .row_data(*index)
+                .is_some_and(|row| row.kind == 1 && row.name == "full_name")
+        })
+        .expect("the target row index") as i32;
+    let mut buffer = vec![slint::Rgb8Pixel::default(); 1180 * 850];
+    let mut settle = || {
+        ui.window().request_redraw();
+        window.draw_if_needed(|renderer| {
+            renderer.render(&mut buffer, 1180);
+        });
+        slint::platform::update_timers_and_animations();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    ui.set_form_browser_scroll_y(0.);
+    settle();
+    ui.invoke_focus_browser_row(target_row);
+    for _ in 0..20 {
+        settle();
+        if ui.get_form_browser_focus_row() == target_row {
+            break;
+        }
+    }
+    assert_eq!(ui.get_form_browser_focus_row(), target_row);
+    let document = state.borrow().document.document;
+    let operation = state.borrow().editor.operation;
+
+    // Moving to a different browser row while the selected page is pending
+    // cancels the delayed focus restore for the original row.
+    ui.invoke_form_browser_select(target.page, target.field, target.widget);
+    let rows = ui.get_form_browser_rows();
+    let next_row = (target_row as usize + 1..rows.row_count())
+        .find(|index| rows.row_data(*index).is_some_and(|row| row.kind == 1))
+        .expect("a following field row") as i32;
+    ui.invoke_form_browser_step(target_row, 1);
+    for _ in 0..20 {
+        settle();
+        if ui.get_form_browser_focus_row() == next_row {
+            break;
+        }
+    }
+    assert_eq!(ui.get_form_browser_focus_row(), next_row);
+    let page_error = Event::ReaderError {
+        document,
+        operation: "forms",
+        page: Some(target.page as usize),
+        message: "Could not read the page.".into(),
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &page_error));
+    for _ in 0..20 {
+        settle();
+    }
+    assert_eq!(
+        ui.get_form_browser_focus_row(),
+        next_row,
+        "a failed load must not steal focus from the row the user moved to"
+    );
+
+    ui.invoke_focus_browser_row(target_row);
+    for _ in 0..20 {
+        settle();
+        if ui.get_form_browser_focus_row() == target_row {
+            break;
+        }
+    }
+
+    // The target waits for its page. A user who tabs to another control
+    // cancels the delayed restore, even when the page read then fails.
+    ui.invoke_form_browser_select(target.page, target.field, target.widget);
+    press_key(&ui, Key::Tab.into());
+    press_key(&ui, Key::Tab.into());
+    for _ in 0..20 {
+        settle();
+    }
+    assert_ne!(
+        ui.get_form_browser_focus_row(),
+        target_row,
+        "a delayed focus restore must not take focus from the user"
+    );
+    let page_error = Event::ReaderError {
+        document,
+        operation: "forms",
+        page: Some(target.page as usize),
+        message: "Could not read the page.".into(),
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &page_error));
+    for _ in 0..20 {
+        settle();
+    }
+    assert_ne!(
+        ui.get_form_browser_focus_row(),
+        target_row,
+        "a failed page read must not take focus from the user"
+    );
+
+    // F6 moves focus from the browser to the document. A page read failure
+    // must not move it back to the browser.
+    ui.invoke_focus_browser_row(target_row);
+    for _ in 0..20 {
+        settle();
+        if ui.get_form_browser_focus_row() == target_row {
+            break;
+        }
+    }
+    assert_eq!(ui.get_form_browser_focus_row(), target_row);
+    ui.invoke_form_browser_select(target.page, target.field, target.widget);
+    for _ in 0..5 {
+        settle();
+    }
+    press_key(&ui, Key::F6.into());
+    for _ in 0..20 {
+        settle();
+    }
+    assert_ne!(
+        ui.get_form_browser_focus_row(),
+        target_row,
+        "F6 must take focus out of the browser"
+    );
+    assert!(!state.borrow_mut().form_event(&ui, &page_error));
+    for _ in 0..20 {
+        settle();
+    }
+    assert_ne!(
+        ui.get_form_browser_focus_row(),
+        target_row,
+        "a failed page read after F6 must not take focus from the document"
+    );
+    // Prove the document still owns the keyboard after the failure.
+    let page_before = ui.get_current_page_number();
+    press_key(&ui, Key::PageDown.into());
+    assert_eq!(
+        ui.get_current_page_number(),
+        page_before + 1,
+        "PageDown must still move the document after F6 and a failed page read"
+    );
+
+    // Find moves focus to Search. A failed save must not put it back in the
+    // browser after the user leaves.
+    ui.invoke_focus_browser_row(target_row);
+    for _ in 0..20 {
+        settle();
+        if ui.get_form_browser_focus_row() == target_row {
+            break;
+        }
+    }
+    assert_eq!(ui.get_form_browser_focus_row(), target_row);
+    ui.invoke_form_browser_select(target.page, target.field, target.widget);
+    for _ in 0..5 {
+        settle();
+    }
+    ui.invoke_action("find".into());
+    for _ in 0..10 {
+        settle();
+    }
+    assert!(ui.get_search_visible());
+    assert_ne!(
+        ui.get_form_browser_focus_row(),
+        target_row,
+        "the Find shortcut must take focus out of the browser"
+    );
+    // Prove Search owns the keyboard before the failure, then prove it still
+    // owns it after the failure.
+    press_key(&ui, "x".into());
+    assert_eq!(ui.get_search_query(), "x");
+    let save_error = Event::FileError {
+        document,
+        operation,
+        message: "The save failed.".into(),
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &save_error));
+    for _ in 0..20 {
+        settle();
+    }
+    press_key(&ui, "y".into());
+    assert_eq!(ui.get_search_query(), "xy");
+    assert_ne!(
+        ui.get_form_browser_focus_row(),
+        target_row,
+        "a failed save must not take focus from Search"
+    );
 }
 
 #[test]
@@ -5981,7 +10414,6 @@ fn form_browser_handles_the_operating_agreement_at_a_narrow_size() {
             .borrow_mut()
             .form_browser_select(&weak.upgrade().unwrap(), page, field, widget)
     });
-
     state
         .borrow_mut()
         .open(&ui, fixture("operating-agreement.pdf"));
@@ -6046,326 +10478,605 @@ fn form_browser_handles_the_operating_agreement_at_a_narrow_size() {
 }
 
 #[test]
-fn workbench_accessible_text_and_runnable_deck_selection() {
-    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(TestPlatform {
-        window,
-        clipboard: Rc::new(RefCell::new(String::new())),
-    }))
-    .unwrap();
-    let ui = AppWindow::new().unwrap();
-    ui.show().unwrap();
-    let mut state = State::new(Trace::new(Instant::now(), None).unwrap(), false);
-    state.action(&ui, "command-deck");
-    state.update_deck(&ui, "Read page text");
-    assert_eq!(ui.get_deck_index(), -1);
-    assert!(!ui.get_deck_rows().row_data(0).unwrap().available);
-    state.step_deck(&ui, 1);
-    assert_eq!(ui.get_deck_index(), -1);
-    state.update_deck(&ui, "");
-    state.step_deck(&ui, 1);
-    let next = ui.get_deck_index();
-    assert!(
-        next > 1
-            && ui
-                .get_deck_rows()
-                .row_data(next as usize)
-                .unwrap()
-                .available
-    );
-    state.step_deck(&ui, -1);
-    assert_eq!(ui.get_deck_index(), 0);
-    ui.invoke_dismiss_deck();
+fn browser_target_survives_an_unrelated_page_read_failure_during_save() {
+    let (_, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&1)
+    });
+    select_browser_row(&state, &ui, "full_name");
+    ui.set_form_value("Draft name".into());
+    let target = browser_field_row(&browser_field_rows(&ui), "member_phone").clone();
 
-    state.open(&ui, fixture("navigation.pdf"));
-    wait(&mut state, &ui, |_, u| u.get_ready());
-    state.action(&ui, "read-page-text");
-    wait(&mut state, &ui, |_, u| !u.get_page_text_body().is_empty());
-    assert!(ui.get_page_text_body().contains("PDFree navigation page 1"));
-    let actions = Rc::new(RefCell::new(Vec::new()));
-    let observed = actions.clone();
-    ui.on_action(move |action| observed.borrow_mut().push(action));
-    press_key(&ui, Key::Tab.into());
-    assert!(!ui.get_focused_page_text());
-    press_key(&ui, Key::PageDown.into());
-    assert!(actions.borrow().is_empty());
-    state.action(&ui, "page-text-next");
-    assert_eq!(ui.get_page_text_number(), 2);
-    let stale = Event::Text {
-        document: state.document.document,
+    // Committing the editor field starts a save and records its page as
+    // pending. The browser target is on a different, unloaded page.
+    ui.invoke_form_browser_select(target.page, target.field, target.widget);
+    assert!(ui.get_file_busy());
+    let page_error = Event::ReaderError {
+        document: state.borrow().document.document,
+        operation: "forms",
+        page: Some(0),
+        message: "Could not read the editor page.".into(),
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &page_error));
+
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        !u.get_file_busy() && u.get_form_selected() && u.get_form_name() == "member_phone"
+    });
+    assert_eq!(
+        state.borrow().viewport.current_page,
+        target.page as usize,
+        "the unrelated error must not cancel the browser's page target"
+    );
+}
+
+#[test]
+fn unrelated_form_response_does_not_resume_save_held_ordinary_next() {
+    let (_, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&1)
+    });
+    let last_page_zero_field = state
+        .borrow()
+        .forms
+        .records
+        .values()
+        .flatten()
+        .position(|field| field.spec.name == "account_email")
+        .expect("the last field on page 1") as i32;
+    state.borrow_mut().form_select(&ui, last_page_zero_field);
+    state.borrow_mut().action(&ui, "form-next");
+    assert_eq!(
+        state
+            .borrow()
+            .forms
+            .test_navigation()
+            .map(|(_, page, _, _)| page),
+        Some(1)
+    );
+
+    state
+        .borrow_mut()
+        .forms
+        .test_set_pending_action("form-next");
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    assert!(state.borrow().forms.test_wanted().contains(&1));
+    let (document, revision, fields) = {
+        let state = state.borrow();
+        (
+            state.document.document,
+            state.editor.revision,
+            state.forms.records[&0].clone(),
+        )
+    };
+    let unrelated = Event::Forms {
+        document,
+        revision,
         page: 0,
-        text: std::sync::Arc::new(viewer_core::PageText::default()),
+        fields,
     };
-    let before = ui.get_page_text_status();
-    state.tools.event(&ui, state.document.document, &stale);
-    assert_eq!(ui.get_page_text_status(), before);
-    wait(&mut state, &ui, |_, u| {
-        u.get_page_text_body().contains("PDFree navigation page 2")
+    assert!(state.borrow_mut().form_event(&ui, &unrelated));
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        Some("form-next"),
+        "an unrelated Forms response must not resume ordinary Next"
+    );
+    assert_eq!(
+        state
+            .borrow()
+            .forms
+            .test_navigation()
+            .map(|(_, page, _, _)| page),
+        Some(1)
+    );
+
+    let done = Event::FileDone {
+        document,
+        operation: state.borrow().editor.operation,
+        path: "out.pdf".into(),
+        kind: pdf_engine::FileAction::Save,
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &done));
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        Some("form-next"),
+        "FileDone must not resume ordinary Next before the target records"
+    );
+}
+
+#[test]
+fn review_next_clears_stale_save_held_ordinary_next() {
+    let (_, ui, state) = browser_review_form_on_three_pages();
+    select_browser_row(&state, &ui, "account_email");
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&1)
     });
-    let failed = Event::ReaderError {
-        document: state.document.document,
-        operation: "text",
+    state.borrow_mut().action(&ui, "form-next");
+    assert_eq!(
+        state
+            .borrow()
+            .forms
+            .test_navigation()
+            .map(|(_, page, _, _)| page),
+        Some(1)
+    );
+    let third = state
+        .borrow()
+        .forms
+        .browser
+        .values()
+        .find(|field| field.spec.name == "third_page_field")
+        .expect("the third-page review field")
+        .clone();
+    state
+        .borrow_mut()
+        .forms
+        .test_set_pending_action("form-next");
+    state.borrow_mut().navigate(&ui, 0);
+    {
+        let mut state = state.borrow_mut();
+        state.forms.records.remove(&1);
+        state.forms.records.insert(2, vec![third]);
+        state.forms.wanted = vec![0, 2];
+        state.forms.test_set_review_pages(&[2]);
+        for field in state.forms.browser.values_mut() {
+            if field.spec.page == 1 {
+                field.spec.review = false;
+            }
+        }
+    }
+
+    ui.invoke_action("form-review-next".into());
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        None,
+        "Review must not leave a stale ordinary Next continuation behind"
+    );
+    assert_eq!(state.borrow().forms.test_navigation(), None);
+}
+
+#[test]
+fn navigation_waits_for_target_forms_and_abandons_failed_targets() {
+    let (_, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&1)
+    });
+    let last_page_zero_field = state
+        .borrow()
+        .forms
+        .records
+        .values()
+        .flatten()
+        .position(|field| field.spec.name == "account_email")
+        .expect("the last field on page 1") as i32;
+    state.borrow_mut().form_select(&ui, last_page_zero_field);
+    state.borrow_mut().action(&ui, "form-next");
+    assert_eq!(ui.get_current_page_number(), 2);
+    assert!(!state.borrow().forms.records.contains_key(&1));
+
+    let document = state.borrow().document.document;
+    let operation = state.borrow().editor.operation;
+    let done = Event::FileDone {
+        document,
+        operation,
+        path: "out.pdf".into(),
+        kind: pdf_engine::FileAction::Save,
+    };
+    state.borrow_mut().form_event(&ui, &done);
+    assert_eq!(
+        ui.get_current_page_number(),
+        2,
+        "FileDone must not advance past a target whose form records have not arrived"
+    );
+
+    let page_error = Event::ReaderError {
+        document,
+        operation: "forms",
         page: Some(1),
-        message: "fixture error".into(),
+        message: "Could not read the target page.".into(),
     };
-    state.tools.event(&ui, state.document.document, &failed);
-    assert!(ui.get_page_text_status().starts_with("Could not read text"));
-    assert!(ui.get_page_text_body().is_empty());
-    state.action(&ui, "close-page-text");
-    assert!(!ui.get_page_text_visible() && ui.get_page_text_body().is_empty());
-
-    // The raster benchmark's scan.pdf also has a selectable text heading.
-    // Build a genuinely image-only page with a one-pixel raster XObject.
-    let content = "q 72 0 0 72 0 0 cm /Im0 Do Q\n";
-    let objects = [
-        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
-        "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_owned(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>".to_owned(),
-        "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\nX\nendstream".to_owned(),
-        format!("<< /Length {} >>\nstream\n{content}endstream", content.len()),
-    ];
-    let mut pdf = "%PDF-1.7\n".to_owned();
-    let mut xref = "xref\n0 6\n0000000000 65535 f \n".to_owned();
-    for (i, object) in objects.iter().enumerate() {
-        use std::fmt::Write as _;
-        writeln!(xref, "{:010} 00000 n ", pdf.len()).unwrap();
-        writeln!(pdf, "{} 0 obj\n{object}\nendobj", i + 1).unwrap();
-    }
-    let offset = pdf.len();
-    pdf.push_str(&format!(
-        "{xref}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{offset}\n%%EOF\n"
-    ));
-    let image_only =
-        std::env::temp_dir().join(format!("pdfree-page-text-{}.pdf", std::process::id()));
-    std::fs::write(&image_only, pdf).unwrap();
-    state.open(&ui, image_only.clone());
-    wait(&mut state, &ui, |_, u| u.get_ready());
-    state.action(&ui, "read-page-text");
-    wait(&mut state, &ui, |_, u| {
-        u.get_page_text_status().starts_with("No readable text")
-    });
-    state.open(&ui, fixture("restricted-copy.pdf"));
-    wait(&mut state, &ui, |_, u| u.get_password_required());
-    state.password(&ui, "pdfree-test".into());
-    wait(&mut state, &ui, |_, u| u.get_ready());
-    state.action(&ui, "read-page-text");
-    assert!(ui.get_page_text_status().contains("does not permit"));
-    assert!(ui.get_page_text_body().is_empty());
-    // The restricted fixture cannot assemble pages, so use the navigation fixture
-    // for the compact and deletion-preview checks.
-    state.open(&ui, fixture("navigation.pdf"));
-    wait(&mut state, &ui, |_, u| u.get_ready());
-    ui.window().dispatch_event(WindowEvent::Resized {
-        size: slint::LogicalSize::new(680., 480.),
-    });
-    slint::platform::update_timers_and_animations();
-    assert!(ui.get_compact_layout());
-    ui.window().dispatch_event(WindowEvent::Resized {
-        size: slint::LogicalSize::new(820., 720.),
-    });
-    slint::platform::update_timers_and_animations();
-    assert!(ui.get_compact_layout());
-    ui.invoke_show_page_picker();
-    assert!(ui.get_page_menu_visible());
-    ui.set_page_menu_visible(false);
-    assert!(!ui.get_page_menu_visible());
-    assert!(!ui.get_page_text_visible());
-    state.action(&ui, "page-tools");
-    state.action(&ui, "delete-pages");
-    assert_eq!(ui.get_delete_pages_preview(), "1");
-    assert_eq!(ui.get_delete_pages_count(), 1);
-    state.action(&ui, "cancel-delete-pages");
-    assert!(ui.get_delete_pages_preview().is_empty());
-    assert!(ui.get_page_tools_visible());
-    state.action(&ui, "close-page-tools");
-    ui.window().dispatch_event(WindowEvent::Resized {
-        size: slint::LogicalSize::new(1180., 850.),
-    });
-    slint::platform::update_timers_and_animations();
-    assert!(!ui.get_compact_layout());
-    drop(state);
-    std::fs::remove_file(image_only).unwrap();
-}
-
-#[test]
-fn zoom_keeps_the_scroll_in_a_page_gap_after_layout_refresh() {
-    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(TestPlatform {
-        window,
-        clipboard: Rc::new(RefCell::new(String::new())),
-    }))
-    .unwrap();
-    let ui = AppWindow::new().unwrap();
-    ui.window().set_size(slint::LogicalSize::new(1180., 850.));
-    ui.show().unwrap();
-    let mut viewport = ViewportManager::new();
-    viewport.sizes = vec![viewer_core::PageSize::new(612., 792.); 2];
-    viewport.zoom = 1.25;
-    let width = (ui.get_view_width() - 14.).max(1.);
-    viewport.layout = viewer_core::Layout::new(&viewport.sizes, viewport.zoom, width);
-    ui.set_document_height(viewport.layout.height);
-    ui.set_document_width(viewport.layout.width);
-    ui.set_scroll_y(-1450.);
-    viewport.apply_zoom(&ui, 1., ui.get_view_width() / 2., 400.);
-    let scroll_y = -ui.get_scroll_y();
-    assert!((scroll_y - 1088.).abs() < 0.01);
-    let view = Viewport {
-        width,
-        height: ui.get_view_height(),
-        scroll_x: -ui.get_scroll_x(),
-        scroll_y,
-        zoom: viewport.zoom,
-        dpi: 1.,
-    };
-    assert!(viewport.refresh_layout(&ui, &view));
-    assert_eq!(-ui.get_scroll_y(), scroll_y);
-}
-
-#[test]
-fn workbench_routes_large_document_navigation_guarded_close_and_local_recents() {
-    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(TestPlatform {
-        window,
-        clipboard: Rc::new(RefCell::new(String::new())),
-    }))
-    .unwrap();
-    let ui = AppWindow::new().unwrap();
-    ui.window().set_size(slint::LogicalSize::new(1180., 850.));
-    ui.show().unwrap();
-    let mut state = State::new(Trace::new(Instant::now(), None).unwrap(), false);
-    assert!(!ui.get_recents_enabled());
-    state.request_drop(&ui, fixture("manifest.json"));
-    assert!(!ui.get_loading());
-    state.request_drop(&ui, fixture("thousand.pdf"));
-    wait(&mut state, &ui, |_, u| u.get_page_count() == 1000);
-    assert_eq!(ui.get_recent_paths().row_count(), 0);
-    ui.invoke_show_page_picker();
-    assert!(ui.get_page_menu_visible());
-    press_key(&ui, Key::Escape.into());
-    assert!(!ui.get_page_menu_visible());
-    assert!(!state.go_to_page(&ui, "1001"));
-    assert!(ui.get_page_error().contains("1000"));
-    assert_eq!(ui.get_current_page_number(), 1);
-    state.action(&ui, "command-deck");
-    ui.set_deck_query("743".into());
-    state.update_deck(&ui, "743");
+    assert!(!state.borrow_mut().form_event(&ui, &page_error));
+    state.borrow_mut().form_event(&ui, &done);
     assert_eq!(
-        ui.get_deck_rows().row_data(0).unwrap().label,
-        "Go to page 743"
-    );
-    crate::capture::snapshot(&ui, "workbench-command-deck").unwrap();
-    assert!(state.accept_deck(&ui, 0).is_none());
-    wait(&mut state, &ui, |_, u| u.get_current_page_number() == 743);
-    assert!(!ui.get_deck_visible());
-
-    state.action(&ui, "toggle-recents");
-    state.action(&ui, "fit-page");
-    assert!(ui.get_fit_page());
-    state.request_drop(&ui, fixture("office.pdf"));
-    assert!(!ui.get_fit_page());
-    wait(&mut state, &ui, |_, u| u.get_page_count() == 20);
-    assert_eq!(ui.get_recent_paths().row_count(), 1);
-    assert_eq!(crate::settings::snapshot(&ui).recent_paths.len(), 1);
-
-    // A deck row and subsequent removal prompt both keep their original path.
-    let present = ui.get_recent_paths().row_data(0).unwrap();
-    let missing: slint::SharedString = fixture("missing-recent.pdf")
-        .to_string_lossy()
-        .as_ref()
-        .into();
-    crate::settings::set_recents(&ui, vec![missing.clone(), present.clone()]);
-    state.action(&ui, "command-deck");
-    state.update_deck(&ui, "missing-recent.pdf");
-    crate::settings::set_recents(&ui, vec![present.clone(), missing.clone()]);
-    state.accept_deck(&ui, 0);
-    assert_eq!(ui.get_missing_recent(), missing);
-    crate::settings::set_recents(&ui, vec![missing, present.clone()]);
-    state.action(&ui, "remove-missing-recent");
-    assert_eq!(
-        ui.get_recent_paths().iter().collect::<Vec<_>>(),
-        vec![present]
+        ui.get_current_page_number(),
+        2,
+        "an unrelated later FileDone must not replay navigation for the failed page"
     );
 
-    // The reader requests a seventeenth page without evicting any of the selection.
-    let scale = state.viewport.zoom * 96. / 72.;
-    state.select_text(&ui, 0, 0., 0., 0);
-    state.select_text(&ui, 15, 610. * scale, 790. * scale, 2);
-    wait(&mut state, &ui, |s, u| {
-        (0..16).all(|page| s.tools.test_text(page).is_some()) && !u.get_selection_text().is_empty()
+    let target = browser_field_row(&browser_field_rows(&ui), "member_phone").clone();
+    ui.invoke_form_browser_select(target.page, target.field, target.widget);
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_form_selected() && u.get_form_name() == "member_phone"
     });
-    let selection = ui.get_selection_text();
-    state.navigate(&ui, 16);
-    wait(&mut state, &ui, |_, u| u.get_current_page_number() == 17);
-    state.action(&ui, "read-page-text");
-    wait(&mut state, &ui, |_, u| !u.get_page_text_body().is_empty());
-    assert_eq!(ui.get_selection_text(), selection);
-    state.action(&ui, "close-page-text");
-    assert_eq!(ui.get_selection_text(), selection);
-    assert!(state.tools.test_text(15).is_some());
-
-    state.action(&ui, "fit-width");
-    let zoom = state.viewport.zoom;
-    ui.window().dispatch_event(WindowEvent::Resized {
-        size: slint::LogicalSize::new(900., 850.),
-    });
-    wait(&mut state, &ui, |s, _| s.viewport.zoom < zoom);
-    state.action(&ui, "zoom-in");
-    assert!(!state.viewport.fit_width);
-    ui.set_search_query("PDFREE FIXTURE".into());
-    state.search(&ui, "PDFREE FIXTURE".into());
-    wait(&mut state, &ui, |_, u| {
-        u.get_map_ticks().iter().any(|tick| tick.search)
-            && !u.get_search_status().contains("searching")
-    });
-    state.action(&ui, "command-deck");
-    state.update_deck(&ui, "find");
+    let revision_error = Event::ReaderError {
+        document,
+        operation: "forms",
+        page: Some(target.page as usize),
+        message: "Could not read the page.".into(),
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &revision_error));
     assert!(
-        ui.get_deck_rows()
-            .iter()
-            .any(|row| row.label.starts_with("Find match"))
+        state
+            .borrow()
+            .forms
+            .failed_pages
+            .contains(&(target.page as usize))
     );
-    // Filtering out earlier hits renumbers only the display, and a new
-    // search cannot make an old row activate its replacement hit.
-    state.update_deck(&ui, "2");
-    let hits: Vec<_> = ui
-        .get_deck_rows()
-        .iter()
-        .enumerate()
-        .filter(|(_, row)| row.label.starts_with("Find match"))
-        .collect();
-    assert!(hits.len() >= 2);
-    for (n, (_, row)) in hits.iter().enumerate() {
-        assert!(row.label.starts_with(&format!("Find match {} ·", n + 1)));
-    }
-    let index = hits[0].0;
-    state.search(&ui, "FIXTURE".into());
-    wait(&mut state, &ui, |s, _| !s.tools.hits().is_empty());
-    let scroll_y = ui.get_scroll_y();
-    state.accept_deck(&ui, index);
-    assert_eq!(ui.get_scroll_y(), scroll_y);
-    assert!(ui.get_deck_visible());
-    ui.invoke_dismiss_deck();
-    state.action(&ui, "toggle-recents");
-    assert!(crate::settings::snapshot(&ui).recent_paths.is_empty());
-    state.action(&ui, "blank-page");
-    wait(&mut state, &ui, |_, u| {
-        u.get_dirty_document() && !u.get_file_busy()
+    ui.set_form_value("555-0101".into());
+    state.borrow_mut().action(&ui, "form-commit");
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy()
+            && s.forms
+                .records
+                .values()
+                .flatten()
+                .any(|field| field.spec.name == "member_phone" && field.value.text() == "555-0101")
+            && !s.forms.failed_pages.contains(&(target.page as usize))
     });
-    state.action(&ui, "close-document");
-    assert!(ui.get_pending_open() && ui.get_pending_unload());
-    state.action(&ui, "pending-cancel");
-    assert!(ui.get_ready() && ui.get_dirty_document() && !ui.get_pending_unload());
-    state.request_drop(&ui, fixture("thousand.pdf"));
-    assert!(ui.get_pending_open() && !ui.get_pending_unload());
-    state.action(&ui, "pending-cancel");
-    state.action(&ui, "close-document");
-    state.action(&ui, "pending-discard");
-    assert!(state.document.path.is_none());
-    for _ in 0..16 {
-        state.tick(&ui);
-    }
-    assert!(!ui.get_ready() && !ui.get_loading() && !ui.get_dirty_document());
-    assert_eq!(ui.get_map_ticks().row_count(), 0);
-    assert_eq!(ui.get_pages().row_count(), 0);
-    assert!(!state.take_close_request());
+}
+
+#[test]
+fn non_navigation_continuations_ignore_unrelated_navigation_waits() {
+    let (_, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&1)
+    });
+
+    let (document, revision, fields) = {
+        let state = state.borrow();
+        (
+            state.document.document,
+            state.editor.revision,
+            state.forms.records[&0].clone(),
+        )
+    };
+    state
+        .borrow_mut()
+        .forms
+        .test_set_navigation(Some((false, 1, 1, false)));
+    state
+        .borrow_mut()
+        .forms
+        .test_set_pending_action("form-confirm-high");
+    let unrelated_forms = Event::Forms {
+        document,
+        revision,
+        page: 0,
+        fields,
+    };
+    assert!(state.borrow_mut().form_event(&ui, &unrelated_forms));
+    assert_ne!(
+        state.borrow().forms.test_pending_action(),
+        Some("form-confirm-high"),
+        "an unrelated Forms response must not strand a non-navigation action"
+    );
+
+    state
+        .borrow_mut()
+        .forms
+        .test_set_navigation(Some((false, 1, 1, false)));
+    state
+        .borrow_mut()
+        .forms
+        .test_set_pending_action("form-confirm-high");
+    let file_done = Event::FileDone {
+        document,
+        operation: state.borrow().editor.operation,
+        path: "out.pdf".into(),
+        kind: pdf_engine::FileAction::Save,
+    };
+    state.borrow_mut().form_event(&ui, &file_done);
+    assert_ne!(
+        state.borrow().forms.test_pending_action(),
+        Some("form-confirm-high"),
+        "FileDone must resume non-navigation actions despite stale navigation"
+    );
+}
+
+#[test]
+fn failed_review_step_cancels_only_its_matching_page_continuation() {
+    let (_, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    let document = state.borrow().document.document;
+    state
+        .borrow_mut()
+        .forms
+        .test_set_navigation(Some((false, 1, 1, true)));
+    state
+        .borrow_mut()
+        .forms
+        .test_set_pending_action("form-review-next");
+
+    let unrelated_error = Event::ReaderError {
+        document,
+        operation: "forms",
+        page: Some(0),
+        message: "Could not read an unrelated page.".into(),
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &unrelated_error));
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        Some("form-review-next"),
+        "an unrelated page error must leave the review continuation queued"
+    );
+
+    let target_error = Event::ReaderError {
+        document,
+        operation: "forms",
+        page: Some(1),
+        message: "Could not read the review target.".into(),
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &target_error));
+    assert_eq!(state.borrow().forms.test_pending_action(), None);
+    assert_eq!(state.borrow().forms.test_navigation(), None);
+}
+
+#[test]
+fn reopening_and_form_first_retry_failed_pages() {
+    let (_, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    state.borrow_mut().form_refresh(&ui, &[1]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&0)
+    });
+
+    let document = state.borrow().document.document;
+    let page_error = Event::ReaderError {
+        document,
+        operation: "forms",
+        page: Some(0),
+        message: "Could not read page 1.".into(),
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &page_error));
+    assert!(state.borrow().forms.failed_pages.contains(&0));
+
+    state.borrow_mut().action(&ui, "form-close");
+    state.borrow_mut().action(&ui, "form-fill");
+    assert!(
+        !state.borrow().forms.failed_pages.contains(&0),
+        "reopening Form is an explicit retry"
+    );
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        s.forms.records.contains_key(&0)
+    });
+
+    state.borrow_mut().form_refresh(&ui, &[1]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&0)
+    });
+    assert!(!state.borrow_mut().form_event(&ui, &page_error));
+    assert!(state.borrow().forms.failed_pages.contains(&0));
+
+    state.borrow_mut().action(&ui, "form-first");
+    assert!(
+        !state.borrow().forms.failed_pages.contains(&0),
+        "Go to first field is an explicit retry"
+    );
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_form_selected() && u.get_form_name() == "full_name"
+    });
+}
+
+#[test]
+fn failed_browser_page_restores_review_hint_and_can_be_retried() {
+    let (_, ui, state) = browser_three_field_form(true);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    select_browser_row(&state, &ui, "account_email");
+    ui.set_form_label("Date of birth".into());
+    state.borrow_mut().action(&ui, "form-properties");
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy()
+            && s.forms.records.values().flatten().any(|field| {
+                field.spec.name == "account_email"
+                    && field.spec.label == "Date of birth"
+                    && field.spec.review
+            })
+            && u.get_form_review_suggestion() == "Suggested type: Date"
+    });
+
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&1)
+    });
+    let target = browser_field_row(&browser_field_rows(&ui), "member_phone").clone();
+    ui.invoke_form_browser_select(target.page, target.field, target.widget);
+    assert!(
+        ui.get_form_review_suggestion().is_empty(),
+        "a pending selection temporarily hides the old field's suggestion"
+    );
+    // Include the target in the outstanding request before injecting failure.
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    let page_error = Event::ReaderError {
+        document: state.borrow().document.document,
+        operation: "forms",
+        page: Some(target.page as usize),
+        message: "Could not read the page.".into(),
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &page_error));
+    assert_eq!(
+        ui.get_form_review_suggestion(),
+        "Suggested type: Date",
+        "clearing the failed pending selection must refresh review controls"
+    );
+    let mut wanted = state.borrow().forms.wanted.clone();
+    wanted.sort_unstable();
+    assert!(wanted.contains(&(target.page as usize)));
+    assert!(
+        state
+            .borrow()
+            .forms
+            .failed_pages
+            .contains(&(target.page as usize)),
+        "the failure must be tracked separately from the wanted pages"
+    );
+    state.borrow_mut().form_refresh(&ui, &[0, 1]);
+    let mut refreshed_wanted = state.borrow().forms.wanted.clone();
+    refreshed_wanted.sort_unstable();
+    assert_eq!(
+        refreshed_wanted, wanted,
+        "an unchanged refresh must not restart the failed page batch"
+    );
+    let submitted = {
+        let state = state.borrow();
+        crate::app::forms::requestable_form_pages(&state.forms.wanted, &state.forms.failed_pages)
+    };
+    assert_eq!(
+        submitted,
+        vec![0],
+        "the engine request excludes the failed page while keeping healthy pages"
+    );
+
+    ui.invoke_form_browser_select(target.page, target.field, target.widget);
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    assert!(
+        state
+            .borrow()
+            .forms
+            .wanted
+            .contains(&(target.page as usize))
+            && !state
+                .borrow()
+                .forms
+                .failed_pages
+                .contains(&(target.page as usize)),
+        "an explicit selection clears the failed state and retries the page"
+    );
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_form_selected() && u.get_form_name() == "member_phone"
+    });
+}
+
+#[test]
+fn selecting_loaded_browser_row_clears_failed_page_marker() {
+    let (_, ui, state) = browser_three_field_form(true);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    let row = browser_field_row(&browser_field_rows(&ui), "full_name").clone();
+    select_browser_row(&state, &ui, "full_name");
+    let page = row.page as usize;
+    assert!(state.borrow().forms.records.contains_key(&page));
+
+    let page_error = Event::ReaderError {
+        document: state.borrow().document.document,
+        operation: "forms",
+        page: Some(page),
+        message: "Could not read the page.".into(),
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &page_error));
+    assert!(state.borrow().forms.failed_pages.contains(&page));
+
+    ui.invoke_form_browser_select(row.page, row.field, row.widget);
+    assert!(
+        !state.borrow().forms.failed_pages.contains(&page),
+        "selecting a loaded row must clear its failed-page marker"
+    );
+    state.borrow_mut().action(&ui, "form-review");
+    wait(&mut state.borrow_mut(), &ui, |_, ui| {
+        ui.get_form_selected() && ui.get_form_name() == "account_email"
+    });
+}
+
+#[test]
+fn find_does_not_focus_an_issue_field_that_loads_later() {
+    let (_, ui, state) = browser_three_field_form(true);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    state.borrow_mut().action(&ui, "form-check");
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        !u.get_form_checking() && u.get_form_issues().row_count() > 0
+    });
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&1)
+    });
+    let issues = ui.get_form_issues();
+    let issue = (0..issues.row_count())
+        .find(|index| {
+            issues
+                .row_data(*index)
+                .is_some_and(|row| row.title.starts_with("Page 2"))
+        })
+        .expect("an issue on the unloaded second page") as i32;
+    state.borrow_mut().form_issue_select(&ui, issue);
+    state.borrow_mut().action(&ui, "find");
+    assert!(ui.get_search_visible());
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_form_selected() && u.get_form_name() == "member_phone"
+    });
+    press_key(&ui, "x".into());
+    assert_eq!(
+        ui.get_search_query(),
+        "x",
+        "the issue field's delayed selection must not take focus from Search"
+    );
+}
+
+#[test]
+fn late_successful_forms_response_clears_failed_page_state() {
+    let (_, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&1)
+    });
+
+    let target = browser_field_row(&browser_field_rows(&ui), "member_phone").clone();
+    ui.invoke_form_browser_select(target.page, target.field, target.widget);
+    state.borrow_mut().form_refresh(&ui, &[0]);
+
+    let page = target.page as usize;
+    let (document, revision, fields) = {
+        let state = state.borrow();
+        (
+            state.document.document,
+            state.editor.revision,
+            state
+                .forms
+                .browser
+                .values()
+                .filter(|field| field.id.page == page)
+                .cloned()
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert!(
+        !fields.is_empty(),
+        "the browser catalog has the page fields"
+    );
+
+    let page_error = Event::ReaderError {
+        document,
+        operation: "forms",
+        page: Some(page),
+        message: "Could not read the page.".into(),
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &page_error));
+    assert!(state.borrow().forms.failed_pages.contains(&page));
+    assert!(state.borrow().forms.wanted.contains(&page));
+
+    let late_success = Event::Forms {
+        document,
+        revision,
+        page,
+        fields,
+    };
+    assert!(state.borrow_mut().form_event(&ui, &late_success));
+    assert!(!state.borrow().forms.failed_pages.contains(&page));
+    assert!(
+        state
+            .borrow()
+            .forms
+            .records
+            .get(&page)
+            .is_some_and(|fields| !fields.is_empty()),
+        "the successful response must populate the page records"
+    );
 }

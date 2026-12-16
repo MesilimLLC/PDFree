@@ -63,11 +63,11 @@
         { "page": 5, "box": [203.38, 306.29, 233.38, 323.29], "label": "Date (day)", "type": "Text" },
         { "page": 5, "box": [269.68, 306.29, 365.68, 323.29], "label": "Date (month)", "type": "Text" },
         { "page": 5, "box": [383.68, 306.29, 407.68, 323.29], "label": "Date (year)", "type": "Text" },
-        { "page": 5, "box": [56.8, 334.19, 272.8, 351.19], "label": "Signature of Member", "type": "Text" },
-        { "page": 5, "box": [305, 334.19, 521, 351.19], "label": "Signature of Member", "type": "Text" },
+        { "page": 5, "box": [56.8, 334.19, 272.8, 351.19], "label": "Signature of Member", "type": "VisualSignature" },
+        { "page": 5, "box": [305, 334.19, 521, 351.19], "label": "Signature of Member", "type": "VisualSignature" },
         { "page": 5, "box": [56.8, 368.99, 272.8, 385.99], "label": "Signature of Member", "type": "Text" },
-        { "page": 5, "box": [305, 368.99, 521, 385.99], "label": "Signature of Member", "type": "Text" },
-        { "page": 6, "box": [56.8, 163.49, 308.8, 180.49], "label": "Signature of Chief Executive Member", "type": "Text" },
+        { "page": 5, "box": [305, 368.99, 521, 385.99], "label": "Signature of Member", "type": "VisualSignature" },
+        { "page": 6, "box": [56.8, 163.49, 308.8, 180.49], "label": "Signature of Chief Executive Member", "type": "VisualSignature" },
         { "page": 6, "box": [56.8, 204.89, 218.8, 221.89], "label": "Printed Name", "type": "Text" },
         { "page": 6, "box": [56.8, 246.29, 212.8, 263.29], "label": "Address", "type": "Text" },
         { "page": 6, "box": [56.8, 262.19, 212.8, 279.19], "label": "Address", "type": "Text" },
@@ -81,10 +81,10 @@
         { "page": 6, "box": [171.45, 535.19, 213.45, 552.19], "label": "Date (day)", "type": "Text" },
         { "page": 6, "box": [246.75, 535.19, 390.75, 552.19], "label": "Date (month)", "type": "Text" },
         { "page": 6, "box": [408.75, 535.19, 444.75, 552.19], "label": "Date (year)", "type": "Text" },
-        { "page": 6, "box": [56.8, 577.19, 230.8, 594.19], "label": "Signature of Member", "type": "Text" },
-        { "page": 6, "box": [305, 577.19, 479, 594.19], "label": "Signature of Member", "type": "Text" },
-        { "page": 6, "box": [56.8, 618.59, 230.8, 635.59], "label": "Signature of Member", "type": "Text" },
-        { "page": 6, "box": [305, 618.59, 479, 635.59], "label": "Signature of Member", "type": "Text" }
+        { "page": 6, "box": [56.8, 577.19, 230.8, 594.19], "label": "Signature of Member", "type": "VisualSignature" },
+        { "page": 6, "box": [305, 577.19, 479, 594.19], "label": "Signature of Member", "type": "VisualSignature" },
+        { "page": 6, "box": [56.8, 618.59, 230.8, 635.59], "label": "Signature of Member", "type": "VisualSignature" },
+        { "page": 6, "box": [305, 618.59, 479, 635.59], "label": "Signature of Member", "type": "VisualSignature" }
       ]
     }
   ]
