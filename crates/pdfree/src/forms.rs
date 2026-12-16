@@ -57,7 +57,7 @@ fn holds_navigation_target(action: &str) -> bool {
 /// action replaces any of these, including the main Review action waiting on
 /// an unloaded queue front.
 fn is_navigation_continuation(action: &str) -> bool {
-    action == "form-review" || waits_for_navigation_page(action)
+    action == "form-review" || holds_navigation_target(action)
 }
 
 /// Pick the next or previous review page. When the current page is not in the
@@ -1944,6 +1944,7 @@ impl State {
             .enumerate()
             .find(|(_, f)| f.id == id);
         if let Some((record_index, _)) = loaded {
+            self.forms.failed_pages.remove(&spec.page);
             // The browser row keeps keyboard focus, so the panel does not
             // scroll to the editor and the list stays in view.
             self.form_select_inner(ui, record_index as i32, true, false);
@@ -3189,7 +3190,7 @@ impl State {
                         .forms
                         .pending_action
                         .as_deref()
-                        .is_some_and(waits_for_navigation_page)
+                        .is_some_and(holds_navigation_target)
                 {
                     self.forms.pending_action = None;
                 }
@@ -5242,10 +5243,8 @@ impl State {
             // `wanted` tracks intent, while persistent read failures are
             // retried only after retry_form_page clears their marker.
             let request = requestable_form_pages(&wanted, &self.forms.failed_pages);
-            if !request.is_empty() {
-                self.engine
-                    .form_pages(self.document.document, self.editor.revision, request);
-            }
+            self.engine
+                .form_pages(self.document.document, self.editor.revision, request);
         }
         // Truncated catalogs derive batch controls from loaded page records.
         // Refresh them after records are evicted as well as after they arrive.

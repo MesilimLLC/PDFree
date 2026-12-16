@@ -10588,6 +10588,58 @@ fn unrelated_form_response_does_not_resume_save_held_ordinary_next() {
 }
 
 #[test]
+fn review_next_clears_stale_save_held_ordinary_next() {
+    let (_, ui, state) = browser_review_form_on_three_pages();
+    select_browser_row(&state, &ui, "account_email");
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&1)
+    });
+    state.borrow_mut().action(&ui, "form-next");
+    assert_eq!(
+        state
+            .borrow()
+            .forms
+            .test_navigation()
+            .map(|(_, page, _, _)| page),
+        Some(1)
+    );
+    let third = state
+        .borrow()
+        .forms
+        .browser
+        .values()
+        .find(|field| field.spec.name == "third_page_field")
+        .expect("the third-page review field")
+        .clone();
+    state
+        .borrow_mut()
+        .forms
+        .test_set_pending_action("form-next");
+    state.borrow_mut().navigate(&ui, 0);
+    {
+        let mut state = state.borrow_mut();
+        state.forms.records.remove(&1);
+        state.forms.records.insert(2, vec![third]);
+        state.forms.wanted = vec![0, 2];
+        state.forms.test_set_review_pages(&[2]);
+        for field in state.forms.browser.values_mut() {
+            if field.spec.page == 1 {
+                field.spec.review = false;
+            }
+        }
+    }
+
+    ui.invoke_action("form-review-next".into());
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        None,
+        "Review must not leave a stale ordinary Next continuation behind"
+    );
+    assert_eq!(state.borrow().forms.test_navigation(), None);
+}
+
+#[test]
 fn navigation_waits_for_target_forms_and_abandons_failed_targets() {
     let (_, ui, state) = browser_three_field_form(false);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
@@ -10765,6 +10817,35 @@ fn failed_review_step_cancels_only_its_matching_page_continuation() {
     assert!(!state.borrow_mut().form_event(&ui, &target_error));
     assert_eq!(state.borrow().forms.test_pending_action(), None);
     assert_eq!(state.borrow().forms.test_navigation(), None);
+}
+
+#[test]
+fn selecting_a_loaded_browser_row_clears_its_failed_page_state() {
+    let (_, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        s.forms.records.contains_key(&0)
+    });
+
+    let page_error = Event::ReaderError {
+        document: state.borrow().document.document,
+        operation: "forms",
+        page: Some(0),
+        message: "A duplicate read failed.".into(),
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &page_error));
+    assert!(state.borrow().forms.failed_pages.contains(&0));
+
+    let row = browser_field_row(&browser_field_rows(&ui), "full_name").clone();
+    ui.invoke_form_browser_select(row.page, row.field, row.widget);
+    assert!(
+        !state.borrow().forms.failed_pages.contains(&0),
+        "selecting the loaded row must clear its stale failure marker"
+    );
+    assert!(
+        state.borrow().forms.records.contains_key(&0),
+        "the loaded records remain usable"
+    );
 }
 
 #[test]
