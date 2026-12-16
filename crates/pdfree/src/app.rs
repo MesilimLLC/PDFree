@@ -32,6 +32,16 @@ mod render_manager;
 mod viewport;
 
 pub use editing::ToolDialog;
+pub use forms::{FieldMapDialog, ValuesDialog};
+pub(crate) use forms::{reveal_browser_row, update_browser_window};
+
+/// Create a window with the English panel copy already applied. Settings can
+/// replace it before the first show, and tests get the same defaults.
+pub fn new_window() -> Result<AppWindow, slint::PlatformError> {
+    let ui = AppWindow::new()?;
+    crate::i18n::apply_defaults(&ui, viewer_core::Locale::EnUs);
+    Ok(ui)
+}
 
 pub struct State {
     pub(crate) engine: Engine,
@@ -51,14 +61,25 @@ pub struct State {
 }
 
 impl State {
+    #[cfg(test)]
     pub fn new(trace: Trace, benchmark: bool) -> Self {
+        Self::new_with_detection_cache(trace, benchmark, None)
+    }
+
+    /// `detection_cache` enables page results on disk. Tests and callers that
+    /// need isolated state pass None.
+    pub fn new_with_detection_cache(
+        trace: Trace,
+        benchmark: bool,
+        detection_cache: Option<PathBuf>,
+    ) -> Self {
         let workers = std::thread::available_parallelism()
             .map(usize::from)
             .unwrap_or(2)
             .saturating_sub(1)
             .clamp(1, 4);
         Self {
-            engine: Engine::spawn(workers),
+            engine: Engine::spawn_with_detection_cache(workers, detection_cache),
             trace,
             document: DocumentManager::new(),
             viewport: ViewportManager::new(),
@@ -297,6 +318,13 @@ impl State {
             }
             "find" => {
                 if ui.get_ready() {
+                    // The shortcut moves focus out of the browser. A delayed
+                    // row restore must not take it back from Search.
+                    self.form_browser_focus_left();
+                    self.form_focus_left();
+                    ui.set_form_list_focus(false);
+                    ui.set_form_value_focus_pending(false);
+                    ui.set_form_edit_focus_pending(false);
                     ui.set_search_visible(true);
                     ui.invoke_focus_search();
                 }
@@ -435,6 +463,7 @@ impl State {
     }
 
     pub fn tick(&mut self, ui: &AppWindow) {
+        self.form_search_tick(ui);
         self.form_blur(ui);
         let mut changed = false;
         for _ in 0..64 {
@@ -486,6 +515,7 @@ impl State {
                     }
                     ui.set_can_copy(info.can_copy);
                     ui.set_can_form(info.can_form);
+                    ui.set_has_form(info.has_form);
                     ui.set_document_signed(info.signed);
                     ui.set_can_edit_forms(info.can_edit);
                     ui.set_can_annotate(info.can_annotate);
@@ -570,6 +600,7 @@ impl State {
                 _ => {}
             }
         }
+        self.retry_deferred(ui);
         self.update_map(ui);
         if self.viewport.sizes.is_empty() {
             if let Some(event_data) = self.benchmark.benchmark_empty_window(
@@ -761,6 +792,7 @@ impl State {
 
         if self.viewport.current_page != first {
             ui.set_page_entry((first + 1).to_string().into());
+            ui.set_current_page_number((first + 1) as i32);
             self.viewport.current_page = first;
             ui.set_current_page_number((first + 1) as i32);
         }

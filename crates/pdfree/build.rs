@@ -7,9 +7,15 @@ fn main() {
             .expect("embed PDFree executable icon");
     }
 
-    slint_build::compile_with_config(
-        "ui/app.slint",
-        slint_build::CompilerConfiguration::new().with_style("fluent".into()),
-    )
-    .expect("compile Slint UI");
+    // Slint's element search API needs debug info in the generated tree. The
+    // geometry test uses it; release builds do not ship that metadata.
+    println!("cargo:rerun-if-env-changed=SLINT_EMIT_DEBUG_INFO");
+    let mut config = slint_build::CompilerConfiguration::new().with_style("fluent".into());
+    // CI sets this explicitly for tests, including `cargo test --release`.
+    let debug_info = std::env::var_os("SLINT_EMIT_DEBUG_INFO").is_some()
+        || std::env::var("PROFILE").as_deref() != Ok("release");
+    if debug_info {
+        config = config.with_debug_info(true);
+    }
+    slint_build::compile_with_config("ui/app.slint", config).expect("compile Slint UI");
 }

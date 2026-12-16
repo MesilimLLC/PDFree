@@ -1,6 +1,6 @@
 use pdf_engine::{EditCommand, Engine, Event, FileAction};
 use std::{path::PathBuf, time::Duration};
-use viewer_core::{FieldKind, FieldSpec, FormEdit, FormValue, TextRect};
+use viewer_core::{FieldKind, FieldSpec, FormEdit, FormValue, FormValueEdit, TextRect};
 fn wait(e: &Engine, f: impl Fn(&Event) -> bool) -> Event {
     loop {
         let event = e
@@ -17,7 +17,15 @@ fn wait(e: &Engine, f: impl Fn(&Event) -> bool) -> Event {
 }
 fn changed(e: &Engine) -> u64 {
     match wait(e, |v| matches!(v, Event::Changed { .. })) {
-        Event::Changed { revision, .. } => revision,
+        Event::Changed {
+            revision,
+            focus_page,
+            ..
+        } => {
+            // Form edits keep the reader's view.
+            assert_eq!(focus_page, None);
+            revision
+        }
         _ => unreachable!(),
     }
 }
@@ -54,9 +62,71 @@ fn field(kind: FieldKind, name: &str, y: f32) -> FieldSpec {
         },
         review: false,
         date_format: "YYYY-MM-DD".into(),
+        number_format: "1,234.56".into(),
+        currency: String::new(),
         decimals: 2,
     }
 }
+#[test]
+fn completion_check_finds_required_fields_that_are_empty() {
+    let e = Engine::spawn(1);
+    e.open(
+        1,
+        1,
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/office.pdf"),
+    );
+    wait(&e, |v| matches!(v, Event::Opened { .. }));
+    let mut required = field(FieldKind::Text, "required_name", 40.);
+    required.required = true;
+    // A required field the reader cannot fill is not a problem.
+    let mut fixed = field(FieldKind::Text, "fixed_name", 80.);
+    fixed.required = true;
+    fixed.read_only = true;
+    let mut filled = field(FieldKind::Text, "filled_name", 120.);
+    filled.required = true;
+    assert!(e.edit(
+        1,
+        0,
+        1,
+        2,
+        EditCommand::Form(FormEdit::Create(vec![required, fixed, filled]))
+    ));
+    let rev = changed(&e);
+    let f = fields(&e, rev)
+        .into_iter()
+        .find(|f| f.spec.name == "filled_name")
+        .unwrap();
+    assert!(e.edit(
+        1,
+        rev,
+        2,
+        3,
+        EditCommand::Form(FormEdit::SetValue {
+            id: f.id,
+            value: FormValue::Text("ok".into())
+        })
+    ));
+    let rev = changed(&e);
+    e.check_forms(1, rev);
+    match wait(&e, |v| matches!(v, Event::FormIssues { .. })) {
+        Event::FormIssues {
+            issues,
+            scanned,
+            complete,
+            truncated,
+            ..
+        } => {
+            assert!(complete && !truncated);
+            assert!(scanned >= 1);
+            assert_eq!(issues.len(), 1);
+            assert_eq!(issues[0].id.page, 0);
+            assert_eq!(issues[0].name, "required_name");
+            assert_eq!(issues[0].problem, viewer_core::FormProblem::MissingRequired);
+        }
+        _ => unreachable!(),
+    }
+}
+
 #[test]
 fn choices_checkboxes_radio_groups_and_conversions_are_transactional() {
     let e = Engine::spawn(1);
@@ -197,6 +267,8 @@ fn fields_create_fill_undo_save_and_reopen() {
         group: String::new(),
         review: false,
         date_format: "YYYY-MM-DD".into(),
+        number_format: "1,234.56".into(),
+        currency: String::new(),
         decimals: 2,
     };
     assert!(e.edit(1, 0, 1, 2, EditCommand::Form(FormEdit::Create(vec![spec]))));
@@ -342,12 +414,314 @@ fn review_count_scans_the_whole_document_for_the_requested_revision() {
         Event::ReviewCount {
             revision,
             count,
+            catalog,
             complete,
             ..
         } => {
             assert_eq!(revision, rev);
             assert_eq!(count, 1);
+            assert_eq!(catalog.len(), 2);
+            assert!(catalog.iter().any(|field| field.spec.label == "flagged"));
+            assert!(catalog.iter().any(|field| field.spec.label == "plain"));
             assert!(complete, "every page was readable");
+        }
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn a_values_import_sets_every_field_as_one_undo_step() {
+    let e = Engine::spawn(1);
+    e.open(
+        1,
+        1,
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/office.pdf"),
+    );
+    wait(&e, |v| matches!(v, Event::Opened { .. }));
+    let name = field(FieldKind::Text, "import_name", 40.);
+    let date = field(FieldKind::Date, "import_date", 80.);
+    assert!(e.edit(
+        1,
+        0,
+        1,
+        2,
+        EditCommand::Form(FormEdit::Create(vec![name, date]))
+    ));
+    let rev = changed(&e);
+    let created = fields(&e, rev);
+    let name = created
+        .iter()
+        .find(|f| f.spec.name == "import_name")
+        .unwrap()
+        .clone();
+    let date = created
+        .iter()
+        .find(|f| f.spec.name == "import_date")
+        .unwrap()
+        .clone();
+
+    // The whole-document list is what the values file is built from.
+    e.form_values(1, rev);
+    match wait(&e, |v| matches!(v, Event::FormValues { .. })) {
+        Event::FormValues {
+            revision,
+            fields,
+            complete,
+            truncated,
+            ..
+        } => {
+            assert_eq!(revision, rev);
+            assert!(complete && !truncated);
+            assert!(fields.iter().any(|f| f.spec.name == "import_name"));
+        }
+        _ => unreachable!(),
+    }
+
+    assert!(e.edit(
+        1,
+        rev,
+        2,
+        3,
+        EditCommand::Form(FormEdit::SetValues(vec![
+            FormValueEdit {
+                id: name.id,
+                value: FormValue::Text("Ada".into()),
+            },
+            FormValueEdit {
+                id: date.id,
+                value: FormValue::Text("2026-01-02".into()),
+            },
+        ]))
+    ));
+    let rev = changed(&e);
+    let values = fields(&e, rev);
+    assert_eq!(
+        values
+            .iter()
+            .find(|f| f.spec.name == "import_name")
+            .unwrap()
+            .value
+            .text(),
+        "Ada"
+    );
+    assert_eq!(
+        values
+            .iter()
+            .find(|f| f.spec.name == "import_date")
+            .unwrap()
+            .value
+            .text(),
+        "2026-01-02"
+    );
+
+    // One command means one undo step for the whole import.
+    assert!(e.edit(1, rev, 3, 4, EditCommand::Undo));
+    let rev = changed(&e);
+    let values = fields(&e, rev);
+    assert_eq!(
+        values
+            .iter()
+            .find(|f| f.spec.name == "import_name")
+            .unwrap()
+            .value
+            .text(),
+        ""
+    );
+    assert_eq!(
+        values
+            .iter()
+            .find(|f| f.spec.name == "import_date")
+            .unwrap()
+            .value
+            .text(),
+        ""
+    );
+}
+
+#[test]
+fn delete_many_removes_selected_fields_in_one_undo_step() {
+    let e = Engine::spawn(1);
+    e.open(
+        1,
+        1,
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/blank.pdf"),
+    );
+    wait(&e, |v| matches!(v, Event::Opened { .. }));
+    assert!(e.edit(
+        1,
+        0,
+        1,
+        2,
+        EditCommand::Form(FormEdit::Create(vec![
+            field(FieldKind::Text, "keep_name", 40.),
+            field(FieldKind::Text, "drop_name", 80.),
+            field(FieldKind::Text, "drop_phone", 120.),
+        ]))
+    ));
+    let rev = changed(&e);
+    let created = fields(&e, rev);
+    let drop = ["drop_name", "drop_phone"]
+        .iter()
+        .map(|name| created.iter().find(|f| f.spec.name == *name).unwrap().id)
+        .collect::<Vec<_>>();
+    // A repeated id must not delete the wrong field or add an undo step.
+    let mut ids = drop.clone();
+    ids.push(drop[0]);
+    assert!(e.edit(1, rev, 2, 3, EditCommand::Form(FormEdit::DeleteMany(ids))));
+    let rev = changed(&e);
+    let left = fields(&e, rev);
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].spec.name, "keep_name");
+
+    // The whole selection returns with one undo.
+    assert!(e.edit(1, rev, 3, 4, EditCommand::Undo));
+    let rev = changed(&e);
+    assert_eq!(fields(&e, rev).len(), 3);
+}
+
+#[test]
+fn confirm_all_clears_review_on_selected_fields_in_one_undo_step() {
+    let e = Engine::spawn(1);
+    e.open(
+        1,
+        1,
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/blank.pdf"),
+    );
+    wait(&e, |v| matches!(v, Event::Opened { .. }));
+    let mut first = field(FieldKind::Text, "first_review", 40.);
+    first.review = true;
+    let mut second = field(FieldKind::Text, "second_review", 80.);
+    second.review = true;
+    let plain = field(FieldKind::Text, "plain", 120.);
+    assert!(e.edit(
+        1,
+        0,
+        1,
+        2,
+        EditCommand::Form(FormEdit::Create(vec![first, second, plain]))
+    ));
+    let rev = changed(&e);
+    let created = fields(&e, rev);
+    let mut ids = ["first_review", "second_review"]
+        .iter()
+        .map(|name| created.iter().find(|f| f.spec.name == *name).unwrap().id)
+        .collect::<Vec<_>>();
+    // A repeated ID must not count against the batch limit or repeat writes.
+    ids.push(ids[0]);
+    assert!(e.edit(1, rev, 2, 3, EditCommand::Form(FormEdit::ConfirmAll(ids))));
+    let rev = changed(&e);
+    let confirmed = fields(&e, rev);
+    assert!(
+        confirmed
+            .iter()
+            .filter(|f| f.spec.name.ends_with("review"))
+            .all(|f| !f.spec.review),
+        "both reviewed fields must be confirmed"
+    );
+    assert!(e.edit(1, rev, 3, 4, EditCommand::Undo));
+    let rev = changed(&e);
+    let restored = fields(&e, rev);
+    assert!(
+        restored
+            .iter()
+            .filter(|f| f.spec.name.ends_with("review"))
+            .all(|f| f.spec.review),
+        "one undo must restore both review marks"
+    );
+}
+
+#[test]
+fn a_check_request_from_a_stale_revision_is_answered_so_the_ui_can_retry() {
+    let e = Engine::spawn(1);
+    e.open(
+        1,
+        1,
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/blank.pdf"),
+    );
+    wait(&e, |v| matches!(v, Event::Opened { .. }));
+    // Revision 99 is never current, so the request must come back marked
+    // incomplete instead of disappearing and leaving the UI checking.
+    e.check_forms(1, 99);
+    match wait(&e, |v| matches!(v, Event::FormIssues { .. })) {
+        Event::FormIssues {
+            document,
+            revision,
+            issues,
+            complete,
+            truncated,
+            ..
+        } => {
+            assert_eq!(document, 1);
+            assert_eq!(revision, 99);
+            assert!(issues.is_empty());
+            assert!(!complete && !truncated);
+        }
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn form_pages_delivers_eighteen_active_pages_with_pending_and_review() {
+    let e = Engine::spawn(1);
+    e.open(
+        1,
+        1,
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/office.pdf"),
+    );
+    wait(&e, |v| matches!(v, Event::Opened { .. }));
+    let fields = (0..20)
+        .map(|page| {
+            let mut spec = field(FieldKind::Text, &format!("page_{page}_field"), 40.);
+            spec.page = page;
+            spec.review = page == 19;
+            spec
+        })
+        .collect();
+    assert!(e.edit(1, 0, 1, 2, EditCommand::Form(FormEdit::Create(fields))));
+    let revision = changed(&e);
+    e.form_pages(1, revision, (0..20).collect());
+    let mut pages = std::collections::BTreeSet::new();
+    while pages.len() < 20 {
+        match e
+            .events
+            .recv_timeout(Duration::from_secs(30))
+            .expect("engine event")
+        {
+            Event::Forms { page, .. } => {
+                pages.insert(page);
+            }
+            Event::ReaderError { message, .. } => panic!("{message}"),
+            _ => {}
+        }
+    }
+    assert_eq!(
+        pages.into_iter().collect::<Vec<_>>(),
+        (0..20).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_values_request_from_a_stale_revision_is_answered_so_the_ui_can_retry() {
+    let e = Engine::spawn(1);
+    e.open(
+        1,
+        1,
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/blank.pdf"),
+    );
+    wait(&e, |v| matches!(v, Event::Opened { .. }));
+    e.form_values(1, 99);
+    match wait(&e, |v| matches!(v, Event::FormValues { .. })) {
+        Event::FormValues {
+            document,
+            revision,
+            fields,
+            complete,
+            truncated,
+        } => {
+            assert_eq!(document, 1);
+            assert_eq!(revision, 99);
+            assert!(fields.is_empty());
+            assert!(!complete && !truncated);
         }
         _ => unreachable!(),
     }

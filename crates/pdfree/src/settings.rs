@@ -51,7 +51,7 @@ impl MotionMode {
     }
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct UiSettings {
     pub sidebar_visible: bool,
     pub bookmarks_visible: bool,
@@ -62,6 +62,8 @@ pub struct UiSettings {
     pub motion_mode: MotionMode,
     pub recents_enabled: bool,
     pub recent_paths: Vec<String>,
+    pub high_contrast: bool,
+    pub locale: String,
 }
 
 impl Default for UiSettings {
@@ -76,6 +78,8 @@ impl Default for UiSettings {
             motion_mode: MotionMode::FollowSystem,
             recents_enabled: false,
             recent_paths: Vec::new(),
+            high_contrast: false,
+            locale: "en-US".into(),
         }
     }
 }
@@ -116,6 +120,33 @@ fn linux_config_home(
         })
 }
 
+/// Folder for cached detection page results. It is separate from settings so
+/// the app can remove the whole cache without touching preferences. No page
+/// pixels or full-page OCR text are stored; field names, labels, options and
+/// boxes are.
+fn detection_cache_dir_from(
+    local_app_data: Option<PathBuf>,
+    xdg_cache_home: Option<PathBuf>,
+    home: Option<PathBuf>,
+) -> Option<PathBuf> {
+    local_app_data
+        .filter(|path| path.is_absolute())
+        .or_else(|| xdg_cache_home.filter(|path| path.is_absolute()))
+        .or_else(|| {
+            home.map(|path| path.join(".cache"))
+                .filter(|path| path.is_absolute())
+        })
+        .map(|base| base.join("PDFree").join("detection-cache"))
+}
+
+pub fn detection_cache_dir() -> Option<PathBuf> {
+    detection_cache_dir_from(
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
+        std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from),
+        std::env::var_os("HOME").map(PathBuf::from),
+    )
+}
+
 pub fn load() -> UiSettings {
     let defaults = UiSettings::default();
     let Some(path) = settings_path() else {
@@ -124,13 +155,18 @@ pub fn load() -> UiSettings {
     let Ok(text) = std::fs::read_to_string(path) else {
         return defaults;
     };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
-        return defaults;
-    };
-    decode(&value)
+    decode(&text)
 }
 
-fn decode(value: &serde_json::Value) -> UiSettings {
+fn decode(text: &str) -> UiSettings {
+    let defaults = UiSettings::default();
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+        return defaults;
+    };
+    decode_value(&value)
+}
+
+fn decode_value(value: &serde_json::Value) -> UiSettings {
     let defaults = UiSettings::default();
     let number = |key: &str, fallback: f32| {
         value
@@ -167,6 +203,17 @@ fn decode(value: &serde_json::Value) -> UiSettings {
         } else {
             Vec::new()
         },
+        high_contrast: flag("high_contrast", defaults.high_contrast),
+        locale: value
+            .get("locale")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|code| {
+                crate::i18n::UI_LOCALES
+                    .iter()
+                    .find(|candidate| candidate.code().eq_ignore_ascii_case(code.trim()))
+                    .map(|candidate| candidate.code().to_string())
+            })
+            .unwrap_or(defaults.locale),
     }
 }
 
@@ -191,6 +238,8 @@ fn encode(settings: &UiSettings) -> serde_json::Value {
         "motion_mode": settings.motion_mode.value(),
         "recents_enabled": settings.recents_enabled,
         "recent_paths": settings.recent_paths,
+        "high_contrast": settings.high_contrast,
+        "locale": settings.locale,
     })
 }
 
@@ -211,6 +260,15 @@ pub fn apply(ui: &AppWindow, settings: &UiSettings) {
             .map(|p| p.as_str().into())
             .collect(),
     );
+    ui.set_high_contrast(settings.high_contrast);
+    let locale = viewer_core::Locale::from_code(&settings.locale);
+    ui.set_form_locale(
+        crate::i18n::UI_LOCALES
+            .iter()
+            .position(|candidate| *candidate == locale)
+            .unwrap_or(0) as i32,
+    );
+    crate::i18n::apply_defaults(ui, locale);
 }
 
 pub fn snapshot(ui: &AppWindow) -> UiSettings {
@@ -231,6 +289,10 @@ pub fn snapshot(ui: &AppWindow) -> UiSettings {
         } else {
             Vec::new()
         },
+        high_contrast: ui.get_high_contrast(),
+        locale: crate::i18n::locale_for_index(ui.get_form_locale())
+            .code()
+            .into(),
     }
 }
 
@@ -313,7 +375,7 @@ mod tests {
                 motion_mode,
                 ..UiSettings::default()
             };
-            assert_eq!(decode(&encode(&settings)).motion_mode, motion_mode);
+            assert_eq!(decode_value(&encode(&settings)).motion_mode, motion_mode);
             assert_eq!(MotionMode::from_index(motion_mode.index()), motion_mode);
         }
         for value in [
@@ -321,7 +383,7 @@ mod tests {
             serde_json::json!({"motion_mode":"future"}),
             serde_json::json!({"motion_mode":"windows"}),
         ] {
-            assert_eq!(decode(&value).motion_mode, MotionMode::FollowSystem);
+            assert_eq!(decode_value(&value).motion_mode, MotionMode::FollowSystem);
         }
         assert_eq!(
             encode(&UiSettings::default())["motion_mode"],
@@ -361,5 +423,44 @@ mod tests {
         ] {
             assert!(!is_local_recent(path), "{path}");
         }
+    }
+
+    #[test]
+    fn malformed_values_fall_back_or_clamp() {
+        let saved = decode(
+            r#"{"sidebar_width":"wide","bookmarks_width":-4,"form_width":9999,"dark_mode":"yes","high_contrast":1,"locale":"fr-FR"}"#,
+        );
+        assert_eq!(saved.sidebar_width, 180.0);
+        assert_eq!(saved.bookmarks_width, 160.0);
+        assert_eq!(saved.form_width, 480.0);
+        assert!(!saved.dark_mode);
+        assert!(!saved.high_contrast);
+        assert_eq!(saved.locale, "en-US");
+    }
+
+    #[test]
+    fn invalid_json_uses_defaults() {
+        assert_eq!(decode("not json"), UiSettings::default());
+    }
+
+    #[test]
+    fn detection_cache_requires_a_private_root() {
+        let root = std::env::current_dir().unwrap();
+        let xdg = root.join("xdg-cache");
+        let home = root.join("home");
+        assert_eq!(detection_cache_dir_from(None, None, None), None);
+        assert_eq!(
+            detection_cache_dir_from(None, Some(xdg.clone()), Some(home.clone()),),
+            Some(xdg.join("PDFree").join("detection-cache"))
+        );
+        assert_eq!(
+            detection_cache_dir_from(None, None, Some(home.clone())),
+            Some(home.join(".cache").join("PDFree").join("detection-cache"))
+        );
+    }
+
+    #[test]
+    fn stored_locale_is_trimmed_and_case_normalized() {
+        assert_eq!(decode(r#"{"locale":" ES-es "}"#).locale, "es-ES");
     }
 }

@@ -533,7 +533,7 @@ impl AutomationSession {
                         dirty,
                         can_undo,
                         can_redo,
-                        focus_page: Some(focus_page as u32 + 1),
+                        focus_page: focus_page.map(|p| p as u32 + 1),
                         changed_pages,
                         operation_count,
                         diagnostics,

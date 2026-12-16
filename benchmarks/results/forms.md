@@ -1,16 +1,18 @@
 # Forms and signatures validation
 
-Windows x64, Rust 1.97.1, Slint 1.18.1, MuPDF 0.8.0. Implementation covers existing AcroForms, Prepare Form authoring and type changes, offline English detection and review, visual signatures, and incremental PKCS#12 digital signing. Features remain experimental pending the manual release boundary.
+Windows x64, Rust 1.97.1, Slint 1.18.1, MuPDF 0.8.0. Implementation covers existing AcroForms, Prepare Form authoring and type changes, offline English and Spanish detection and review, visual signatures, and incremental PKCS#12 digital signing. Features remain experimental pending the manual release boundary.
 
 ## Automated checks
 
-Formatting and strict workspace/all-target Clippy pass. All 85 workspace tests pass from the recovered D: checkout. Actual registered UI callbacks and software pointer events cover drawing, filling, type changes, undo, resize, draft retention, navigation, review exit, signature capture/error recovery, and radio widget identity. Native tests cover linked widgets, Unicode appearances, export/display choices, list indices, restrictions, malformed trees, scripted/XFA read-only handling, failure recovery, and save checkpoints.
+Formatting and strict workspace/all-target Clippy pass. All 284 workspace tests pass with the OCR models staged. Actual registered UI callbacks and software pointer events cover drawing, filling, type changes, undo, resize, draft retention, navigation, review exit, signature capture/error recovery, and radio widget identity. Native tests cover linked widgets, Unicode appearances, export/display choices, list indices, restrictions, malformed trees, scripted/XFA read-only handling, failure recovery, and save checkpoints.
 
 Digital signing tests verify SHA-256 CMS integrity with Windows CryptoAPI and independent OpenSSL, encrypted incremental outputs, source-prefix preservation, wrong passwords, cancellation/conflicts, same-length external changes with restored timestamps, tamper rejection, and read-only reopen. Certificate trust is not evaluated.
 
 ## Detection acceptance
 
-The final reserved set contains 24 generated English forms (144 labeled fields), indices 120–143, spanning native text/vector, scanned, positive/negative skew, low contrast, table distractors, and mixed pages. Detection matched 116 fields from 121 predictions: precision **95.87%**, recall **80.56%**, high-confidence precision **99.14%**, and matched-field semantic-type accuracy **100%**. All numerical gates pass. See forms-detection-quality.json for every detection and rectangle.
+The initial reserved set contained 24 generated English forms (144 labeled fields), indices 120–143, spanning native text/vector, scanned, positive/negative skew, low contrast, table distractors, and mixed pages. Detection matched 116 fields from 121 predictions: precision **95.87%**, recall **80.56%**, high-confidence precision **99.14%**, and matched-field semantic-type accuracy **100%**. All numerical gates pass. See forms-detection-quality.json for every detection and rectangle.
+
+**Current gate:** The gate covers 35 forms and 221 fields. It includes native, scanned, skewed, rotated, low-contrast, mixed, crop-box, option-group, and weak-caption checkbox and radio cases. The latest rerun matches 219 of 221 fields with precision **100%**, recall **99.095%**, high-confidence precision **100%**, type accuracy **100%**, 29/29 checkboxes, and 12/12 radios with no extras. Detection leaves word-labelled blanks Text except for a clear signature caption; only a currency mark sets Number. The committed forms-detection-quality.json is the current 35-form report.
 
 Earlier partitions were consumed during development and are not claimed as fresh acceptance evidence. They exposed OCR letters mistaken for round controls, table fragments accepted as underlines, and label gaps exceeding lookup bounds. These fixtures share a synthetic template and translated layouts; the scores do not establish broad real-world accuracy. The existing private corpus was preserved.
 

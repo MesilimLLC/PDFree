@@ -23,6 +23,8 @@ fn spec(kind: FieldKind, name: &str, top: f32) -> FieldSpec {
         group: String::new(),
         review: false,
         date_format: "YYYY-MM-DD".into(),
+        number_format: "1,234.56".into(),
+        currency: String::new(),
         decimals: 2,
     }
 }
@@ -47,6 +49,118 @@ fn export(doc: &PdfDocument, name: &str) {
         .unwrap();
     }
 }
+#[test]
+fn a_broken_acroform_still_counts_as_a_form() {
+    let mut d = blank();
+    assert!(!has_form(&d));
+    apply(
+        &mut d,
+        &FormEdit::Create(vec![spec(FieldKind::Text, "field", 40.)]),
+    )
+    .unwrap();
+    assert!(has_form(&d));
+    let mut catalog = root(&d).unwrap();
+    catalog.dict_put("AcroForm", d.new_int(1).unwrap()).unwrap();
+    assert!(
+        has_form(&d),
+        "an invalid AcroForm value must still hold the check"
+    );
+}
+
+#[test]
+fn existing_names_include_page_widgets_unlinked_from_the_form_tree() {
+    let mut doc = blank();
+    apply(
+        &mut doc,
+        &FormEdit::Create(vec![spec(FieldKind::Text, "orphan_name", 40.)]),
+    )
+    .unwrap();
+    let mut form = root(&doc).unwrap().get_dict("AcroForm").unwrap().unwrap();
+    form.dict_put("Fields", doc.new_array().unwrap()).unwrap();
+    assert!(objects(&doc).unwrap().is_empty());
+    assert!(
+        existing_names(&doc)
+            .unwrap()
+            .contains(&"orphan_name".into())
+    );
+}
+
+#[test]
+fn existing_names_isolates_page_limits_and_unreadable_names() {
+    let mut doc = blank();
+    doc.new_page((500., 500.)).unwrap();
+    doc.new_page((500., 500.)).unwrap();
+    let first = spec(FieldKind::Text, "first", 40.);
+    let mut second = spec(FieldKind::Text, "second", 40.);
+    second.page = 1;
+    let mut broken = spec(FieldKind::Text, "broken", 40.);
+    broken.page = 2;
+    apply(&mut doc, &FormEdit::Create(vec![first, second, broken])).unwrap();
+    let broken_id = page(&doc, 2).unwrap().remove(0).id;
+    let mut broken = doc.new_indirect(broken_id.field, 0).unwrap();
+    broken.dict_put("T", doc.new_int(123).unwrap()).unwrap();
+    let mut form = root(&doc).unwrap().get_dict("AcroForm").unwrap().unwrap();
+    form.dict_put("Fields", doc.new_array().unwrap()).unwrap();
+
+    // Each page gets its own budget even when names must come from widgets.
+    let names = existing_names_with_limit(&doc, 1).unwrap();
+    assert!(names.contains(&"first".into()));
+    assert!(names.contains(&"second".into()));
+}
+
+#[test]
+fn multiline_fields_keep_their_flag_and_line_breaks() {
+    let mut d = blank();
+    let mut notes = spec(FieldKind::Multiline, "notes", 40.);
+    notes.rect.bottom = notes.rect.top + 100.;
+    let original_bottom = notes.rect.bottom;
+    apply(&mut d, &FormEdit::Create(vec![notes])).unwrap();
+    let f = page(&d, 0).unwrap().remove(0);
+    assert_eq!(f.spec.kind, FieldKind::Multiline);
+    let o = d.new_indirect(f.id.field, 0).unwrap();
+    assert_ne!(
+        integer(&o, "Ff").unwrap() & (1 << 12),
+        0,
+        "the multiline flag must be set"
+    );
+    let mut resized = f.spec.clone();
+    resized.rect.bottom += 40.;
+    apply(
+        &mut d,
+        &FormEdit::Update {
+            id: f.id,
+            spec: resized,
+        },
+    )
+    .unwrap();
+    let f = page(&d, 0).unwrap().remove(0);
+    assert_eq!(f.spec.kind, FieldKind::Multiline);
+    assert_eq!(f.spec.rect.bottom, original_bottom + 40.);
+    apply(
+        &mut d,
+        &FormEdit::SetValue {
+            id: f.id,
+            value: FormValue::Text("First line\nSecond line".into()),
+        },
+    )
+    .unwrap();
+    let f = page(&d, 0).unwrap().remove(0);
+    assert_eq!(f.value.text(), "First line\nSecond line");
+    let content = appearances(&d, f.id)
+        .unwrap()
+        .into_iter()
+        .map(|(_, content)| String::from_utf8_lossy(&content).into_owned())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(content.contains("First"), "first line missing: {content}");
+    assert!(content.contains("Second"), "second line missing: {content}");
+    let saved = PdfDocument::from_bytes(&bytes(&d)).unwrap();
+    let f = page(&saved, 0).unwrap().remove(0);
+    assert_eq!(f.spec.kind, FieldKind::Multiline);
+    assert_eq!(f.value.text(), "First line\nSecond line");
+    export(&saved, "multiline-field.pdf");
+}
+
 #[test]
 fn shared_widgets_keep_field_identity_values_and_appearances_across_pages() {
     let mut d = blank();
@@ -505,6 +619,24 @@ fn null_signature_values_are_unsigned_and_calculated_forms_reject_authoring() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn local_number_and_currency_metadata_round_trip_through_pdf() {
+    let mut d = blank();
+    let mut money = spec(FieldKind::Number, "total", 40.);
+    money.number_format = "1.234,56".into();
+    money.currency = "EUR".into();
+    money.decimals = 2;
+    apply(&mut d, &FormEdit::Create(vec![money.clone()])).unwrap();
+    let f = page(&d, 0).unwrap().remove(0);
+    assert_eq!(f.spec.number_format, "1.234,56");
+    assert_eq!(f.spec.currency, "EUR");
+    let reopened = PdfDocument::from_bytes(&bytes(&d)).unwrap();
+    let f = page(&reopened, 0).unwrap().remove(0);
+    assert_eq!(f.spec.number_format, "1.234,56");
+    assert_eq!(f.spec.currency, "EUR");
+    assert_eq!(f.spec.decimals, 2);
 }
 
 #[test]

@@ -133,6 +133,10 @@ fn default_date_format() -> String {
     "YYYY-MM-DD".to_owned()
 }
 
+fn default_number_format() -> String {
+    "1,234.56".to_owned()
+}
+
 fn default_decimals() -> u8 {
     2
 }
@@ -157,6 +161,10 @@ pub struct FieldSpecWire {
     pub review: bool,
     #[serde(default = "default_date_format")]
     pub date_format: String,
+    #[serde(default = "default_number_format")]
+    pub number_format: String,
+    #[serde(default)]
+    pub currency: String,
     #[serde(default = "default_decimals")]
     pub decimals: u8,
 }
@@ -185,6 +193,8 @@ impl TryFrom<FieldSpecWire> for FieldSpec {
             group: value.group,
             review: value.review,
             date_format: value.date_format,
+            number_format: value.number_format,
+            currency: value.currency,
             decimals: value.decimals,
         };
         spec.validate().map_err(ProtocolError::invalid_input)?;
@@ -206,6 +216,8 @@ impl From<&FieldSpec> for FieldSpecWire {
             group: value.group.clone(),
             review: value.review,
             date_format: value.date_format.clone(),
+            number_format: value.number_format.clone(),
+            currency: value.currency.clone(),
             decimals: value.decimals,
         }
     }

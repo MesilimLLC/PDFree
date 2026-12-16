@@ -100,6 +100,8 @@ pub(crate) fn fields(doc: &PdfDocument, page: usize) -> Result<Vec<FormField>> {
             group: String::new(),
             review: crate::forms::integer(&o, "PDFreeReview")? != 0,
             date_format: "YYYY-MM-DD".into(),
+            number_format: "1,234.56".into(),
+            currency: String::new(),
             decimals: 2,
         };
         result.push(FormField {

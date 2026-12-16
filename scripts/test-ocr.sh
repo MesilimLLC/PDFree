@@ -1,71 +1,215 @@
 #!/usr/bin/env bash
+# Install a private Tesseract with the pinned English and Spanish models and
+# run the OCR tests. Supported on Linux x86_64/aarch64 and macOS x86_64/arm64.
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-ocr_dir=${PDFREE_OCR_DIR:-"$root/.tools/forms/ocr"}
+ocr_dir=${PDFREE_OCR_DIR:-"$root/.tools/ocr"}
+# Symlinks need an absolute target even when the caller passes a relative
+# PDFREE_OCR_DIR.
 if [[ "$ocr_dir" != /* ]]; then
     ocr_dir="$PWD/$ocr_dir"
 fi
-
-if [[ "$(uname -s)-$(uname -m)" != "Linux-x86_64" ]]; then
-    echo "This OCR test helper supports Linux x86_64." >&2
-    exit 1
-fi
-if ! command -v tesseract >/dev/null 2>&1; then
-    echo "Install the distribution's tesseract-ocr package first." >&2
-    exit 1
-fi
-if ! command -v curl >/dev/null 2>&1; then
-    echo "curl is required to download the pinned English OCR model." >&2
-    exit 1
-fi
-if ! command -v python3 >/dev/null 2>&1; then
-    echo "python3 is required to read the resource lock." >&2
-    exit 1
-fi
-
 lock="$root/assets/forms-tools.lock.json"
-read -r model_url expected_sha < <(python3 - "$lock" <<'PY'
-import json
-import sys
+micromamba="$root/.tools/bin/micromamba"
 
-with open(sys.argv[1], encoding="utf-8") as lock_file:
-    lock = json.load(lock_file)
-resource = lock["english"]
-print(resource["url"], resource["sha256"].lower())
+hash_file() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | cut -d' ' -f1
+    else
+        shasum -a 256 "$1" | cut -d' ' -f1
+    fi
+}
+
+# Linux CI uses the distribution's Tesseract. Keep the pinned model in the
+# private directory so the detector uses the same English data on each host.
+if [[ "$(uname -s)-$(uname -m)" == Linux-x86_64 ]] && command -v tesseract >/dev/null; then
+    command -v python3 >/dev/null || { echo 'python3 is required.' >&2; exit 1; }
+    command -v curl >/dev/null || { echo 'curl is required.' >&2; exit 1; }
+    mkdir -p "$ocr_dir/tessdata/configs"
+    model_rows_file=$(mktemp "$ocr_dir/tessdata/.models.XXXXXX")
+    temporary=
+    cleanup_ocr_temps() {
+        if [[ -n "${model_rows_file:-}" ]]; then
+            rm -f -- "$model_rows_file"
+        fi
+        if [[ -n "${temporary:-}" ]]; then
+            rm -f -- "$temporary"
+        fi
+        return 0
+    }
+    trap cleanup_ocr_temps EXIT
+    if ! python3 - "$lock" >"$model_rows_file" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as source:
+    lock = json.load(source)
+for name, code in (("english", "eng"), ("spanish", "spa")):
+    resource = lock[name]
+    print(name.title(), code, resource["url"], resource["sha256"].lower(), sep="\t")
 PY
-)
-if [[ ! "$model_url" =~ ^https:// ]] || [[ ! "$expected_sha" =~ ^[0-9a-f]{64}$ ]]; then
-    echo "The English OCR resource lock is invalid." >&2
-    exit 1
-fi
-
-tessdata="$ocr_dir/tessdata"
-mkdir -p "$tessdata"
-model="$tessdata/eng.traineddata"
-temporary=$(mktemp "$tessdata/.eng.traineddata.XXXXXX")
-trap 'rm -f -- "$temporary"' EXIT
-
-model_is_valid=false
-if [[ -f "$model" ]] && [[ "$(sha256sum "$model" | cut -d' ' -f1)" == "$expected_sha" ]]; then
-    model_is_valid=true
-fi
-if [[ "$model_is_valid" != true ]]; then
-    curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 \
-        "$model_url" -o "$temporary"
-    actual_sha=$(sha256sum "$temporary" | cut -d' ' -f1)
-    if [[ "$actual_sha" != "$expected_sha" ]]; then
-        echo "The downloaded English OCR model failed its SHA-256 check." >&2
+    then
+        echo 'Could not read the pinned OCR model lock.' >&2
         exit 1
     fi
-    mv -f -- "$temporary" "$model"
+    model_count=0
+    while IFS=$'\t' read -r model_name model_code model_url model_sha; do
+        [[ "$model_url" == https://* && "$model_sha" =~ ^[0-9a-f]{64}$ ]] || exit 1
+        model="$ocr_dir/tessdata/$model_code.traineddata"
+        have=
+        if [[ -f "$model" ]]; then
+            have=$(hash_file "$model")
+        fi
+        if [[ "$have" != "$model_sha" ]]; then
+            temporary=$(mktemp "$ocr_dir/tessdata/.$model_code.XXXXXX")
+            curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 "$model_url" -o "$temporary"
+            [[ $(hash_file "$temporary") == "$model_sha" ]] || { echo "$model_name model checksum mismatch." >&2; exit 1; }
+            mv -f -- "$temporary" "$model"
+            temporary=
+        fi
+        model_count=$((model_count + 1))
+    done < "$model_rows_file"
+    if [[ "$model_count" -ne 2 ]]; then
+        echo "Expected two OCR models, found $model_count." >&2
+        exit 1
+    fi
+    rm -f -- "$model_rows_file"
+    model_rows_file=
+
+    printf 'tessedit_create_tsv 1\n' > "$ocr_dir/tessdata/configs/tsv"
+    worker=$(command -v tesseract)
+    ln -sfn "$worker" "$ocr_dir/tesseract"
+    "$worker" --version
+    echo "OCR worker: $worker"
+    cd "$root"
+    PDFREE_OCR_DIR="$ocr_dir" cargo test -p pdf-engine --test detection --test detection_quality -- --test-threads=1
+    exit
 fi
 
-# The custom tessdata directory hides system configs, so provide the TSV
-# config requested by the detector alongside the pinned language model.
-mkdir -p "$tessdata/configs"
-printf 'tessedit_create_tsv 1\n' > "$tessdata/configs/tsv"
+if [[ ! -x "$ocr_dir/env/bin/tesseract" ]]; then
+    command -v curl >/dev/null || { echo 'curl is required.' >&2; exit 1; }
+    case "$(uname -s)-$(uname -m)" in
+        Linux-x86_64) platform=linux-64 ;;
+        Linux-aarch64 | Linux-arm64) platform=linux-aarch64 ;;
+        Darwin-x86_64) platform=osx-64 ;;
+        Darwin-arm64) platform=osx-arm64 ;;
+        *)
+            echo "Unsupported platform: $(uname -s) $(uname -m)" >&2
+            exit 1
+            ;;
+    esac
+    case "$platform" in
+        linux-64) micromamba_sha=9a97976244929bbae28fb1fae504e74a3e7e6d1932870e3a03321f01b7fbd07b ;;
+        linux-aarch64) micromamba_sha=890bc4906e6ab17f1b393f0da21547f75e000078e573a156316ec925b92a4a4c ;;
+        osx-64) micromamba_sha=17b20c4271d65c030a5c86788f5ca86eb575187209f626edabdb8c6a875c6838 ;;
+        osx-arm64) micromamba_sha=acef4eaab19ec2174ad5a449e5aad981ca326270db819502ff096a92fc31caa6 ;;
+        *) echo "Unsupported micromamba platform: $platform" >&2; exit 1 ;;
+    esac
+    mkdir -p "$root/.tools/bin"
+    archive="$root/.tools/micromamba-$platform-2.10.0.tar.bz2"
+    if [[ ! -f "$archive" ]] || [[ $(hash_file "$archive") != "$micromamba_sha" ]]; then
+        echo "Downloading micromamba 2.10.0..."
+        download="$archive.tmp.$$"
+        curl -LfsS "https://micro.mamba.pm/api/micromamba/$platform/2.10.0" -o "$download"
+        if [[ $(hash_file "$download") != "$micromamba_sha" ]]; then
+            echo "Micromamba checksum mismatch: $download" >&2
+            rm -f "$download"
+            exit 1
+        fi
+        mv -f "$download" "$archive"
+    fi
+    # Reinstall from the verified pinned archive. Never trust or execute a
+    # previously installed binary that may have come from the old latest URL.
+    rm -f "$micromamba"
+    tar -xj -C "$root/.tools" -f "$archive" bin/micromamba
+    [[ "$("$micromamba" --version)" == "2.10.0" ]] || {
+        echo "Unexpected micromamba version." >&2
+        exit 1
+    }
+    echo "Installing Tesseract 5.5.0 into $ocr_dir..."
+    MAMBA_ROOT_PREFIX="$root/.tools/mamba" "$micromamba" create -y \
+        -p "$ocr_dir/env" -c conda-forge tesseract=5.5.0 >/dev/null
+fi
 
-echo "Using $(tesseract --version | head -n 1) with the pinned English model."
-PDFREE_OCR_DIR="$ocr_dir" cargo test -p pdf-engine --test detection \
-    scanned_form_detection_uses_offline_ocr -- --exact
+mkdir -p "$ocr_dir/tessdata"
+if [[ -L "$ocr_dir/tesseract" || ! -e "$ocr_dir/tesseract" ]]; then
+    ln -sfn "$ocr_dir/env/bin/tesseract" "$ocr_dir/tesseract"
+fi
+if [[ -L "$ocr_dir/tessdata/configs" ]]; then
+    ln -sfn "$ocr_dir/env/share/tessdata/configs" "$ocr_dir/tessdata/configs"
+elif [[ ! -d "$ocr_dir/tessdata/configs" ]]; then
+    ln -s "$ocr_dir/env/share/tessdata/configs" "$ocr_dir/tessdata/configs"
+fi
+
+command -v python3 >/dev/null || { echo 'python3 is required.' >&2; exit 1; }
+if ! model_rows=$(python3 - "$lock" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as source:
+    lock = json.load(source)
+for key, code in (("english", "eng"), ("spanish", "spa")):
+    resource = lock[key]
+    print(key.title(), code, resource["url"], resource["sha256"].lower(), sep="\t")
+PY
+); then
+    echo 'Could not read the pinned OCR model lock.' >&2
+    exit 1
+fi
+tsv_sha=$(python3 - "$lock" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as source:
+    print(json.load(source)["runtime_files"]["tessdata/configs/tsv"].lower())
+PY
+)
+if [[ ! "$tsv_sha" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "The OCR resource lock is invalid." >&2
+    exit 1
+fi
+temporary=
+cleanup_ocr_temp() {
+    if [[ -n "$temporary" ]]; then
+        rm -f -- "$temporary"
+    fi
+    return 0
+}
+trap cleanup_ocr_temp EXIT
+model_count=0
+while IFS=$'\t' read -r model_name model_code model_url model_sha; do
+    if [[ ! "$model_url" =~ ^https:// ]] || [[ ! "$model_sha" =~ ^[0-9a-f]{64}$ ]] || [[ ! "$model_code" =~ ^(eng|spa)$ ]]; then
+        echo "The $model_name OCR resource lock is invalid." >&2
+        exit 1
+    fi
+    model="$ocr_dir/tessdata/$model_code.traineddata"
+    have=
+    if [[ -f "$model" ]]; then
+        have=$(hash_file "$model")
+    fi
+    if [[ "$have" != "$model_sha" ]]; then
+        echo "Downloading the pinned $model_name OCR model..."
+        command -v curl >/dev/null || { echo 'curl is required.' >&2; exit 1; }
+        temporary=$(mktemp "$ocr_dir/tessdata/.$model_code.XXXXXX")
+        curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 "$model_url" -o "$temporary"
+        if [[ "$(hash_file "$temporary")" != "$model_sha" ]]; then
+            echo "$model_name model checksum mismatch: $temporary" >&2
+            exit 1
+        fi
+        mv -f -- "$temporary" "$model"
+        temporary=
+    fi
+    model_count=$((model_count + 1))
+done <<< "$model_rows"
+if [[ "$model_count" -ne 2 ]]; then
+    echo "Expected two OCR models, found $model_count." >&2
+    exit 1
+fi
+if [[ ! -f "$ocr_dir/tessdata/configs/tsv" ]]; then
+    echo "Missing the tsv config in $ocr_dir/tessdata/configs." >&2
+    exit 1
+fi
+if [[ "$(hash_file "$ocr_dir/tessdata/configs/tsv")" != "$tsv_sha" ]]; then
+    echo "tsv config checksum mismatch: $ocr_dir/tessdata/configs/tsv" >&2
+    exit 1
+fi
+
+"$ocr_dir/tesseract" --version
+echo "OCR worker: $ocr_dir/tesseract"
+cd "$root"
+PDFREE_OCR_DIR="$ocr_dir" cargo test -p pdf-engine --test detection --test detection_quality -- --test-threads=1

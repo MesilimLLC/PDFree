@@ -3,6 +3,7 @@ mod backend;
 mod constants;
 mod coordinator;
 mod detection;
+mod detection_cache;
 mod digital_signatures;
 mod editing;
 mod files;
@@ -31,9 +32,21 @@ use viewer_core::{Annotation, PageSize, PageText, PixelTile, RenderRequest, Sear
 
 pub const NATIVE_STORE_LIMIT_MIB: usize = 256;
 
+/// Maximum fields accepted by one ConfirmAll or DeleteMany edit.
+pub const MAX_FORM_BATCH_FIELDS: usize = constants::MAX_SHEET_FIELDS;
+
+/// Maximum active form pages in the reader layout.
+pub const MAX_ACTIVE_FORM_PAGES: usize = constants::MAX_ACTIVE_FORM_PAGES;
+
+/// Maximum form pages accepted by one page request. This leaves room for a
+/// pending browser target and the review page beside the active layout.
+pub const MAX_FORM_PAGES: usize = constants::MAX_FORM_PAGES;
+
 #[derive(Clone, Debug)]
 pub struct DocumentInfo {
     pub can_form: bool,
+    /// The catalog has an AcroForm, even if its field tree is damaged.
+    pub has_form: bool,
     pub can_edit: bool,
     pub signed: bool,
     pub pages: usize,
@@ -119,6 +132,7 @@ enum FileCommandAction {
         generation: u64,
         pages: Vec<usize>,
         install: bool,
+        language: String,
     },
     PageRaster {
         revision: u64,
@@ -177,6 +191,15 @@ impl fmt::Display for EngineError {
 }
 impl std::error::Error for EngineError {}
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FormValuesMode {
+    /// Rows the values-file writer would emit.
+    Export,
+    /// All rows the values-file importer may diagnose, including locked ones.
+    Import,
+    /// Every widget, including signatures, passwords, and radio members.
+    Layout,
+}
 #[derive(Debug)]
 pub enum Event {
     Signed {
@@ -203,6 +226,15 @@ pub enum Event {
         operation: u64,
         count: usize,
         review_pages: Vec<usize>,
+        /// Pages answered from unchanged-file cache instead of a new scan.
+        cached_pages: usize,
+    },
+    /// The session and disk detection caches were cleared.
+    DetectionCacheCleared {
+        files: usize,
+        bytes: u64,
+        /// Why some files could not be removed, if any.
+        error: Option<String>,
     },
     Forms {
         document: u64,
@@ -214,8 +246,37 @@ pub enum Event {
         document: u64,
         revision: u64,
         count: usize,
-        /// False when a page could not be read, so `count` is only a lower bound.
+        /// Fields for the form-panel field browser, in document order.
+        catalog: Vec<viewer_core::FormField>,
+        /// False when a page could not be read, so `count` and `catalog` are
+        /// only a lower bound.
         complete: bool,
+        /// True when the field catalog exceeded its bounded size.
+        truncated: bool,
+        /// Pages whose complete field list is represented in `catalog`.
+        /// Catalog entries from other pages are only partial.
+        pages: Vec<usize>,
+    },
+    /// Every fillable field of the document, for the values file.
+    FormValues {
+        document: u64,
+        revision: u64,
+        fields: Vec<viewer_core::FormField>,
+        /// False when a page could not be read, so fields may be missing.
+        complete: bool,
+        /// True when the field limit stopped the scan.
+        truncated: bool,
+    },
+    FormIssues {
+        document: u64,
+        revision: u64,
+        issues: Vec<viewer_core::FormIssue>,
+        /// Number of pages the check read.
+        scanned: usize,
+        /// False when a page could not be read, so problems may be missing.
+        complete: bool,
+        /// True when the scan stopped at the issue limit.
+        truncated: bool,
     },
     Outlines {
         document: u64,
@@ -239,7 +300,9 @@ pub enum Event {
         dirty: bool,
         can_undo: bool,
         can_redo: bool,
-        focus_page: usize,
+        /// Page to show after the change. None for undo and redo and for
+        /// form edits, which keep the current view.
+        focus_page: Option<usize>,
     },
     Annotations {
         document: u64,
@@ -345,6 +408,8 @@ struct View {
 struct Desired {
     forms: Option<(u64, u64, Vec<usize>)>,
     review_count: Option<(u64, u64)>,
+    form_check: Option<(u64, u64)>,
+    form_values: Option<(u64, u64, FormValuesMode)>,
     outlines: Option<(u64, u64)>,
     links: Option<(u64, u64, Vec<usize>)>,
     annotations: Option<(u64, u64, Vec<usize>)>,
@@ -356,6 +421,7 @@ struct Desired {
     search: Option<(u64, u64, String)>,
     notes: Option<(u64, Vec<usize>)>,
     file: Option<FileCommand>,
+    clear_detection_cache: bool,
 }
 
 struct Shared {
@@ -393,8 +459,38 @@ pub struct Engine {
     thread: Option<JoinHandle<()>>,
 }
 
+fn detect_command(
+    document: u64,
+    revision: u64,
+    operation: u64,
+    generation: u64,
+    pages: Vec<usize>,
+    language: &str,
+    install: bool,
+) -> FileCommand {
+    FileCommand {
+        document,
+        operation,
+        action: FileCommandAction::Detect {
+            revision,
+            generation,
+            pages,
+            install,
+            language: language.into(),
+        },
+    }
+}
+
 impl Engine {
+    /// Start the engine without a disk detection cache. Used by tests and by
+    /// callers that only want the session cache.
     pub fn spawn(workers: usize) -> Self {
+        Self::spawn_with_detection_cache(workers, None)
+    }
+
+    /// Start the engine with page results cached under `cache_dir`. The
+    /// directory is dedicated to this cache; other files there are ignored.
+    pub fn spawn_with_detection_cache(workers: usize, cache_dir: Option<PathBuf>) -> Self {
         let shared = Arc::new(Shared {
             content: AtomicU64::new(0),
             detect_cancel: AtomicBool::new(false),
@@ -412,7 +508,7 @@ impl Engine {
         let owner = shared.clone();
         let thread = thread::Builder::new()
             .name("pdf-coordinator".into())
-            .spawn(move || coordinator::run(owner, receive, send, workers.clamp(1, 4)))
+            .spawn(move || coordinator::run(owner, receive, send, workers.clamp(1, 4), cache_dir))
             .expect("create PDF coordinator");
         Self {
             shared,
@@ -457,6 +553,10 @@ impl Engine {
         self.shared.generation.store(generation, Ordering::Release);
         if path.is_some() {
             self.shared.active.store(true, Ordering::Release);
+            // A new document starts without a cancelled detection from the
+            // previous document. The cancel flag only guards the run that
+            // was active when the user requested it.
+            self.shared.detect_cancel.store(false, Ordering::Release);
         }
         desired.open = Some(Open {
             document,
@@ -492,10 +592,28 @@ impl Engine {
         ));
         let _ = self.wake.try_send(());
     }
-    /// Count review-flagged fields across every page of the document at `revision`.
-    /// The result arrives as `Event::ReviewCount`; a newer request supersedes an older one.
+    /// Count review-flagged fields and collect the form-panel catalog across
+    /// every page at `revision`. The result arrives as `Event::ReviewCount`; a
+    /// newer request supersedes an older one.
     pub fn review_count(&self, document: u64, revision: u64) {
         self.shared.desired.lock().unwrap().review_count = Some((document, revision));
+        let _ = self.wake.try_send(());
+    }
+    /// Collect every fillable field of the document at `revision`, for a
+    /// values file. The result arrives as `Event::FormValues`.
+    pub fn form_values(&self, document: u64, revision: u64) {
+        self.form_values_with_mode(document, revision, FormValuesMode::Export);
+    }
+
+    /// Request form values with a scan policy suited to the caller.
+    pub fn form_values_with_mode(&self, document: u64, revision: u64, mode: FormValuesMode) {
+        self.shared.desired.lock().unwrap().form_values = Some((document, revision, mode));
+        let _ = self.wake.try_send(());
+    }
+    /// Check required fields and values across every page at `revision`.
+    /// The result arrives as `Event::FormIssues`; a newer request supersedes an older one.
+    pub fn check_forms(&self, document: u64, revision: u64) {
+        self.shared.desired.lock().unwrap().form_check = Some((document, revision));
         let _ = self.wake.try_send(());
     }
     pub fn links_pages(&self, document: u64, revision: u64, pages: Vec<usize>) {
@@ -563,9 +681,27 @@ impl Engine {
         generation: u64,
         pages: Vec<usize>,
     ) -> bool {
-        self.detect_fields_with_mode(document, revision, operation, generation, pages, true)
+        self.file(detect_command(
+            document, revision, operation, generation, pages, "eng", true,
+        ))
     }
 
+    /// Detect fields with the OCR model for `language` ("eng" or "spa").
+    pub fn detect_fields_in(
+        &self,
+        document: u64,
+        revision: u64,
+        operation: u64,
+        generation: u64,
+        pages: Vec<usize>,
+        language: &str,
+    ) -> bool {
+        self.file(detect_command(
+            document, revision, operation, generation, pages, language, true,
+        ))
+    }
+
+    /// Detect fields in English, optionally installing the candidates as form fields.
     pub fn detect_fields_with_mode(
         &self,
         document: u64,
@@ -575,16 +711,9 @@ impl Engine {
         pages: Vec<usize>,
         install: bool,
     ) -> bool {
-        self.file(FileCommand {
-            document,
-            operation,
-            action: FileCommandAction::Detect {
-                revision,
-                generation,
-                pages,
-                install,
-            },
-        })
+        self.file(detect_command(
+            document, revision, operation, generation, pages, "eng", install,
+        ))
     }
 
     pub fn page_raster(
@@ -609,6 +738,12 @@ impl Engine {
     }
     pub fn cancel_detection(&self) {
         self.shared.detect_cancel.store(true, Ordering::Release);
+        let _ = self.wake.try_send(());
+    }
+    /// Remove cached detection pages from memory and disk. The result arrives
+    /// as `Event::DetectionCacheCleared`. A running detection finishes first.
+    pub fn clear_detection_cache(&self) {
+        self.shared.desired.lock().unwrap().clear_detection_cache = true;
         let _ = self.wake.try_send(());
     }
     pub fn sign(
@@ -835,7 +970,7 @@ mod request_tests {
         assert!(!engine.shared.current_document(1));
         let shared = engine.shared.clone();
         engine.thread = Some(thread::spawn(move || {
-            coordinator::run(shared, receive, send, 1)
+            coordinator::run(shared, receive, send, 1, None)
         }));
         assert!(matches!(
             engine.events.recv_timeout(Duration::from_secs(5)).unwrap(),

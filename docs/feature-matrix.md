@@ -33,8 +33,11 @@ Statuses describe application behavior, not everything MuPDF could support.
 | Print (Ctrl+P, toolbar, context menu) | Implemented, experimental | Windows uses the default PDF handler; Linux enforces PRINT permission, submits an unencrypted private temporary copy to CUPS, then removes it |
 | Existing AcroForm filling | Implemented, experimental | Owned field/widget identities, text/button/choice/list values, linked widgets, permissions, shared undo and verified save |
 | Manual form authoring | Implemented, experimental | Draw/move/resize/duplicate/delete, simple type conversion, labels and properties; imported complex trees remain fill-only |
-| Date / Number fields | Implemented | Standard text widgets with PDFree metadata and local validation; other readers see ordinary text fields |
-| Automatic field detection | Implemented, experimental | Offline native/raster/OCR analysis, second pass, atomic install and review; English, 100 pages/run, measured synthetic qualification |
+| Date / Number / Currency formats | Implemented | Standard text widgets with PDFree metadata for date, number and currency patterns; local separators and symbols accepted; other readers see ordinary text fields |
+| Form accessibility | Implemented | Assistive-technology names for every form control, clear keyboard order, high-contrast theme; English/Spanish panel text |
+| Form field browser | Implemented | Virtualized list that creates only visible rows; whole-document search by label, stable name, or section; all/empty/review/required filters; field-type filter for each kind or both signature kinds together; short value or blank marker; section-first grouping with page grouping available; and select-to-zoom for loaded and unloaded pages |
+| Multi-line text fields | Implemented | Empty tall boxes and tall table cells detected as multi-line; line breaks and resizing supported |
+| Automatic field detection | Implemented, experimental | Offline native/raster/OCR analysis, three pages at once, per-page reuse for unchanged files, whole document in 100-page chunks, atomic install and review; English and Spanish, measured synthetic qualification |
 | Visual signatures | Implemented, experimental | Typed/drawn/PNG/JPEG marks as Stamp appearances; separate from digital signature fields |
 | Digital signatures | Implemented, experimental | Local PKCS#12, incremental new output, SHA-256 integrity verification and read-only reopen; Windows and Linux, one signer, trust not evaluated |
 | Redaction, searchable-text OCR, compression, conversion | Unsupported in prototype | Detection OCR does not add a text layer |

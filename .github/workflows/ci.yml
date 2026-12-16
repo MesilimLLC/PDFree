@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'pr/**']
   pull_request:
-    branches: [main]
+    branches: [main, 'pr/**', 'freebuff/**']
   workflow_dispatch:
 
 concurrency:
@@ -83,6 +83,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run cargo test
+        env:
+          SLINT_EMIT_DEBUG_INFO: '1'
         run: |
           & cargo test --workspace --locked
           exit $LASTEXITCODE
