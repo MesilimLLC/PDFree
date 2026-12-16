@@ -28,6 +28,17 @@ const MAX_BATCH_FIELDS: usize = pdf_engine::MAX_FORM_BATCH_FIELDS;
 // review page in one batch. The engine budget has room for all three.
 const MAX_ACTIVE_FORM_PAGES: usize = pdf_engine::MAX_ACTIVE_FORM_PAGES;
 
+pub(super) fn requestable_form_pages(
+    wanted: &[usize],
+    failed_pages: &BTreeSet<usize>,
+) -> Vec<usize> {
+    wanted
+        .iter()
+        .copied()
+        .filter(|page| !failed_pages.contains(page))
+        .collect()
+}
+
 /// Actions that continue review navigation. They must wait for the target
 /// page records, or they can skip the page and advance the queue.
 fn waits_for_navigation_page(action: &str) -> bool {
@@ -38,7 +49,7 @@ fn waits_for_navigation_page(action: &str) -> bool {
 }
 
 /// Actions that hold a form navigation continuation. A newer navigation
-action replaces any of these, including the main Review action waiting on
+/// action replaces any of these, including the main Review action waiting on
 /// an unloaded queue front.
 fn is_navigation_continuation(action: &str) -> bool {
     action == "form-review" || waits_for_navigation_page(action)
@@ -849,13 +860,6 @@ struct PendingSelection {
     focus: bool,
     // A keyboard move/resize restores focus to the same page handle.
     handle_focus: Option<bool>,
-}
-
-/// One confirm action. `Chosen` waits for a draft save; `InFlight` waits for
-/// the engine. Review flags change only when `InFlight` succeeds.
-enum Confirmation {
-    Chosen(Vec<FieldRef>),
-    InFlight(Vec<FieldRef>),
 }
 
 /// One confirm action. `Chosen` waits for a draft save; `InFlight` waits for
@@ -2915,6 +2919,9 @@ fn resume_pending_action(&mut self, ui: &AppWindow) {
                 // legacy "form-prepare" entry only arms field drawing.
                 let opening = ui.get_form_mode() == 0;
                 if opening {
+                    // Reopening the panel is an explicit retry after a
+                    // failed page read.
+                    self.forms.failed_pages.clear();
                     // Opening the panel must not restore a field from an
                     // earlier session or page. A restored selection would
                     // recreate its editor and pull the view back to it.
@@ -3056,6 +3063,7 @@ fn resume_pending_action(&mut self, ui: &AppWindow) {
                         if self.forms.records.contains_key(&0) {
                             self.form_navigate(ui, false, true, false);
                         } else {
+                            self.retry_form_page(0);
                             self.forms.wanted.clear();
                             self.forms.pending_action = Some("form-enter-next".into());
                         }
@@ -4899,15 +4907,7 @@ if navigation_ready || ui.get_form_mode() == 0 {
                 // left the browser selection, focus, or review action waiting.
                 self.apply_pending_selection(ui, None);
                 self.apply_browser_focus_pending(ui);
-                // Page navigation must wait for the target's form records.
-                // FileDone can arrive before its asynchronous Forms event.
-                let navigation_ready = self
-                    .forms
-                    .navigation
-                    .is_none_or(|(_, page, _, _)| self.forms.records.contains_key(&page));
-if navigation_ready || ui.get_form_mode() == 0 {
-                    self.resume_pending_action(ui);
-                }
+                self.resume_pending_action(ui);
                 false
             }
             Event::FileError {
@@ -4977,6 +4977,17 @@ Event::ReaderError {
 } if *document == self.document.document && *operation == "forms" => {
     // A failed form page read is a ReaderError, not a FileError.
     // Drop only continuations whose own target was this page.
+    let review_failed = self.forms.pending_action.as_deref() == Some("form-review")
+        && page.is_some()
+        && self.forms.review_pages.front().copied() == *page;
+    if let Some(failed_page) = *page {
+        if self.forms.review_pages.front() == Some(&failed_page) {
+            self.forms.review_pages.pop_front();
+        }
+        if review_failed {
+            self.forms.wanted.retain(|wanted| *wanted != failed_page);
+        }
+    }
     let focus = self
         .forms
         .browser_focus_pending
@@ -5012,13 +5023,13 @@ Event::ReaderError {
     if navigation_failed {
         self.forms.navigation = None;
     }
-    let review_failed = self.forms.pending_action.as_deref() == Some("form-review")
-        && self.forms.review_pages.front().copied() == *page;
-    let page_action_failed = match self.forms.pending_action.as_deref() {
-        Some("form-enter-next" | "form-enter-previous") => navigation_failed,
-        Some("form-review") => review_failed,
-        _ => false,
-    };
+    let page_action_failed = (navigation_failed
+        && self
+            .forms
+            .pending_action
+            .as_deref()
+            .is_some_and(waits_for_navigation_page))
+        || review_failed;
     if page_action_failed {
         self.forms.pending_action = None;
     }
@@ -5034,89 +5045,8 @@ Event::ReaderError {
     }
     self.set_review_controls(ui);
     self.form_error(ui, message.clone());
-                false
-            }
-            Event::ReaderError {
-                document,
-                operation,
-                page,
-                message,
-            } if *document == self.document.document && *operation == "forms" => {
-                // A failed form page read is a ReaderError, not a FileError.
-                let review_failed = self.forms.pending_action.as_deref() == Some("form-review")
-                    && page.is_some()
-                    && self.forms.review_pages.front().copied() == *page;
-                if let Some(failed_page) = *page {
-                    if self.forms.review_pages.front() == Some(&failed_page) {
-                        self.forms.review_pages.pop_front();
-                    }
-                    if review_failed {
-                        self.forms.wanted.retain(|wanted| *wanted != failed_page);
-                    }
-                }
-                let focus = self
-                    .forms
-                    .browser_focus_pending
-                    .filter(|id| Some(id.page) == *page);
-                if focus.is_some() {
-                    self.forms.browser_focus_pending = None;
-                }
-                let pending_failed =
-                    self.forms.pending.as_ref().map(|pending| pending.page) == *page;
-                if pending_failed {
-                    self.forms.pending = None;
-                }
-                if self
-                    .forms
-                    .browser_pending
-                    .as_ref()
-                    .is_some_and(|(id, _)| Some(id.page) == *page)
-                {
-                    self.forms.browser_pending = None;
-                }
-                if self
-                    .forms
-                    .pending_properties
-                    .as_ref()
-                    .is_some_and(|spec| Some(spec.page) == *page)
-                {
-                    self.forms.pending_properties = None;
-                    // Let the next click request the failed page again.
-                }
-                let navigation_failed = self
-                    .forms
-                    .navigation
-                    .is_some_and(|(_, target, _, _)| Some(target) == *page);
-                if navigation_failed {
-                    self.forms.navigation = None;
-                }
-                // Navigation continuations cannot resume after their target
-                // fails. Main Review has no navigation target, so clear it
-                // when its queue-front read fails as well.
-                let page_action_failed = (navigation_failed
-                    && self
-                        .forms
-                        .pending_action
-                        .as_deref()
-                        .is_some_and(waits_for_navigation_page))
-                    || review_failed;
-                if page_action_failed {
-                    self.forms.pending_action = None;
-                }
-                if let Some(failed_page) = *page {
-                    self.forms.failed_pages.insert(failed_page);
-                }
-                if ui.get_file_busy() {
-                    if focus.is_some() {
-                        self.forms.browser_focus_pending = focus;
-                    }
-                } else {
-                    self.restore_browser_focus_after_failure(ui, focus);
-                }
-                self.set_review_controls(ui);
-                self.form_error(ui, message.clone());
-                review_failed
-            }
+    review_failed
+}
             _ => false,
         }
     }
@@ -5184,10 +5114,7 @@ for page in extra {
             self.forms.wanted = wanted.clone();
             // `wanted` tracks intent, while persistent read failures are
             // retried only after retry_form_page clears their marker.
-            let request = wanted
-                .into_iter()
-                .filter(|page| !self.forms.failed_pages.contains(page))
-                .collect::<Vec<_>>();
+            let request = requestable_form_pages(&wanted, &self.forms.failed_pages);
             if !request.is_empty() {
                 self.engine
                     .form_pages(self.document.document, self.editor.revision, request);
