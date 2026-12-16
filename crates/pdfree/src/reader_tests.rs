@@ -7772,8 +7772,10 @@ fn field_browser_handles_a_large_catalog_with_accent_folded_search() {
 
     // Wheel scrolling replaces the visible-row window. The focused row must
     // keep keyboard focus instead of sending later arrow keys to the document.
+    // Scroll by the overscan margin: the window's far edge must pass new rows
+    // while the focused row stays inside it.
     let first_window = ui.get_form_browser_window_last();
-    ui.set_form_browser_scroll_y(-40.);
+    ui.set_form_browser_scroll_y(-120.);
     for _ in 0..20 {
         settle();
         if ui.get_form_browser_window_last() > first_window {
