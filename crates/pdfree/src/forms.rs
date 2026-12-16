@@ -986,6 +986,10 @@ impl Forms {
         self.review_pages = pages.iter().copied().collect();
     }
     #[cfg(test)]
+    pub(super) fn test_review_pages(&self) -> Vec<usize> {
+        self.review_pages.iter().copied().collect()
+    }
+    #[cfg(test)]
     pub(super) fn test_has_pending(&self) -> bool {
         self.pending.is_some()
     }
@@ -4331,7 +4335,15 @@ impl State {
                         review_pages.len()
                     )
                 };
-                ui.set_detection_status(format!("{message}{cache_note}").into());
+                let status = format!("{message}{cache_note}");
+                ui.set_detection_status(status.clone().into());
+                ui.set_form_status(
+                    crate::i18n::status(
+                        crate::i18n::locale_for_index(ui.get_form_locale()),
+                        &status,
+                    )
+                    .into(),
+                );
                 if let Some(page) = review_pages.first() {
                     self.navigate(ui, *page);
                     self.forms.wanted.clear();
@@ -4920,7 +4932,16 @@ impl State {
                 message,
             } if *document == self.document.document && *operation == "forms" => {
                 // A failed form page read is a ReaderError, not a FileError.
-                // Drop only the selection that waited for this page.
+                // Drop it from the request and clear a queue-front continuation.
+                if let Some(failed_page) = *page {
+                    self.forms.wanted.retain(|wanted| *wanted != failed_page);
+                    if self.forms.review_pages.front() == Some(&failed_page) {
+                        self.forms.review_pages.pop_front();
+                        if self.forms.pending_action.as_deref() == Some("form-review") {
+                            self.forms.pending_action = None;
+                        }
+                    }
+                }
                 let focus = self
                     .forms
                     .browser_focus_pending
@@ -4933,7 +4954,6 @@ impl State {
                     self.forms.browser_pending = None;
                     self.forms.pending_properties = None;
                     // Let the next click request the failed page again.
-                    self.forms.wanted.retain(|wanted| Some(*wanted) != *page);
                 }
                 // A navigation continuation for this page cannot resume.
                 if self
@@ -5133,6 +5153,7 @@ impl State {
         };
         let scope = match scan_scope {
             0 => format!("page {}", pages[0] + 1),
+            1 if pages.len() == 1 => format!("page {}", pages[0] + 1),
             1 => format!("pages {}", super::editing::page_ranges(&pages)),
             _ => "whole document".into(),
         };
