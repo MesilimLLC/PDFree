@@ -160,6 +160,29 @@ pub(crate) fn detection_cache_dir() -> Option<PathBuf> {
     )
 }
 
+/// Detection results written by builds that used the `PDFree` folder name on
+/// every platform. Off Windows the folder is now lowercase `pdfree`, so the
+/// old files would sit in `~/.cache/PDFree` forever and "clear cache" could
+/// never reach them. The cache is regenerable, so drop the stale folder at
+/// startup.
+pub(crate) fn remove_legacy_detection_cache() {
+    #[cfg(not(windows))]
+    {
+        let base = std::env::var_os("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .filter(|path| path.is_absolute())
+                    .map(|path| path.join(".cache"))
+            });
+        if let Some(dir) = base.map(|base| base.join("PDFree").join("detection-cache")) {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
 fn detection_cache_path(base: PathBuf) -> PathBuf {
     app_dir(base).join("detection-cache")
 }

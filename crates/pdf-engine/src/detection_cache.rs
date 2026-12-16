@@ -155,7 +155,7 @@ impl DiskCache {
         let Ok(path) = self.path(digest, language) else {
             return PageResults::new();
         };
-        let Ok(file) = File::open(&path) else {
+        let Ok(file) = fs::File::open(&path) else {
             return PageResults::new();
         };
         let Ok(meta) = file.metadata() else {
@@ -228,6 +228,9 @@ impl DiskCache {
         let entries = match fs::read_dir(&self.dir) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if generation_error.is_some() {
+                    return Err("Could not invalidate earlier detection scans.".into());
+                }
                 return Ok(ClearReport {
                     files: 0,
                     bytes: 0,
@@ -436,36 +439,11 @@ fn replace_private(dir: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()>
         let _ = fs::remove_file(&temp);
         return Err(error);
     }
-    // Unix rename replaces the destination atomically. Windows does not
-    // replace it, so move the old file aside and restore it if the new
-    // file cannot take its place.
-    #[cfg(windows)]
-    {
-        let backup = temp.with_extension("bak");
-        let _ = fs::remove_file(&backup);
-        let had_old = path.exists();
-        if had_old && let Err(error) = fs::rename(path, &backup) {
-            let _ = fs::remove_file(&temp);
-            return Err(error);
-        }
-        if let Err(error) = fs::rename(&temp, path) {
-            if had_old {
-                let _ = fs::rename(&backup, path);
-            }
-            let _ = fs::remove_file(&temp);
-            return Err(error);
-        }
-        if had_old {
-            let _ = fs::remove_file(&backup);
-        }
-        Ok(())
-    }
-    #[cfg(not(windows))]
-    {
-        fs::rename(&temp, path).inspect_err(|_| {
-            let _ = fs::remove_file(&temp);
-        })
-    }
+    // std::fs::rename replaces an existing destination atomically on both
+    // Unix and Windows, so the generation marker is never missing mid-swap.
+    fs::rename(&temp, path).inspect_err(|_| {
+        let _ = fs::remove_file(&temp);
+    })
 }
 
 #[cfg(unix)]
@@ -630,6 +608,37 @@ fn system_tesseract_runtime(private_dir: &Path) -> Option<(PathBuf, String)> {
     result
 }
 
+/// Run a short-lived probe with a deadline. A broken OCR install must not be
+/// able to hold the coordinator loop open forever; on timeout the child is
+/// killed and the probe reports failure so detection continues without
+/// persistent reuse.
+#[cfg(not(windows))]
+fn probe_output(
+    command: &std::process::Command,
+    timeout: Duration,
+) -> Option<std::process::Output> {
+    use std::process::Stdio;
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return child.wait_with_output().ok(),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Ok(None) | Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
 #[cfg(not(windows))]
 fn system_tesseract_runtime_uncached(
     private_dir: &Path,
@@ -638,10 +647,10 @@ fn system_tesseract_runtime_uncached(
     let command = executable
         .clone()
         .unwrap_or_else(|| PathBuf::from("tesseract"));
-    let output = std::process::Command::new(&command)
-        .arg("--list-langs")
-        .output()
-        .ok()?;
+    let output = probe_output(
+        std::process::Command::new(&command).arg("--list-langs"),
+        Duration::from_secs(2),
+    )?;
     if !output.status.success() {
         return None;
     }
@@ -709,10 +718,10 @@ fn tesseract_version(executable: &Path) -> Option<String> {
 
 #[cfg(not(windows))]
 fn run_tesseract_version(executable: &Path) -> Option<String> {
-    let output = std::process::Command::new(executable)
-        .arg("--version")
-        .output()
-        .ok()?;
+    let output = probe_output(
+        std::process::Command::new(executable).arg("--version"),
+        Duration::from_secs(2),
+    )?;
     if !output.status.success() {
         return None;
     }

@@ -330,7 +330,9 @@ component ToolButton inherits Rectangle {
     horizontal-stretch: 0;
     border-radius: Theme.radius-s;
     border-width: fs.has-focus ? 2px : 1px;
-    border-color: fs.has-focus ? Theme.accent : self.state-outline;
+    // Tone 3 fills with accent, so an accent focus ring would vanish into the
+    // fill. The surface color contrasts with accent in every theme.
+    border-color: fs.has-focus ? (root.tone == 3 ? Theme.surface : Theme.accent) : self.state-outline;
     background: self.state-fill;
     accessible-role: button;
     accessible-label: root.text;
@@ -755,6 +757,10 @@ export component AppWindow inherits Window {
     // the list.
     property <length> form-browser-action-row-height: 40px;
     in-out property <length> form-browser-scroll-y: 0px;
+    // Positive scroll offset to restore once, or -1 when unset. Restoring
+    // focus after the row window changes makes the ScrollView reveal the
+    // focused row and undo a wheel scroll; this guard puts it back.
+    in-out property <length> form-browser-scroll-guard: -1px;
     out property <length> form-browser-visible-height: 0px;
     // Wait one frame after the checked-action row changes the list height,
     // then let the host scroll this row into view.
@@ -1700,7 +1706,16 @@ export component AppWindow inherits Window {
                                         root.form-browser-reveal(row);
                                     }
                                 }
-                                changed content-y => { root.form-browser-scrolled(); }
+                                changed content-y => {
+                                    if root.form-browser-scroll-guard >= 0px {
+                                        let guard = root.form-browser-scroll-guard;
+                                        root.form-browser-scroll-guard = -1px;
+                                        if -self.content-y != guard {
+                                            root.form-browser-scroll-y = -guard;
+                                        }
+                                    }
+                                    root.form-browser-scrolled();
+                                }
                                 opacity: root.file-busy ? 0.55 : 1.0;
                                 // The list creates only the rows that fit in
                                 // this viewport. A short list keeps its natural

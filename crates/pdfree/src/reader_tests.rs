@@ -10272,7 +10272,7 @@ fn ordinary_next_field_skips_a_failed_form_page() {
             && s.forms.records.contains_key(&2)
     });
     let document = state.borrow().document.document;
-    assert!(state.borrow_mut().form_event(
+    assert!(!state.borrow_mut().form_event(
         &ui,
         &Event::ReaderError {
             document,
@@ -10281,6 +10281,10 @@ fn ordinary_next_field_skips_a_failed_form_page() {
             message: "Could not read the page.".into(),
         }
     ));
+    assert!(
+        state.borrow().forms.failed_pages.contains(&1),
+        "the failed page is still recorded so navigation skips it"
+    );
     select_browser_row(&state, &ui, "account_email");
     wait(&mut state.borrow_mut(), &ui, |_, u| {
         u.get_form_name() == "account_email"

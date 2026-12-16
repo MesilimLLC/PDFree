@@ -2641,18 +2641,16 @@ fn aligned_option_group(
         });
         // A second question can sit close to the first. A repeated option
         // label starts a new cluster, an out-of-range gap also splits, and a
-        // different select-one heading starts a new question.
+        // different select-one cue starts a new question. Round runs resolve
+        // cues too: stacked questions with distinct cues must not merge, while
+        // a control with no cue of its own still joins its aligned peers.
         let mut segments: Vec<Vec<(TextRect, String)>> = vec![];
         let mut current: Vec<(TextRect, String)> = vec![];
         let mut labels = std::collections::HashSet::new();
         let mut heading: Option<String> = None;
         for control in same {
             let label = control.1.to_ascii_lowercase();
-            let control_heading = if require_heading {
-                explicit_radio_group(words, control.0, prefix)
-            } else {
-                None
-            };
+            let control_heading = explicit_radio_group(words, control.0, prefix);
             let heading_split = control_heading
                 .as_ref()
                 .is_some_and(|next| heading.as_ref().is_some_and(|old| old != next));
@@ -2665,7 +2663,7 @@ fn aligned_option_group(
                 labels.clear();
                 heading = None;
             }
-            if current.is_empty() {
+            if heading.is_none() {
                 heading = control_heading;
             }
             labels.insert(label);
@@ -5515,6 +5513,54 @@ mod tests {
         assert_eq!(found[0].spec.group, found[1].spec.group);
         assert_eq!(found[2].spec.group, found[3].spec.group);
         assert_ne!(found[0].spec.group, found[2].spec.group);
+    }
+
+    #[test]
+    fn stacked_radio_questions_with_different_cues_stay_separate() {
+        let rect = |x, y, w, h| TextRect {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        let word = |text: &str, x, y| Word {
+            text: text.into(),
+            rect: rect(x, y, 70., 12.),
+            confidence: 1.,
+        };
+        let input = PageInput {
+            page: 0,
+            width: 800,
+            height: 500,
+            gray: vec![255; 800 * 500],
+            scale: 2.,
+            words: vec![
+                word("Select one", 30., 20.),
+                word("Yes", 120., 60.),
+                word("No", 120., 95.),
+                word("Choose one", 30., 118.),
+                word("Email", 120., 150.),
+                word("Phone", 120., 185.),
+            ],
+            vectors: vec![],
+            blanks: vec![],
+            circles: [60., 95., 150., 185.]
+                .into_iter()
+                .map(|top| rect(100., top, 12., 12.))
+                .collect(),
+            blocked: vec![],
+            name_prefix: "two-cued-questions".into(),
+            supplement_ocr: false,
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 4, "{found:?}");
+        assert!(found.iter().all(|f| f.spec.kind == FieldKind::Radio));
+        assert_eq!(found[0].spec.group, found[1].spec.group);
+        assert_eq!(found[2].spec.group, found[3].spec.group);
+        assert_ne!(
+            found[0].spec.group, found[2].spec.group,
+            "stacked questions with different cues must not share a radio group"
+        );
     }
 
     #[test]

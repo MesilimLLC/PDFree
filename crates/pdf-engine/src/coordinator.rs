@@ -188,19 +188,20 @@ fn remember_pages(
     }
     let pages = cache.entry(key).or_default();
     // Only a source at the page cap pays for an ordered index; below it each
-    // insert is a plain map write.
+    // insert is a plain map write. Eviction runs after the insert so a page
+    // lower than everything retained is itself the one dropped.
     let mut page_index: Option<std::collections::BTreeSet<usize>> = None;
     for (page, fields) in fresh {
-        if !pages.contains_key(page) && pages.len() >= crate::constants::DETECTION_CACHE_PAGES {
+        pages.insert(*page, fields.clone());
+        if let Some(index) = page_index.as_mut() {
+            index.insert(*page);
+        }
+        if pages.len() > crate::constants::DETECTION_CACHE_PAGES {
             let index = page_index.get_or_insert_with(|| pages.keys().copied().collect());
             if let Some(&old) = index.first() {
                 pages.remove(&old);
                 index.remove(&old);
             }
-        }
-        pages.insert(*page, fields.clone());
-        if let Some(index) = page_index.as_mut() {
-            index.insert(*page);
         }
     }
     // Apply the page cap once to the merged set. The lowest page numbers go
@@ -1348,13 +1349,9 @@ pub(super) fn run(
                                         language,
                                         scan_model
                                             .as_ref()
-                                            .map_or_else(String::new, |model| {
-                                                model.key.clone()
-                                            }),
+                                            .map_or_else(String::new, |model| model.key.clone()),
                                         detection_cache_generation,
-                                        scan_model
-                                            .as_ref()
-                                            .is_some_and(|model| model.persistent),
+                                        scan_model.as_ref().is_some_and(|model| model.persistent),
                                     ),
                                     job.take_cacheable_fresh(),
                                 )

@@ -199,11 +199,34 @@ fn restore_focus_after_window(
                 && entry.widget == id.widget
         })
     };
-    if let Some(row) = focus_field.as_ref().and_then(find) {
-        ui.invoke_focus_browser_row(row.index);
-    } else if let Some(row) = rows.iter().find(|entry| entry.kind == 1) {
-        ui.invoke_focus_browser_row(row.index);
+    let target = focus_field
+        .as_ref()
+        .and_then(find)
+        .or_else(|| rows.iter().find(|entry| entry.kind == 1))
+        .map(|row| row.index);
+    let Some(index) = target else {
+        return;
+    };
+    // Focusing a row outside the viewport makes the ScrollView reveal it and
+    // undo the wheel scroll that replaced the delegates. Arm the guard so the
+    // next content change puts the wheel position back.
+    if browser_row_off_viewport(ui, index as usize) {
+        ui.set_form_browser_scroll_guard(-ui.get_form_browser_scroll_y());
     }
+    ui.invoke_focus_browser_row(index);
+}
+
+/// Whether a model row sits outside the list viewport. Overscan rows count as
+/// inside the window but outside the viewport, which is where the focus
+/// reveal can still scroll.
+fn browser_row_off_viewport(ui: &AppWindow, row: usize) -> bool {
+    let Some((top, bottom)) = browser_row_bounds(ui, row) else {
+        return false;
+    };
+    let visible = ui.get_form_browser_visible_height().max(240.);
+    let content_height = ui.get_form_browser_content_height();
+    let scroll = (-ui.get_form_browser_scroll_y()).clamp(0., (content_height - visible).max(0.));
+    top < scroll || bottom > scroll + visible
 }
 
 /// Scroll one field row into view after the list has measured its new height.

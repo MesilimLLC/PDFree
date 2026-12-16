@@ -192,6 +192,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "render_notifier",
         serde_json::json!({"available":notifier.is_ok()}),
     );
+    settings::remove_legacy_detection_cache();
     let state = Rc::new(RefCell::new(app::State::new_with_detection_cache(
         trace.clone(),
         benchmark,
