@@ -4241,9 +4241,11 @@ impl State {
                 fields,
             } if *document == self.document.document
                 && *revision == self.editor.revision
-                && self.forms.wanted.contains(page)
-                && !self.forms.failed_pages.contains(page) =>
+                && self.forms.wanted.contains(page) =>
             {
+                // A successful response may still be in flight when an
+                // earlier request for this page reports an error.
+                self.forms.failed_pages.remove(page);
                 self.forms.records.insert(*page, fields.clone());
                 self.remember_values();
                 if !self.forms.browser_loaded {
