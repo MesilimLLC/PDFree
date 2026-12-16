@@ -1,6 +1,7 @@
-//! Persisted UI preferences: sidebar visibility/widths and colour scheme.
-//! Stored as JSON in the platform's user configuration directory. Failures to
-//! read or write are ignored so a read-only profile never blocks the viewer.
+//! Persisted UI preferences and platform storage paths. UI settings are stored
+//! as JSON in the platform's user configuration directory; the field detection
+//! cache lives in the platform's user cache directory. Failures to read or
+//! write preferences are ignored so a read-only profile never blocks the viewer.
 
 use crate::{AppWindow, DeckRow};
 use slint::{Model, ModelRc, SharedString, VecModel};
@@ -85,45 +86,53 @@ impl Default for UiSettings {
 }
 
 fn settings_path() -> Option<PathBuf> {
-    #[cfg(windows)]
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .or_else(|| std::env::current_dir().ok())?;
     #[cfg(target_os = "linux")]
-    let base = linux_config_home(
+    let base = linux_home_dir(
         std::env::var_os("XDG_CONFIG_HOME").as_deref(),
         std::env::var_os("HOME").as_deref(),
+        ".config",
     )?;
-    #[cfg(not(any(windows, target_os = "linux")))]
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .or_else(|| std::env::current_dir().ok())?;
+    #[cfg(not(target_os = "linux"))]
+    let base = local_app_base()?;
+    Some(app_dir(base).join("ui-settings.json"))
+}
+
+fn app_dir(base: PathBuf) -> PathBuf {
     #[cfg(windows)]
-    let app_dir = "PDFree";
+    let name = "PDFree";
     #[cfg(not(windows))]
-    let app_dir = "pdfree";
-    Some(base.join(app_dir).join("ui-settings.json"))
+    let name = "pdfree";
+    base.join(name)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn local_app_base() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_dir().ok())
 }
 
 #[cfg(target_os = "linux")]
-fn linux_config_home(
-    xdg_config_home: Option<&std::ffi::OsStr>,
+fn linux_home_dir(
+    xdg_home: Option<&std::ffi::OsStr>,
     home: Option<&std::ffi::OsStr>,
+    fallback: &str,
 ) -> Option<PathBuf> {
-    xdg_config_home
+    xdg_home
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .or_else(|| {
             home.map(PathBuf::from)
                 .filter(|path| path.is_absolute())
-                .map(|path| path.join(".config"))
+                .map(|path| path.join(fallback))
         })
 }
 
 /// Folder for cached detection page results. It is separate from settings so
 /// the app can remove the whole cache without touching preferences. No page
 /// pixels or full-page OCR text are stored; field names, labels, options and
-/// boxes are.
+/// boxes are. The engine creates the folder on the first write, and a missing
+/// folder keeps detection in memory only.
 fn detection_cache_dir_from(
     local_app_data: Option<PathBuf>,
     xdg_cache_home: Option<PathBuf>,
@@ -136,15 +145,23 @@ fn detection_cache_dir_from(
             home.map(|path| path.join(".cache"))
                 .filter(|path| path.is_absolute())
         })
-        .map(|base| base.join("PDFree").join("detection-cache"))
+        .map(detection_cache_path)
 }
 
-pub fn detection_cache_dir() -> Option<PathBuf> {
+pub(crate) fn detection_cache_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    #[cfg(not(windows))]
+    let local_app_data = None;
     detection_cache_dir_from(
-        std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
+        local_app_data,
         std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from),
         std::env::var_os("HOME").map(PathBuf::from),
     )
+}
+
+fn detection_cache_path(base: PathBuf) -> PathBuf {
+    app_dir(base).join("detection-cache")
 }
 
 pub fn load() -> UiSettings {
@@ -396,17 +413,56 @@ mod tests {
     fn linux_config_path_uses_absolute_xdg_home_or_home_config() {
         use std::ffi::OsStr;
         assert_eq!(
-            linux_config_home(
+            linux_home_dir(
                 Some(OsStr::new("/tmp/config")),
-                Some(OsStr::new("/home/test"))
+                Some(OsStr::new("/home/test")),
+                ".config"
             ),
             Some(PathBuf::from("/tmp/config"))
         );
         assert_eq!(
-            linux_config_home(Some(OsStr::new("relative")), Some(OsStr::new("/home/test"))),
+            linux_home_dir(
+                Some(OsStr::new("relative")),
+                Some(OsStr::new("/home/test")),
+                ".config"
+            ),
             Some(PathBuf::from("/home/test/.config"))
         );
-        assert_eq!(linux_config_home(None, None), None);
+        assert_eq!(linux_home_dir(None, None, ".config"), None);
+    }
+
+    #[test]
+    fn detection_cache_requires_a_private_root() {
+        let root = std::env::current_dir().unwrap();
+        let xdg = root.join("xdg-cache");
+        let home = root.join("home");
+        let folder = if cfg!(windows) { "PDFree" } else { "pdfree" };
+        assert_eq!(detection_cache_dir_from(None, None, None), None);
+        assert_eq!(
+            detection_cache_dir_from(
+                Some(PathBuf::from("relative")),
+                Some(PathBuf::from("relative")),
+                Some(PathBuf::from("relative")),
+            ),
+            None
+        );
+        assert_eq!(
+            detection_cache_dir_from(None, Some(xdg.clone()), Some(home.clone())),
+            Some(xdg.join(folder).join("detection-cache"))
+        );
+        assert_eq!(
+            detection_cache_dir_from(None, None, Some(home.clone())),
+            Some(home.join(".cache").join(folder).join("detection-cache"))
+        );
+        let local = root.join("local");
+        assert_eq!(
+            detection_cache_dir_from(Some(local.clone()), Some(xdg), Some(home.clone())),
+            Some(local.join(folder).join("detection-cache"))
+        );
+        assert_eq!(
+            detection_cache_dir_from(Some(PathBuf::from("relative")), None, Some(home.clone())),
+            Some(home.join(".cache").join(folder).join("detection-cache"))
+        );
     }
 
     #[cfg(windows)]
@@ -441,22 +497,6 @@ mod tests {
     #[test]
     fn invalid_json_uses_defaults() {
         assert_eq!(decode("not json"), UiSettings::default());
-    }
-
-    #[test]
-    fn detection_cache_requires_a_private_root() {
-        let root = std::env::current_dir().unwrap();
-        let xdg = root.join("xdg-cache");
-        let home = root.join("home");
-        assert_eq!(detection_cache_dir_from(None, None, None), None);
-        assert_eq!(
-            detection_cache_dir_from(None, Some(xdg.clone()), Some(home.clone()),),
-            Some(xdg.join("PDFree").join("detection-cache"))
-        );
-        assert_eq!(
-            detection_cache_dir_from(None, None, Some(home.clone())),
-            Some(home.join(".cache").join("PDFree").join("detection-cache"))
-        );
     }
 
     #[test]

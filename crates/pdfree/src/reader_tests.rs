@@ -1804,6 +1804,80 @@ fn reopening_the_same_file_reuses_detection_cache() {
 }
 
 #[test]
+fn new_app_session_reuses_saved_detection_page_results() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window: window.clone(),
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = new_window().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180., 850.));
+    ui.show().unwrap();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "pdfree-app-detection-cache-{}-{stamp}",
+        std::process::id()
+    ));
+    let cache_dir = root.join("detection-cache");
+    let path = fixture("text.pdf");
+
+    let mut first = State::new_with_detection_cache(
+        Trace::new(Instant::now(), None).unwrap(),
+        false,
+        Some(cache_dir.clone()),
+    );
+    first.open(&ui, path.clone());
+    wait(&mut first, &ui, |_, u| u.get_ready());
+    first.action(&ui, "form-prepare");
+    first.action(&ui, "form-detect");
+    wait(&mut first, &ui, |_, u| {
+        !u.get_file_busy()
+            && !u.get_form_detecting()
+            && u.get_detection_status().starts_with("No new fields found")
+    });
+    assert!(
+        !ui.get_detection_status().contains("Reused cached"),
+        "{}: the first session must scan the page",
+        ui.get_detection_status()
+    );
+    assert!(
+        std::fs::read_dir(&cache_dir)
+            .expect("the first session must create the cache directory")
+            .next()
+            .is_some(),
+        "the first session must save its page results"
+    );
+    drop(first);
+
+    let mut second = State::new_with_detection_cache(
+        Trace::new(Instant::now(), None).unwrap(),
+        false,
+        Some(cache_dir.clone()),
+    );
+    second.open(&ui, path);
+    wait(&mut second, &ui, |_, u| u.get_ready());
+    second.action(&ui, "form-prepare");
+    second.action(&ui, "form-detect");
+    wait(&mut second, &ui, |_, u| {
+        !u.get_file_busy()
+            && !u.get_form_detecting()
+            && u.get_detection_status().contains("Reused cached results")
+    });
+    assert!(
+        ui.get_detection_status()
+            .contains("no page recognition was needed"),
+        "{}",
+        ui.get_detection_status()
+    );
+    drop(second);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn clear_cache_action_works_without_a_document_or_form_panel() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
