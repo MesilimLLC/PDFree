@@ -603,7 +603,7 @@ fn system_tesseract_runtime(private_dir: &Path) -> Option<(PathBuf, String)> {
     if let Some(result) = memo_lock(&SYSTEM_TESSERACT).get(&key) {
         return result.clone();
     }
-    let result = system_tesseract_runtime_uncached(private_dir, executable);
+    let result = system_tesseract_runtime_uncached(executable);
     memo_lock(&SYSTEM_TESSERACT).insert(key, result.clone());
     result
 }
@@ -614,7 +614,7 @@ fn system_tesseract_runtime(private_dir: &Path) -> Option<(PathBuf, String)> {
 /// persistent reuse.
 #[cfg(not(windows))]
 fn probe_output(
-    command: &std::process::Command,
+    mut command: std::process::Command,
     timeout: Duration,
 ) -> Option<std::process::Output> {
     use std::process::Stdio;
@@ -640,10 +640,7 @@ fn probe_output(
 }
 
 #[cfg(not(windows))]
-fn system_tesseract_runtime_uncached(
-    private_dir: &Path,
-    executable: Option<PathBuf>,
-) -> Option<(PathBuf, String)> {
+fn system_tesseract_runtime_uncached(executable: Option<PathBuf>) -> Option<(PathBuf, String)> {
     let command = executable
         .clone()
         .unwrap_or_else(|| PathBuf::from("tesseract"));
