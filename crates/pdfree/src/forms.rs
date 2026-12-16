@@ -223,7 +223,10 @@ fn browser_row_off_viewport(ui: &AppWindow, row: usize) -> bool {
     let Some((top, bottom)) = browser_row_bounds(ui, row) else {
         return false;
     };
-    let visible = ui.get_form_browser_visible_height().max(240.);
+    let visible = ui.get_form_browser_visible_height();
+    if visible <= 0. {
+        return false;
+    }
     let content_height = ui.get_form_browser_content_height();
     let scroll = (-ui.get_form_browser_scroll_y()).clamp(0., (content_height - visible).max(0.));
     top < scroll || bottom > scroll + visible

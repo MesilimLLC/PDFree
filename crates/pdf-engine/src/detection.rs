@@ -2740,7 +2740,20 @@ fn aligned_option_group(
             if row_spans_questions(words, &tops) {
                 (true, target_column?)
             } else if rows_are_uniform(&column_runs, row.len()) {
-                (false, row)
+                // Wrapped rows of one question resolve to the same
+                // select-one cue. Merge the grid so every member derives
+                // the same group key; distinct cues (or none) keep the
+                // rows as independent groups.
+                let grid = column_runs.iter().flatten().cloned().collect::<Vec<_>>();
+                let cues = grid
+                    .iter()
+                    .filter_map(|(rect, _)| explicit_radio_group(words, *rect, prefix))
+                    .collect::<std::collections::BTreeSet<_>>();
+                if cues.len() == 1 {
+                    (false, grid)
+                } else {
+                    (false, row)
+                }
             } else {
                 // A partial grid (an L shape) has no consistent grouping, so
                 // leave the controls separate instead of merging questions.
@@ -5560,6 +5573,48 @@ mod tests {
         assert_ne!(
             found[0].spec.group, found[2].spec.group,
             "stacked questions with different cues must not share a radio group"
+        );
+    }
+
+    #[test]
+    fn wrapped_radio_rows_with_one_cue_form_a_single_group() {
+        let rect = |x, y, w, h| TextRect {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        let input = PageInput {
+            page: 0,
+            width: 800,
+            height: 500,
+            gray: vec![255; 800 * 500],
+            scale: 2.,
+            words: vec![
+                test_word("Select one", 80., 20., 150., 32.),
+                test_word("Alpha", 120., 60., 160., 72.),
+                test_word("Beta", 250., 60., 280., 72.),
+                test_word("Gamma", 120., 95., 165., 107.),
+                test_word("Delta", 250., 95., 285., 107.),
+            ],
+            vectors: vec![],
+            blanks: vec![],
+            circles: vec![
+                rect(100., 60., 12., 12.),
+                rect(230., 60., 12., 12.),
+                rect(100., 95., 12., 12.),
+                rect(230., 95., 12., 12.),
+            ],
+            blocked: vec![],
+            name_prefix: "wrapped-one-cue".into(),
+            supplement_ocr: false,
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 4, "{found:?}");
+        assert!(found.iter().all(|f| f.spec.kind == FieldKind::Radio));
+        assert!(
+            found.iter().all(|f| f.spec.group == found[0].spec.group),
+            "wrapped rows under one cue must share a radio group: {found:?}"
         );
     }
 

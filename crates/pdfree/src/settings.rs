@@ -178,7 +178,33 @@ pub(crate) fn remove_legacy_detection_cache() {
                     .map(|path| path.join(".cache"))
             });
         if let Some(dir) = base.map(|base| base.join("PDFree").join("detection-cache")) {
+            // Case-insensitive filesystems resolve both spellings to the
+            // active cache, so only a distinct legacy directory may go.
+            if detection_cache_dir().is_some_and(|active| same_directory(&dir, &active)) {
+                return;
+            }
             let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+/// Whether two paths name the same directory. On Unix the device and inode
+/// decide; elsewhere the canonical paths are compared.
+#[cfg(not(windows))]
+fn same_directory(a: &std::path::Path, b: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match (std::fs::metadata(a), std::fs::metadata(b)) {
+            (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+            _ => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
         }
     }
 }

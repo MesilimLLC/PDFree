@@ -486,10 +486,12 @@ fn language_code(language: &str) -> Result<u8, String> {
     }
 }
 
-/// Length and modification time stand in for a file's content between reads.
-/// A rewrite that preserves both is the one change this cannot see; every
-/// ordinary write updates the timestamp and forces a fresh hash.
-type FileStamp = Option<(u64, i64)>;
+/// Length, modification time, and inode change time stand in for a file's
+/// content between reads. Change time cannot be set from userspace, so a
+/// timestamp-preserving copy still forces a fresh hash on Unix. A rewrite
+/// that preserves all three is the one change this cannot see; every
+/// ordinary write updates the stamps and forces a fresh hash.
+type FileStamp = Option<(u64, i64, i64)>;
 
 fn file_stamp(path: &Path) -> FileStamp {
     let meta = fs::metadata(path).ok().filter(|meta| meta.is_file())?;
@@ -498,7 +500,16 @@ fn file_stamp(path: &Path) -> FileStamp {
         .ok()?
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |time| time.as_nanos() as i64);
-    Some((meta.len(), modified))
+    #[cfg(unix)]
+    let changed = {
+        use std::os::unix::fs::MetadataExt;
+        meta.ctime()
+            .saturating_mul(1_000_000_000)
+            .saturating_add(meta.ctime_nsec())
+    };
+    #[cfg(not(unix))]
+    let changed = 0;
+    Some((meta.len(), modified, changed))
 }
 
 fn memo_lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
