@@ -8,7 +8,7 @@ use mupdf::{
 };
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, atomic::Ordering},
     thread,
     time::{Duration, Instant},
@@ -187,8 +187,21 @@ fn remember_pages(
         order.push_back(key.clone());
     }
     let pages = cache.entry(key).or_default();
+    // Only a source at the page cap pays for an ordered index; below it each
+    // insert is a plain map write.
+    let mut page_index: Option<std::collections::BTreeSet<usize>> = None;
     for (page, fields) in fresh {
+        if !pages.contains_key(page) && pages.len() >= crate::constants::DETECTION_CACHE_PAGES {
+            let index = page_index.get_or_insert_with(|| pages.keys().copied().collect());
+            if let Some(&old) = index.first() {
+                pages.remove(&old);
+                index.remove(&old);
+            }
+        }
         pages.insert(*page, fields.clone());
+        if let Some(index) = page_index.as_mut() {
+            index.insert(*page);
+        }
     }
     // Apply the page cap once to the merged set. The lowest page numbers go
     // first, so a newly scanned low page cannot evict the retained tail of a
@@ -242,6 +255,27 @@ fn remember_and_store(
     {
         disk.store(&key.0, key.1, pages);
     }
+}
+
+/// Reopen `path` so the document and its revision-zero cache stamp describe
+/// the same bytes. A bounded snapshot binds both; when none is available the
+/// document opens without a cache identity, matching Open.
+fn reopen_document(
+    path: &Path,
+    password: Option<&str>,
+) -> Result<(PdfDocument, Option<crate::digital_signatures::SourceStamp>), String> {
+    if let Ok((stamp, bytes)) = crate::digital_signatures::SourceStamp::read_snapshot(path) {
+        let mut doc = PdfDocument::from_bytes(&bytes).map_err(|e| e.to_string())?;
+        if doc.needs_password().map_err(|e| e.to_string())?
+            && !doc
+                .authenticate(password.unwrap_or(""))
+                .map_err(|e| e.to_string())?
+        {
+            return Err("PDF could not be authenticated after the file operation".into());
+        }
+        return Ok((doc, Some(stamp)));
+    }
+    Ok((crate::files::open(path, password)?, None))
 }
 
 fn stale_values(shared: &Shared, events: &Sender<Event>, document: u64, revision: u64) {
@@ -1157,13 +1191,12 @@ pub(super) fn run(
                                     } else {
                                         source_path.clone()
                                     };
-                                    let reopened = crate::files::open(
-                                        &reopen_path,
-                                        session_password.as_deref(),
-                                    );
+                                    let reopened =
+                                        reopen_document(&reopen_path, session_password.as_deref());
                                     match reopened {
-                                        Ok(doc) => {
+                                        Ok((doc, stamp)) => {
                                             document = Some(doc);
+                                            revision_zero_stamp = stamp;
                                             match moved {
                                                 Ok(()) => {
                                                     source_path = target.clone();
@@ -1185,12 +1218,13 @@ pub(super) fn run(
                                                     &target,
                                                     &source_path,
                                                 ) {
-                                                    Ok(()) => match crate::files::open(
+                                                    Ok(()) => match reopen_document(
                                                         &source_path,
                                                         session_password.as_deref(),
                                                     ) {
-                                                        Ok(doc) => {
+                                                        Ok((doc, stamp)) => {
                                                             document = Some(doc);
+                                                            revision_zero_stamp = stamp;
                                                             Err(format!(
                                                                 "Renamed PDF could not be reopened ({e}); rename was rolled back. Original remains open."
                                                             ))

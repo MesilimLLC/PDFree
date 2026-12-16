@@ -34,7 +34,7 @@ Offline and private by design: no network services, no telemetry, no JavaScript 
 - Viewing: continuous, single-page, and facing views; zoom 25–400%; fit width and page; case-insensitive search; lazy thumbnails; outlines; internal and HTTP/HTTPS links; cross-page text copy up to 16 pages.
 - Annotation and history: highlights (yellow, green, blue, pink) and sticky notes; shared undo and redo (200 commands, 128 MiB of snapshots); Save as an in-place commit; Save As to a new file only.
 - Pages: rotate, move, delete, insert blank, insert or merge up to 16 unpassworded PDFs, extract, and split. Editing supports up to 100,000 pages.
-- Forms: existing AcroForm filling; manual form authoring; date and number fields; offline automatic field detection (English and Spanish OCR, 100 pages per run); visual signatures; digital signatures (Windows, one signer, trust not evaluated).
+- Forms: existing AcroForm filling; manual form authoring; date and number fields; offline automatic field detection (English or Spanish OCR, following the panel language, the whole document in 100-page chunks); visual signatures; digital signatures (Windows, one signer, trust not evaluated).
 - Out of scope in the prototype: secure redaction, searchable-text OCR, compression, conversion, and a PDFium fallback.
 - Terminology to keep consistent: "Extract" and "Split" are not secure redaction. Page extraction and deletion can leave content in metadata or other references.
 - Undecided: whether any non-Windows build is planned. Print is Windows-only; other platforms report printing as unsupported.

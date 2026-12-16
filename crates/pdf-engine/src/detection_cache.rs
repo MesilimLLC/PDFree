@@ -155,16 +155,27 @@ impl DiskCache {
         let Ok(path) = self.path(digest, language) else {
             return PageResults::new();
         };
-        let Ok(meta) = fs::metadata(&path) else {
+        let Ok(file) = File::open(&path) else {
+            return PageResults::new();
+        };
+        let Ok(meta) = file.metadata() else {
             return PageResults::new();
         };
         if !meta.is_file() || meta.len() > DETECTION_CACHE_FILE_BYTES {
             let _ = fs::remove_file(&path);
             return PageResults::new();
         }
-        let Ok(bytes) = fs::read(&path) else {
+        // Read at most one byte past the limit so a file that grows after the
+        // metadata check cannot allocate more than the cap.
+        use std::io::Read as _;
+        let mut bytes = Vec::new();
+        if (&file)
+            .take(DETECTION_CACHE_FILE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .is_err()
+        {
             return PageResults::new();
-        };
+        }
         if bytes.len() as u64 > DETECTION_CACHE_FILE_BYTES {
             let _ = fs::remove_file(&path);
             return PageResults::new();
