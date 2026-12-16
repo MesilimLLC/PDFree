@@ -1161,6 +1161,7 @@ impl State {
         ui.set_form_browser_checked(0);
         ui.set_form_browser_delete_label("".into());
         ui.set_form_browser_summary("".into());
+        ui.set_form_browser_filtered_empty(false);
         ui.set_can_form(false);
         ui.set_has_form(false);
         ui.set_can_edit_forms(false);
@@ -1667,6 +1668,7 @@ impl State {
             }
         }
         ui.set_form_browser_summary(summary.into());
+        ui.set_form_browser_filtered_empty(total > 0 && shown.is_empty());
         let checked = self.forms.browser_checked.len();
         ui.set_form_browser_checked(checked as i32);
         ui.set_form_browser_delete_label(
@@ -3063,6 +3065,7 @@ impl State {
                     ui.set_form_browser_window_first(-1);
                     ui.set_form_browser_window_last(-1);
                     ui.set_form_browser_summary("".into());
+                    ui.set_form_browser_filtered_empty(false);
                 }
             }
             "form-new" => {
