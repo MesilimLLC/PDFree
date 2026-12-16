@@ -10905,6 +10905,35 @@ fn failed_browser_page_restores_review_hint_and_can_be_retried() {
 }
 
 #[test]
+fn selecting_loaded_browser_row_clears_failed_page_marker() {
+    let (_, ui, state) = browser_three_field_form(true);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    let row = browser_field_row(&browser_field_rows(&ui), "full_name").clone();
+    select_browser_row(&state, &ui, "full_name");
+    let page = row.page as usize;
+    assert!(state.borrow().forms.records.contains_key(&page));
+
+    let page_error = Event::ReaderError {
+        document: state.borrow().document.document,
+        operation: "forms",
+        page: Some(page),
+        message: "Could not read the page.".into(),
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &page_error));
+    assert!(state.borrow().forms.failed_pages.contains(&page));
+
+    ui.invoke_form_browser_select(row.page, row.field, row.widget);
+    assert!(
+        !state.borrow().forms.failed_pages.contains(&page),
+        "selecting a loaded row must clear its failed-page marker"
+    );
+    state.borrow_mut().action(&ui, "form-review");
+    wait(&mut state.borrow_mut(), &ui, |_, ui| {
+        ui.get_form_selected() && ui.get_form_name() == "account_email"
+    });
+}
+
+#[test]
 fn find_does_not_focus_an_issue_field_that_loads_later() {
     let (_, ui, state) = browser_three_field_form(true);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
