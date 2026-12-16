@@ -10316,3 +10316,65 @@ fn find_does_not_focus_an_issue_field_that_loads_later() {
         "the issue field's delayed selection must not take focus from Search"
     );
 }
+
+#[test]
+fn late_successful_forms_response_clears_failed_page_state() {
+    let (_, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&1)
+    });
+
+    let target = browser_field_row(&browser_field_rows(&ui), "member_phone").clone();
+    ui.invoke_form_browser_select(target.page, target.field, target.widget);
+    state.borrow_mut().form_refresh(&ui, &[0]);
+
+    let page = target.page as usize;
+    let (document, revision, fields) = {
+        let state = state.borrow();
+        (
+            state.document.document,
+            state.editor.revision,
+            state
+                .forms
+                .browser
+                .values()
+                .filter(|field| field.id.page == page)
+                .cloned()
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert!(
+        !fields.is_empty(),
+        "the browser catalog has the page fields"
+    );
+
+    let page_error = Event::ReaderError {
+        document,
+        operation: "forms",
+        page: Some(page),
+        message: "Could not read the page.".into(),
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &page_error));
+    assert!(state.borrow().forms.failed_pages.contains(&page));
+    assert!(state.borrow().forms.wanted.contains(&page));
+
+    let late_success = Event::Forms {
+        document,
+        revision,
+        page,
+        fields,
+    };
+    assert!(state.borrow_mut().form_event(&ui, &late_success));
+    assert!(!state.borrow().forms.failed_pages.contains(&page));
+    assert!(
+        state
+            .borrow()
+            .forms
+            .records
+            .get(&page)
+            .is_some_and(|fields| !fields.is_empty()),
+        "the successful response must populate the page records"
+    );
+}
