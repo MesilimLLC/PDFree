@@ -1553,8 +1553,6 @@ export component AppWindow inherits Window {
                             width: 0px; height: 0px;
                             init => { root.form-panel-focus = 0; form-search.focus(); }
                         }
-                        Text { text: root.form-text.help; wrap: word-wrap; color: Theme.text-secondary; font-size: Theme.font-s; }
-                        Text { text: root.form-status; wrap: word-wrap; color: Theme.text-secondary; accessible-live-region: AccessibleLiveness.polite; }
                         // The review queue keeps its own actions together and
                         // above the field list, so a new queue is visible at once:
                         // a caption hint, a batch confirmation, deletion, and its
@@ -1909,10 +1907,6 @@ export component AppWindow inherits Window {
                             Text { text: root.form-text.issue_help; wrap: word-wrap; color: Theme.text-secondary; font-size: Theme.font-s; }
                         }
                         if root.form-check-action != "": ToolButton { text: root.form-text.continue_to + root.form-check-action; accessible-label: root.form-text.continue_to + root.form-check-action; horizontal-stretch: 1; enabled: !root.file-busy && !root.form-checking; clicked => { root.action("form-check-continue"); } }
-                        if root.form-review-count > 0 || root.form-review-partial: Rectangle {
-                            height: 28px; background: Theme.warning-background; border-radius: Theme.radius-s;
-                            Text { x: 8px; width: parent.width - 16px; height: 100%; accessible-live-region: AccessibleLiveness.polite; text: root.form-review-partial ? (root.form-review-count > 0 ? root.form-text.review_partial_many + root.form-review-count + root.form-text.review_many : root.form-text.review_partial) : root.form-review-count == 1 ? root.form-text.review_one : root.form-review-count + root.form-text.review_many; color: Theme.warning; font-size: Theme.font-s; font-weight: 600; vertical-alignment: center; overflow: elide; }
-                        }
                         if !root.form-selected: VerticalLayout {
                             spacing: 6px;
                             Text { text: root.form-text.no_field_selected; font-weight: 600; color: Theme.text-primary; }

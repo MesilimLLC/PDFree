@@ -1377,6 +1377,14 @@ impl State {
         let locale = crate::i18n::locale_for_index(ui.get_form_locale());
         ui.set_form_status(crate::i18n::status(locale, &message).into());
     }
+    /// Detection errors must stay visible after the transient scan state
+    /// ends. The panel shows form-status at all times, while detection-status
+    /// is only rendered during an active scan.
+    fn detection_error(&self, ui: &AppWindow, message: impl Into<String>) {
+        let message = message.into();
+        ui.set_detection_status(message.clone().into());
+        self.form_error(ui, message);
+    }
     // Cache actions can run without the Form panel, so report them in both the
     // panel and the global message bar.
     fn cache_message(&self, ui: &AppWindow, message: impl Into<String>) {
@@ -5334,13 +5342,11 @@ impl State {
         let pages = match pages {
             Ok(p) if scan_scope != 1 || p.len() <= 100 => p,
             Ok(_) => {
-                ui.set_detection_status(
-                    "Choose a range of at most 100 pages per detection run.".into(),
-                );
+                self.detection_error(ui, "Choose a range of at most 100 pages per detection run.");
                 return;
             }
             Err(e) => {
-                ui.set_detection_status(e.into());
+                self.detection_error(ui, e);
                 return;
             }
         };
@@ -5370,8 +5376,9 @@ impl State {
         self.forms.detection_existing_complete =
             pages.iter().all(|p| self.forms.records.contains_key(p));
         if !ui.get_can_copy() || !ui.get_can_edit_forms() {
-            ui.set_detection_status(
-                "This PDF does not permit recognition and creation of fields.".into(),
+            self.detection_error(
+                ui,
+                "This PDF does not permit recognition and creation of fields.",
             );
             return;
         }
@@ -5408,7 +5415,7 @@ impl State {
             );
             self.forms.detection_scope = Some(scope);
         } else {
-            ui.set_detection_status("Another operation is running. Try again.".into());
+            self.detection_error(ui, "Another operation is running. Try again.");
         }
     }
 }
