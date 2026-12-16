@@ -4881,7 +4881,7 @@ impl State {
                 // A review action can run after an edit on any page. The
                 // action itself moves to the queue front, so waiting for the
                 // front page here would leave the queue stuck.
-                if navigation_ready {
+                if navigation_ready || ui.get_form_mode() == 0 {
                     self.resume_pending_action(ui);
                 }
                 true
@@ -4897,7 +4897,7 @@ impl State {
                     .forms
                     .navigation
                     .is_none_or(|(_, page, _, _)| self.forms.records.contains_key(&page));
-                if navigation_ready {
+                if navigation_ready || ui.get_form_mode() == 0 {
                     self.resume_pending_action(ui);
                 }
                 false

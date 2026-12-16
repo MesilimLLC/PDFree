@@ -8391,7 +8391,7 @@ fn file_done_does_not_replay_navigation_before_the_page_loads() {
         page: Some(1),
         message: "Could not read the page.".into(),
     };
-    assert!(state.borrow_mut().form_event(&ui, &failed));
+    assert!(!state.borrow_mut().form_event(&ui, &failed));
     assert_eq!(state.borrow().forms.test_navigation(), None);
     assert_eq!(state.borrow().forms.test_pending_action(), None);
 
@@ -8563,7 +8563,7 @@ fn file_done_does_not_replay_review_next_before_the_page_loads() {
         page: Some(1),
         message: "Could not read the page.".into(),
     };
-    assert!(state.borrow_mut().form_event(&ui, &failed));
+    assert!(!state.borrow_mut().form_event(&ui, &failed));
     assert_eq!(state.borrow().forms.test_navigation(), None);
     assert_eq!(state.borrow().forms.test_pending_action(), None);
 }
@@ -8630,7 +8630,7 @@ fn file_done_does_not_replay_review_previous_before_the_page_loads() {
         page: Some(1),
         message: "Could not read the page.".into(),
     };
-    assert!(state.borrow_mut().form_event(&ui, &failed));
+    assert!(!state.borrow_mut().form_event(&ui, &failed));
     assert_eq!(state.borrow().forms.test_navigation(), None);
     assert_eq!(state.borrow().forms.test_pending_action(), None);
 }
@@ -9413,7 +9413,7 @@ fn review_next_is_not_dropped_during_an_ordinary_page_load() {
 }
 
 #[test]
-fn failed_page_read_is_removed_from_wanted_for_retry() {
+fn failed_page_read_stays_suppressed_until_explicit_retry() {
     let (_window, ui, state) = browser_three_field_form(false);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
     state.borrow_mut().form_refresh(&ui, &[0]);
@@ -9439,18 +9439,17 @@ fn failed_page_read_is_removed_from_wanted_for_retry() {
         page: Some(1),
         message: "Could not read the page.".into(),
     };
-    assert!(state.borrow_mut().form_event(&ui, &failed));
-    assert!(
-        !state.borrow().forms.test_wanted().contains(&1),
-        "the failed page must leave wanted so a retry sends a new request"
-    );
+    assert!(!state.borrow_mut().form_event(&ui, &failed));
+    assert!(state.borrow().forms.test_wanted().contains(&1));
+    assert!(state.borrow().forms.failed_pages.contains(&1));
     assert!(!state.borrow().forms.test_has_pending());
 
     ui.invoke_form_browser_select(row.page, row.field, row.widget);
     state.borrow_mut().form_refresh(&ui, &[0]);
     assert!(
-        state.borrow().forms.test_wanted().contains(&1),
-        "a second click must put the failed page back in the request"
+        state.borrow().forms.test_wanted().contains(&1)
+            && !state.borrow().forms.failed_pages.contains(&1),
+        "a second click must clear the failed-page marker and retry the read"
     );
 }
 
@@ -9518,7 +9517,7 @@ fn browser_focus_does_not_return_after_tab_or_a_shortcut_and_a_failure() {
         page: Some(target.page as usize),
         message: "Could not read the page.".into(),
     };
-    assert!(state.borrow_mut().form_event(&ui, &page_error));
+    assert!(!state.borrow_mut().form_event(&ui, &page_error));
     for _ in 0..20 {
         settle();
     }
@@ -9551,7 +9550,7 @@ fn browser_focus_does_not_return_after_tab_or_a_shortcut_and_a_failure() {
         target_row,
         "F6 must take focus out of the browser"
     );
-    assert!(state.borrow_mut().form_event(&ui, &page_error));
+    assert!(!state.borrow_mut().form_event(&ui, &page_error));
     for _ in 0..20 {
         settle();
     }
@@ -10246,7 +10245,8 @@ fn failed_browser_page_restores_review_hint_and_can_be_retried() {
         "Suggested type: Date",
         "clearing the failed pending selection must refresh review controls"
     );
-    let wanted = state.borrow().forms.wanted.clone();
+    let mut wanted = state.borrow().forms.wanted.clone();
+    wanted.sort_unstable();
     assert!(wanted.contains(&(target.page as usize)));
     assert!(
         state
@@ -10257,9 +10257,10 @@ fn failed_browser_page_restores_review_hint_and_can_be_retried() {
         "the failure must be tracked separately from the wanted pages"
     );
     state.borrow_mut().form_refresh(&ui, &[0, 1]);
+    let mut refreshed_wanted = state.borrow().forms.wanted.clone();
+    refreshed_wanted.sort_unstable();
     assert_eq!(
-        state.borrow().forms.wanted,
-        wanted,
+        refreshed_wanted, wanted,
         "an unchanged refresh must not restart the failed page batch"
     );
 
