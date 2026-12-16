@@ -2248,7 +2248,17 @@ fn explicit_radio_group(words: &[Word], r: TextRect, prefix: &str) -> Option<Str
                 && word.rect.left < r.right + crate::constants::RADIO_GROUP_LEFT_MAX
         })
         .min_by(|a, b| (r.top - a.rect.bottom).total_cmp(&(r.top - b.rect.bottom)))
-        .map(|word| format!("{}_group_{}", prefix, word.rect.top.round() as i32))
+        // Two select-one cues can share a baseline over different columns.
+        // The horizontal position keeps them distinct questions; wrapped
+        // rows still resolve the same cue word and stay in one group.
+        .map(|word| {
+            format!(
+                "{}_group_{}_{}",
+                prefix,
+                word.rect.top.round() as i32,
+                word.rect.left.round() as i32
+            )
+        })
 }
 
 /// The right edge of a cue phrase, including a separate "one" word.
@@ -2978,17 +2988,36 @@ fn aligned_option_group(
             }
         }
         (Some(row), None)
-            if row
-                .iter()
-                .any(|(member, _)| cluster(true, *member, true).is_some()) =>
+            if row.iter().any(|(member, _)| {
+                cluster(true, *member, true).is_some_and(|run| {
+                    // A cross-orientation run under the same cue is the
+                    // same question seen from the other axis (a ragged
+                    // wrapped row), not an ambiguous second question.
+                    !matches!(
+                        (
+                            explicit_radio_group(words, r, prefix),
+                            explicit_radio_group(words, option_run_bounds(&run), prefix)
+                        ),
+                        (Some(target), Some(member)) if target == member
+                    )
+                })
+            }) =>
         {
             return None;
         }
         (Some(_), None) => cue_fallback()?,
         (None, Some(column))
-            if column
-                .iter()
-                .any(|(member, _)| cluster(false, *member, true).is_some()) =>
+            if column.iter().any(|(member, _)| {
+                cluster(false, *member, true).is_some_and(|run| {
+                    !matches!(
+                        (
+                            explicit_radio_group(words, r, prefix),
+                            explicit_radio_group(words, option_run_bounds(&run), prefix)
+                        ),
+                        (Some(target), Some(member)) if target == member
+                    )
+                })
+            }) =>
         {
             return None;
         }
@@ -2997,6 +3026,58 @@ fn aligned_option_group(
             None => cluster(false, r, true).map(|run| (false, run))?,
         },
         (None, None) => return None,
+    };
+    // Wrapped questions can print ragged rows, so each target derives a
+    // different column inventory and the run above can miss options that
+    // have no column peer. Expand the run to every control that resolves
+    // the same select-one cue across the connected row windows. Run
+    // members always stay, so an uncued member keeps its place in the
+    // group, and rows under a different cue stay independent.
+    let run = match explicit_radio_group(words, option_run_bounds(&run), prefix) {
+        Some(cue) => {
+            let mut clusters: Vec<Vec<(TextRect, String)>> = vec![];
+            for (member, _) in &run {
+                let Some(perpendicular) = cluster(!vertical, *member, false) else {
+                    continue;
+                };
+                if !clusters.iter().any(|other| {
+                    other.first().is_some_and(|(rect, _)| {
+                        (rect.left - member.left).abs() < crate::constants::RADIO_OPTION_ALIGNMENT
+                    })
+                }) {
+                    clusters.push(perpendicular);
+                }
+            }
+            let mut seeds = run.iter().map(|(rect, _)| rect.top).collect::<Vec<_>>();
+            seeds.sort_by(|a, b| a.total_cmp(b));
+            seeds.dedup_by(|a, b| (*a - *b).abs() < crate::constants::RADIO_OPTION_ALIGNMENT);
+            let mut tops: Vec<f32> = vec![];
+            for seed in seeds {
+                for top in grid_component_tops(&clusters, seed) {
+                    if !tops
+                        .iter()
+                        .any(|t| (*t - top).abs() < crate::constants::RADIO_OPTION_ALIGNMENT)
+                    {
+                        tops.push(top);
+                    }
+                }
+            }
+            let mut merged = run;
+            for (rect, label) in &controls {
+                if tops
+                    .iter()
+                    .any(|top| (*top - rect.top).abs() < crate::constants::RADIO_OPTION_ALIGNMENT)
+                    && explicit_radio_group(words, *rect, prefix).as_deref() == Some(cue.as_str())
+                    && !merged
+                        .iter()
+                        .any(|(other, _)| duplicate_control(*other, *rect))
+                {
+                    merged.push((*rect, label.clone()));
+                }
+            }
+            merged
+        }
+        None => run,
     };
     let anchor = option_run_bounds(&run);
     let (left, top, right, bottom) = (anchor.left, anchor.top, anchor.right, anchor.bottom);
@@ -3637,6 +3718,40 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
         if found.len() >= crate::constants::MAX_CANDIDATE_FIELDS {
             break;
         }
+    }
+    // A cued option that forms no aligned run of its own (a staggered
+    // choice under a shared cue) keeps the bare cue key, which singleton
+    // cleanup would demote while its aligned siblings stay radio. When
+    // an aligned group under the same cue exists, the option belongs to
+    // that question: adopt the sibling group so every option stays
+    // mutually exclusive.
+    let cue_adoptions = found
+        .iter()
+        .enumerate()
+        .filter(|(_, field)| {
+            field.spec.kind == FieldKind::Radio
+                && field.spec.group.contains("_group_")
+                && !field.spec.group.contains("_radio_")
+        })
+        .filter_map(|(index, field)| {
+            found
+                .iter()
+                .filter(|sibling| {
+                    sibling
+                        .spec
+                        .group
+                        .starts_with(&format!("{}_radio_", field.spec.group))
+                })
+                .min_by(|a, b| {
+                    (a.spec.rect.top - field.spec.rect.top)
+                        .abs()
+                        .total_cmp(&(b.spec.rect.top - field.spec.rect.top).abs())
+                })
+                .map(|sibling| (index, sibling.spec.group.clone()))
+        })
+        .collect::<Vec<_>>();
+    for (index, group) in cue_adoptions {
+        found[index].spec.group = group;
     }
     let groups = found
         .iter()
@@ -6115,6 +6230,141 @@ mod tests {
         assert!(
             found.iter().all(|f| f.spec.group == found[0].spec.group),
             "uneven row spacing must not split one cued grid: {found:?}"
+        );
+    }
+
+    #[test]
+    fn same_baseline_cues_over_columns_stay_separate() {
+        let rect = |x, y, w, h| TextRect {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        let input = PageInput {
+            page: 0,
+            width: 800,
+            height: 500,
+            gray: vec![255; 800 * 500],
+            scale: 2.,
+            words: vec![
+                test_word("Select one", 80., 20., 150., 32.),
+                test_word("Yes", 120., 60., 145., 72.),
+                test_word("No", 120., 95., 140., 107.),
+                test_word("Select one", 210., 20., 290., 32.),
+                test_word("Email", 250., 60., 290., 72.),
+                test_word("Phone", 250., 95., 285., 107.),
+            ],
+            vectors: vec![
+                rect(100., 60., 12., 12.),
+                rect(230., 60., 12., 12.),
+                rect(100., 95., 12., 12.),
+                rect(230., 95., 12., 12.),
+            ],
+            blanks: vec![],
+            circles: vec![],
+            blocked: vec![],
+            name_prefix: "same-baseline-cue-columns".into(),
+            supplement_ocr: false,
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 4, "{found:?}");
+        assert!(found.iter().all(|f| f.spec.kind == FieldKind::Radio));
+        assert_eq!(found[0].spec.group, found[2].spec.group);
+        assert_eq!(found[1].spec.group, found[3].spec.group);
+        assert_ne!(
+            found[0].spec.group, found[1].spec.group,
+            "same-text cues at different horizontal positions stay separate"
+        );
+    }
+
+    #[test]
+    fn staggered_circle_joins_its_cued_row_group() {
+        let rect = |x, y, w, h| TextRect {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        let input = PageInput {
+            page: 0,
+            width: 800,
+            height: 500,
+            gray: vec![255; 800 * 500],
+            scale: 2.,
+            words: vec![
+                test_word("Select one", 80., 20., 280., 32.),
+                test_word("Alpha", 120., 60., 160., 72.),
+                test_word("Beta", 250., 60., 280., 72.),
+                test_word("Gamma", 185., 95., 225., 107.),
+            ],
+            vectors: vec![],
+            blanks: vec![],
+            circles: vec![
+                rect(100., 60., 12., 12.),
+                rect(230., 60., 12., 12.),
+                rect(165., 95., 12., 12.),
+            ],
+            blocked: vec![],
+            name_prefix: "staggered-circle".into(),
+            supplement_ocr: false,
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 3, "{found:?}");
+        assert!(
+            found.iter().all(|f| f.spec.kind == FieldKind::Radio),
+            "the staggered option must stay radio, not demote to checkbox: {found:?}"
+        );
+        assert!(
+            found.iter().all(|f| f.spec.group == found[0].spec.group),
+            "the staggered option joins the cued row group: {found:?}"
+        );
+    }
+
+    #[test]
+    fn ragged_wrapped_rows_share_one_radio_group() {
+        let rect = |x, y, w, h| TextRect {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        let input = PageInput {
+            page: 0,
+            width: 800,
+            height: 500,
+            gray: vec![255; 800 * 500],
+            scale: 2.,
+            words: vec![
+                test_word("Select one", 80., 20., 280., 32.),
+                test_word("A1", 120., 60., 140., 72.),
+                test_word("B1", 165., 60., 185., 72.),
+                test_word("C1", 210., 60., 230., 72.),
+                test_word("A2", 120., 95., 140., 107.),
+                test_word("B2", 165., 95., 185., 107.),
+            ],
+            vectors: vec![
+                rect(100., 60., 12., 12.),
+                rect(145., 60., 12., 12.),
+                rect(190., 60., 12., 12.),
+                rect(100., 95., 12., 12.),
+                rect(145., 95., 12., 12.),
+            ],
+            blanks: vec![],
+            circles: vec![],
+            blocked: vec![],
+            name_prefix: "ragged-wrapped-rows".into(),
+            supplement_ocr: false,
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 5, "{found:?}");
+        assert!(
+            found.iter().all(|f| f.spec.kind == FieldKind::Radio),
+            "every ragged-row option must stay radio: {found:?}"
+        );
+        assert!(
+            found.iter().all(|f| f.spec.group == found[0].spec.group),
+            "ragged wrapped rows under one cue form a single group: {found:?}"
         );
     }
 
