@@ -33,8 +33,12 @@ type DetectionCacheKey = ([u8; 32], &'static str, String, u64, bool);
 type DetectionCache = HashMap<DetectionCacheKey, PageResults>;
 type PendingDetectionCache = Option<(u64, DetectionCacheKey, PageResults)>;
 
-fn cache_language(language: &str) -> &'static str {
-    if language == "spa" { "spa" } else { "eng" }
+fn cache_language(language: &str) -> Option<&'static str> {
+    match language {
+        "eng" => Some("eng"),
+        "spa" => Some("spa"),
+        _ => None,
+    }
 }
 
 /// Detection results are safe to persist only for unencrypted source bytes.
@@ -728,16 +732,18 @@ pub(super) fn run(
                     let scan_generation =
                         disk_cache.as_ref().map_or(0, DiskCache::current_generation);
                     let cached = if *revision == 0 {
-                        let key = revision_zero_stamp.as_ref().map(|stamp| {
-                            (
-                                stamp.digest(),
-                                cache_language(language),
-                                scan_model
-                                    .as_ref()
-                                    .map_or_else(String::new, |model| model.key.clone()),
-                                scan_generation,
-                                scan_model.as_ref().is_some_and(|model| model.persistent),
-                            )
+                        let key = revision_zero_stamp.as_ref().and_then(|stamp| {
+                            cache_language(language).map(|language| {
+                                (
+                                    stamp.digest(),
+                                    language,
+                                    scan_model
+                                        .as_ref()
+                                        .map_or_else(String::new, |model| model.key.clone()),
+                                    scan_generation,
+                                    scan_model.as_ref().is_some_and(|model| model.persistent),
+                                )
+                            })
                         });
                         match key {
                             Some(key) => {
@@ -1300,19 +1306,25 @@ pub(super) fn run(
                     let count = job.found.len();
                     let cached_pages = job.cached_pages;
                     let cache_pages = if job.revision == 0 && model_unchanged {
-                        revision_zero_stamp.as_ref().map(|stamp| {
-                            (
+                        revision_zero_stamp.as_ref().and_then(|stamp| {
+                            cache_language(&job.language).map(|language| {
                                 (
-                                    stamp.digest(),
-                                    cache_language(&job.language),
-                                    scan_model
-                                        .as_ref()
-                                        .map_or_else(String::new, |model| model.key.clone()),
-                                    detection_cache_generation,
-                                    scan_model.as_ref().is_some_and(|model| model.persistent),
-                                ),
-                                job.take_cacheable_fresh(),
-                            )
+                                    (
+                                        stamp.digest(),
+                                        language,
+                                        scan_model
+                                            .as_ref()
+                                            .map_or_else(String::new, |model| {
+                                                model.key.clone()
+                                            }),
+                                        detection_cache_generation,
+                                        scan_model
+                                            .as_ref()
+                                            .is_some_and(|model| model.persistent),
+                                    ),
+                                    job.take_cacheable_fresh(),
+                                )
+                            })
                         })
                     } else {
                         None
@@ -1389,6 +1401,7 @@ pub(super) fn run(
                     if job.revision == 0
                         && model_unchanged
                         && let Some(stamp) = revision_zero_stamp.as_ref()
+                        && let Some(language) = cache_language(&job.language)
                     {
                         remember_and_store(
                             &mut detection_cache,
@@ -1400,7 +1413,7 @@ pub(super) fn run(
                             },
                             (
                                 stamp.digest(),
-                                cache_language(&job.language),
+                                language,
                                 scan_model
                                     .as_ref()
                                     .map_or_else(String::new, |model| model.key.clone()),

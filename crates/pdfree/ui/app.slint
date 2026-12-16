@@ -1522,11 +1522,11 @@ export component AppWindow inherits Window {
                             background: self.current || self.focused-row ? Theme.accent-soft : Theme.surface;
                             accessible-role: button;
                             accessible-label: "Page " + thumbnail.number + (self.current ? ", current page" : "");
-                            accessible-action-default => { root.thumbnail-click(thumbnail.number - 1); }
+                            accessible-action-default => { root.form-focus-left-user(); root.thumbnail-click(thumbnail.number - 1); }
                             Rectangle { x: 0; y: 0; width: 3px; height: 100%; background: Theme.accent; visible: thumbnail.number == root.current-page-number; }
                             Image { x: 4px; y: 4px; width: 140px; height: 160px; source: thumbnail.pixels; image-fit: contain; }
                             Text { y: 166px; width: 100%; height: 18px; text: "Page " + thumbnail.number; horizontal-alignment: center; vertical-alignment: center; color: thumbnail.number == root.current-page-number ? Theme.text-primary : Theme.text-secondary; font-size: 12px; font-weight: thumbnail.number == root.current-page-number ? 600 : 400; }
-                            TouchArea { clicked => { root.thumbnail-click(thumbnail.number - 1); root.focus-document(); } }
+                            TouchArea { clicked => { root.form-focus-left-user(); root.thumbnail-click(thumbnail.number - 1); root.focus-document(); } }
                         }
                     }
                     }
@@ -2153,6 +2153,7 @@ export component AppWindow inherits Window {
                             if event.button == PointerEventButton.left {
                                 if event.kind == PointerEventKind.down {
                                     self.start-x=self.mouse-x / 1px; self.start-y=self.mouse-y / 1px; self.dragged=false;
+                                    root.form-focus-left-user();
                                     root.focus-document();
                                     root.reader-pointer(self.mouse-x / 1px,self.mouse-y / 1px,0);
                                 } else if event.kind == PointerEventKind.up {

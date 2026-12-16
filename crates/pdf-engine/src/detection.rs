@@ -2689,15 +2689,22 @@ fn aligned_option_group(
     let horizontal = cluster(false, r);
     let vertical = cluster(true, r);
     // A square control is a checkbox unless a select-one cue belongs to its
-    // whole row or column. Check that inexpensive rejection before expanding
-    // every column of a grid; an ordinary checklist must not pay for radio
-    // grid analysis once per box.
-    if require_heading
-        && [&horizontal, &vertical]
-            .into_iter()
-            .flatten()
-            .all(|run| explicit_radio_group(words, option_run_bounds(run), prefix).is_none())
-    {
+    // whole row or column. Before expanding every column of a grid, reject
+    // only controls with no cue above any member of their raw runs. This is
+    // deliberately conservative: an earlier checklist can share a raw run and
+    // make its aggregate bounds useless, so the authoritative cue check below
+    // waits until grid scoping has chosen the real row or column.
+    let cue_possible = !require_heading
+        || [&horizontal, &vertical].into_iter().flatten().any(|run| {
+            run.iter().any(|(control, _)| {
+                words.iter().any(|word| {
+                    radio_cue_is_single_choice(words, word)
+                        && word.rect.bottom <= control.top + crate::constants::RADIO_GROUP_TOP_DIFF
+                        && control.top - word.rect.bottom < crate::constants::RADIO_GROUP_TOP_MAX
+                })
+            })
+        });
+    if !cue_possible {
         return None;
     }
     let (vertical, run) = match (horizontal, vertical) {
@@ -5557,6 +5564,100 @@ mod tests {
             "a second select-one heading must start a new radio group"
         );
     }
+    #[test]
+    fn square_grid_scopes_its_cue_after_an_ordinary_checklist() {
+        let rect = |x, y, w, h| TextRect {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        let mut words = vec![
+            test_word("Alpha", 120., 60., 160., 72.),
+            test_word("Beta", 120., 95., 155., 107.),
+            test_word("Contact method", 80., 150., 180., 162.),
+            test_word("Billing method", 210., 150., 320., 162.),
+            test_word("Select one", 80., 174., 160., 186.),
+            test_word("Select one", 210., 174., 290., 186.),
+        ];
+        let mut vectors = vec![rect(100., 60., 12., 12.), rect(100., 95., 12., 12.)];
+        for row in 0..5 {
+            let top = 220. + row as f32 * 40.;
+            words.push(test_word(
+                &format!("A{}", row + 1),
+                120.,
+                top,
+                155.,
+                top + 12.,
+            ));
+            words.push(test_word(
+                &format!("B{}", row + 1),
+                240.,
+                top,
+                275.,
+                top + 12.,
+            ));
+            vectors.push(rect(100., top, 12., 12.));
+            vectors.push(rect(220., top, 12., 12.));
+        }
+        let input = PageInput {
+            page: 0,
+            width: 800,
+            height: 500,
+            gray: vec![255; 800 * 500],
+            scale: 2.,
+            words,
+            vectors,
+            blanks: vec![],
+            circles: vec![],
+            blocked: vec![],
+            name_prefix: "stacked-square-grid".into(),
+            supplement_ocr: false,
+        };
+
+        let found = candidates(&input, &input.words);
+        let ordinary = |label: &str| {
+            found
+                .iter()
+                .find(|field| field.spec.label == label)
+                .unwrap_or_else(|| panic!("missing {label}: {found:#?}"))
+        };
+        assert_eq!(ordinary("Alpha").spec.kind, FieldKind::Checkbox);
+        assert_eq!(ordinary("Beta").spec.kind, FieldKind::Checkbox);
+        for column in ["A", "B"] {
+            let fields = (1..=5)
+                .map(|row| {
+                    let label = format!("{column}{row}");
+                    found
+                        .iter()
+                        .find(|field| field.spec.label == label)
+                        .unwrap_or_else(|| panic!("missing {label}: {found:#?}"))
+                })
+                .collect::<Vec<_>>();
+            assert!(
+                fields
+                    .iter()
+                    .all(|field| field.spec.kind == FieldKind::Radio),
+                "grid scoping must not reject the lower rows as checkboxes: {found:#?}"
+            );
+            assert!(
+                fields.iter().all(|field| !field.spec.group.is_empty()),
+                "every grid member needs a radio group: {found:#?}"
+            );
+            assert!(
+                fields
+                    .iter()
+                    .all(|field| field.spec.group == fields[0].spec.group),
+                "one column must stay in one radio group: {found:#?}"
+            );
+        }
+        assert_ne!(
+            ordinary("A1").spec.group,
+            ordinary("B1").spec.group,
+            "side-by-side columns are separate questions"
+        );
+    }
+
     #[test]
     fn transposed_radio_groups_keep_separate_identity() {
         let rect = |x, y, w, h| TextRect {

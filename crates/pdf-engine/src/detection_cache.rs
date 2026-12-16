@@ -14,6 +14,7 @@ use std::{
     fs,
     io::Read as IoRead,
     path::{Path, PathBuf},
+    sync::{LazyLock, Mutex},
     time::{Duration, SystemTime},
 };
 use viewer_core::{DetectedField, DetectionConfidence, FieldKind, FieldSpec, TextRect};
@@ -127,9 +128,19 @@ impl DiskCache {
 
     /// Invalidate scans that started before a clear. The generation file is
     /// replaced atomically before cache files are removed; writers also check
-    /// it after replacing their generation-specific file.
+    /// it after replacing their generation-specific file. Each clear writes a
+    /// unique token rather than incrementing a counter: two processes clearing
+    /// at once cannot collide on the same successor, and every in-flight scan
+    /// keeps a stale generation either way.
     fn advance_generation(&self) -> std::io::Result<()> {
-        let next = self.current_generation().wrapping_add(1);
+        static CLEAR_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let sequence = CLEAR_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let next = (SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(1, |elapsed| elapsed.as_nanos() as u64)
+            ^ (u64::from(std::process::id()) << 32)
+            ^ sequence)
+            | 1;
         replace_private(
             &self.dir,
             &self.dir.join(GENERATION_FILE),
@@ -486,7 +497,48 @@ fn language_code(language: &str) -> Result<u8, String> {
     }
 }
 
+/// Length and modification time stand in for a file's content between reads.
+/// A rewrite that preserves both is the one change this cannot see; every
+/// ordinary write updates the timestamp and forces a fresh hash.
+type FileStamp = Option<(u64, i64)>;
+
+fn file_stamp(path: &Path) -> FileStamp {
+    let meta = fs::metadata(path).ok().filter(|meta| meta.is_file())?;
+    let modified = meta
+        .modified()
+        .ok()?
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |time| time.as_nanos() as i64);
+    Some((meta.len(), modified))
+}
+
+fn memo_lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+type FileIdentityCache = HashMap<PathBuf, (FileStamp, Option<String>)>;
+
+// `model_identity` runs at scan start and again when the run ends, so every
+// detection pays for these reads twice. Memoizing by file stamp keeps repeat
+// calls cheap while a replaced model or worker still produces a new identity.
+static FILE_IDENTITIES: LazyLock<Mutex<FileIdentityCache>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
 fn file_identity(path: &Path) -> Option<String> {
+    let stamp = file_stamp(path);
+    if let Some(hash) = memo_lock(&FILE_IDENTITIES)
+        .get(path)
+        .filter(|(cached, _)| *cached == stamp)
+        .map(|(_, hash)| hash.clone())
+    {
+        return hash;
+    }
+    let hash = hash_file_identity(path);
+    memo_lock(&FILE_IDENTITIES).insert(path.to_path_buf(), (stamp, hash.clone()));
+    hash
+}
+
+fn hash_file_identity(path: &Path) -> Option<String> {
     let mut file = fs::File::open(path).ok()?;
     if !file.metadata().ok()?.is_file() {
         return None;
@@ -524,10 +576,26 @@ fn parse_list_langs_tessdata(output: &str) -> Option<PathBuf> {
     (!path.is_empty()).then_some(PathBuf::from(path))
 }
 
+#[cfg(not(windows))]
+type SystemTesseractKey = (
+    PathBuf,
+    PathBuf,
+    FileStamp,
+    Option<std::ffi::OsString>,
+    Option<std::ffi::OsString>,
+);
+#[cfg(not(windows))]
+type SystemTesseractCache = HashMap<SystemTesseractKey, Option<(PathBuf, String)>>;
+
+#[cfg(not(windows))]
+static SYSTEM_TESSERACT: LazyLock<Mutex<SystemTesseractCache>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
 /// Ask the same system executable detection uses where its default tessdata
 /// directory is, and identify that executable's version. Linux packages
 /// normally use the system Tesseract runtime when no private model directory
-/// is installed.
+/// is installed. The probe spawns the executable twice, so its result is
+/// memoized until the resolved binary, tessdata override, or PATH changes.
 #[cfg(not(windows))]
 fn system_tesseract_runtime(private_dir: &Path) -> Option<(PathBuf, String)> {
     let packaged = private_dir.join("tesseract");
@@ -536,6 +604,26 @@ fn system_tesseract_runtime(private_dir: &Path) -> Option<(PathBuf, String)> {
     } else {
         path_executable("tesseract")
     };
+    let key = (
+        private_dir.to_path_buf(),
+        executable.clone().unwrap_or_default(),
+        executable.as_deref().and_then(file_stamp),
+        std::env::var_os("TESSDATA_PREFIX"),
+        std::env::var_os("PATH"),
+    );
+    if let Some(result) = memo_lock(&SYSTEM_TESSERACT).get(&key) {
+        return result.clone();
+    }
+    let result = system_tesseract_runtime_uncached(private_dir, executable);
+    memo_lock(&SYSTEM_TESSERACT).insert(key, result.clone());
+    result
+}
+
+#[cfg(not(windows))]
+fn system_tesseract_runtime_uncached(
+    private_dir: &Path,
+    executable: Option<PathBuf>,
+) -> Option<(PathBuf, String)> {
     let command = executable
         .clone()
         .unwrap_or_else(|| PathBuf::from("tesseract"));
@@ -583,7 +671,33 @@ fn path_executable(name: &str) -> Option<PathBuf> {
 }
 
 #[cfg(not(windows))]
+static TESSERACT_VERSIONS: LazyLock<Mutex<FileIdentityCache>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+#[cfg(not(windows))]
 fn tesseract_version(executable: &Path) -> Option<String> {
+    // A bare command name resolves through PATH at spawn time; stamp the
+    // resolved binary so changing PATH cannot serve a stale version.
+    let stamp_source = if executable.components().count() > 1 {
+        executable.to_path_buf()
+    } else {
+        path_executable(&executable.to_string_lossy()).unwrap_or_else(|| executable.to_path_buf())
+    };
+    let stamp = file_stamp(&stamp_source);
+    if let Some(version) = memo_lock(&TESSERACT_VERSIONS)
+        .get(executable)
+        .filter(|(cached, _)| *cached == stamp)
+        .map(|(_, version)| version.clone())
+    {
+        return version;
+    }
+    let version = run_tesseract_version(executable);
+    memo_lock(&TESSERACT_VERSIONS).insert(executable.to_path_buf(), (stamp, version.clone()));
+    version
+}
+
+#[cfg(not(windows))]
+fn run_tesseract_version(executable: &Path) -> Option<String> {
     let output = std::process::Command::new(executable)
         .arg("--version")
         .output()
@@ -1292,7 +1406,7 @@ mod tests {
         assert_eq!(cache.load(&source, "eng"), original);
 
         cache.clear().unwrap();
-        assert_eq!(cache.current_generation(), 1);
+        assert_ne!(cache.current_generation(), 0);
         // This object still carries generation zero, like a scan that started
         // before the clear. Even newly recognized pages from that scan must
         // not recreate persistent cache entries.
