@@ -138,6 +138,19 @@ elif [[ ! -d "$ocr_dir/tessdata/configs" ]]; then
 fi
 
 command -v python3 >/dev/null || { echo 'python3 is required.' >&2; exit 1; }
+if ! model_rows=$(python3 - "$lock" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as source:
+    lock = json.load(source)
+for key, code in (("english", "eng"), ("spanish", "spa")):
+    resource = lock[key]
+    print(key.title(), code, resource["url"], resource["sha256"].lower(), sep="\t")
+PY
+); then
+    echo 'Could not read the pinned OCR model lock.' >&2
+    exit 1
+fi
+model_count=0
 while IFS=$'\t' read -r model_name model_code model_url model_sha; do
     model="$ocr_dir/tessdata/$model_code.traineddata"
     have=
@@ -154,13 +167,12 @@ while IFS=$'\t' read -r model_name model_code model_url model_sha; do
         echo "$model_name model checksum mismatch: $model" >&2
         exit 1
     fi
-done < <(python3 - "$lock" <<'PY'
-import json, sys
-lock = json.load(open(sys.argv[1]))
-for key, code in (("english", "eng"), ("spanish", "spa")):
-    print(key.title(), code, lock[key]["url"], lock[key]["sha256"].lower(), sep="\t")
-PY
-)
+    model_count=$((model_count + 1))
+done <<< "$model_rows"
+if [[ "$model_count" -ne 2 ]]; then
+    echo "Expected two OCR models, found $model_count." >&2
+    exit 1
+fi
 tsv_sha=$(python3 - "$lock" <<'PY'
 import json, sys
 print(json.load(open(sys.argv[1]))["runtime_files"]["tessdata/configs/tsv"].lower())
