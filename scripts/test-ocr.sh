@@ -135,22 +135,22 @@ if [[ ! -x "$ocr_dir/env/bin/tesseract" ]]; then
         -p "$ocr_dir/env" -c conda-forge tesseract=5.5.0 >/dev/null
 fi
 
-# A worker that is already present is reused only when it is the pinned
-# release; any other Tesseract would silently change the baseline.
-worker_version=$("$ocr_dir/env/bin/tesseract" --version 2>/dev/null | head -n 1 || true)
-case "$worker_version" in
-    "tesseract 5.5.0"*) ;;
-    *)
-        echo "The OCR worker is '$worker_version', expected Tesseract 5.5.0." >&2
-        echo "Remove $ocr_dir/env or set PDFREE_OCR_DIR to a clean directory." >&2
-        exit 1
-        ;;
-esac
-
 mkdir -p "$ocr_dir/tessdata"
 if [[ -L "$ocr_dir/tesseract" || ! -e "$ocr_dir/tesseract" ]]; then
     ln -sfn "$ocr_dir/env/bin/tesseract" "$ocr_dir/tesseract"
 fi
+# Whatever worker the suite executes must be the pinned release. A
+# pre-existing regular file is kept by the symlink step above, so check
+# the resolved worker rather than the env binary it may not point to.
+worker_version=$("$ocr_dir/tesseract" --version 2>/dev/null | head -n 1 || true)
+case "$worker_version" in
+    "tesseract 5.5.0"*) ;;
+    *)
+        echo "The OCR worker is '$worker_version', expected Tesseract 5.5.0." >&2
+        echo "Remove $ocr_dir/tesseract or set PDFREE_OCR_DIR to a clean directory." >&2
+        exit 1
+        ;;
+esac
 if [[ -L "$ocr_dir/tessdata/configs" ]]; then
     ln -sfn "$ocr_dir/env/share/tessdata/configs" "$ocr_dir/tessdata/configs"
 elif [[ ! -d "$ocr_dir/tessdata/configs" ]]; then

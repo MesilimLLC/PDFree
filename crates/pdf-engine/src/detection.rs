@@ -2579,7 +2579,11 @@ fn aligned_option_group(
     {
         return None;
     }
-    let cluster = |vertical: bool, target: TextRect| {
+    // `cues` resolves select-one headings so stacked questions split;
+    // without it the cluster is pure geometry. Grid structure is always
+    // decided geometrically so a cue boundary cannot fragment a column
+    // and hide the grid; only the returned run is cue-scoped.
+    let cluster = |vertical: bool, target: TextRect, cues: bool| {
         let aligned = |a: TextRect, b: TextRect| {
             if vertical {
                 (a.left - b.left).abs() < crate::constants::RADIO_OPTION_ALIGNMENT
@@ -2650,7 +2654,11 @@ fn aligned_option_group(
         let mut heading: Option<String> = None;
         for control in same {
             let label = control.1.to_ascii_lowercase();
-            let control_heading = explicit_radio_group(words, control.0, prefix);
+            let control_heading = if cues {
+                explicit_radio_group(words, control.0, prefix)
+            } else {
+                None
+            };
             let heading_split = control_heading
                 .as_ref()
                 .is_some_and(|next| heading.as_ref().is_some_and(|old| old != next));
@@ -2684,8 +2692,8 @@ fn aligned_option_group(
     // treating columns as the group joins answers from different questions.
     // If the row has different headings over its columns, the row spans two
     // questions and the columns are the groups.
-    let horizontal = cluster(false, r);
-    let vertical = cluster(true, r);
+    let horizontal = cluster(false, r, false);
+    let vertical = cluster(true, r, false);
     // A square control is a checkbox unless a select-one cue belongs to its
     // whole row or column. Before expanding every column of a grid, reject
     // only controls with no cue above any member of their raw runs. This is
@@ -2710,12 +2718,8 @@ fn aligned_option_group(
             // Inspect only this grid's rows. An earlier aligned grid can share
             // the same left coordinates but is not part of this question.
             let mut column_runs: Vec<Vec<(TextRect, String)>> = vec![];
-            let mut target_column = None;
             for (member, _) in &row {
-                let column_run = grid_rows(&cluster(true, *member)?, member.top)?;
-                if duplicate_control(*member, r) {
-                    target_column = Some(column_run.clone());
-                }
+                let column_run = grid_rows(&cluster(true, *member, false)?, member.top)?;
                 if !column_runs.iter().any(|other| {
                     other.first().is_some_and(|(rect, _)| {
                         (rect.left - member.left).abs() < crate::constants::RADIO_OPTION_ALIGNMENT
@@ -2738,21 +2742,40 @@ fn aligned_option_group(
                 })
                 .collect::<Vec<_>>();
             if row_spans_questions(words, &tops) {
-                (true, target_column?)
+                (true, grid_rows(&cluster(true, r, true)?, r.top)?)
             } else if rows_are_uniform(&column_runs, row.len()) {
                 // Wrapped rows of one question resolve to the same
-                // select-one cue. Merge the grid so every member derives
-                // the same group key; distinct cues (or none) keep the
-                // rows as independent groups.
-                let grid = column_runs.iter().flatten().cloned().collect::<Vec<_>>();
-                let cues = grid
-                    .iter()
-                    .filter_map(|(rect, _)| explicit_radio_group(words, *rect, prefix))
-                    .collect::<std::collections::BTreeSet<_>>();
-                if cues.len() == 1 {
-                    (false, grid)
+                // select-one cue. Merge the grid only when every row has
+                // cue coverage and no row introduces a different cue;
+                // an uncued or differently cued row stays independent.
+                let mut cue_rows: Vec<(f32, std::collections::BTreeSet<String>)> = vec![];
+                for (rect, _) in column_runs.iter().flatten() {
+                    let cue = explicit_radio_group(words, *rect, prefix);
+                    match cue_rows.iter().position(|(top, _)| {
+                        (rect.top - *top).abs() < crate::constants::RADIO_OPTION_ALIGNMENT
+                    }) {
+                        Some(index) => {
+                            if let Some(cue) = cue {
+                                cue_rows[index].1.insert(cue);
+                            }
+                        }
+                        None => cue_rows.push((rect.top, cue.into_iter().collect())),
+                    }
+                }
+                let covered = cue_rows.iter().all(|(_, cues)| !cues.is_empty())
+                    && cue_rows
+                        .iter()
+                        .flat_map(|(_, cues)| cues.iter())
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .len()
+                        == 1;
+                if covered {
+                    (
+                        false,
+                        column_runs.iter().flatten().cloned().collect::<Vec<_>>(),
+                    )
                 } else {
-                    (false, row)
+                    (false, cluster(false, r, true)?)
                 }
             } else {
                 // A partial grid (an L shape) has no consistent grouping, so
@@ -2763,19 +2786,19 @@ fn aligned_option_group(
         (Some(row), None)
             if row
                 .iter()
-                .any(|(member, _)| cluster(true, *member).is_some()) =>
+                .any(|(member, _)| cluster(true, *member, false).is_some()) =>
         {
             return None;
         }
-        (Some(row), None) => (false, row),
+        (Some(_), None) => (false, cluster(false, r, true)?),
         (None, Some(column))
             if column
                 .iter()
-                .any(|(member, _)| cluster(false, *member).is_some()) =>
+                .any(|(member, _)| cluster(false, *member, false).is_some()) =>
         {
             return None;
         }
-        (None, Some(column)) => (true, column),
+        (None, Some(_)) => (true, cluster(true, r, true)?),
         (None, None) => return None,
     };
     let anchor = option_run_bounds(&run);
@@ -5615,6 +5638,95 @@ mod tests {
         assert!(
             found.iter().all(|f| f.spec.group == found[0].spec.group),
             "wrapped rows under one cue must share a radio group: {found:?}"
+        );
+    }
+
+    #[test]
+    fn uncued_radio_row_below_a_cued_grid_stays_separate() {
+        let rect = |x, y, w, h| TextRect {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        let input = PageInput {
+            page: 0,
+            width: 800,
+            height: 500,
+            gray: vec![255; 800 * 500],
+            scale: 2.,
+            words: vec![
+                test_word("Select one", 80., 48., 150., 60.),
+                test_word("Alpha", 120., 160., 160., 172.),
+                test_word("Beta", 250., 160., 280., 172.),
+                test_word("Gamma", 120., 280., 165., 292.),
+                test_word("Delta", 250., 280., 285., 292.),
+            ],
+            vectors: vec![],
+            blanks: vec![],
+            circles: vec![
+                rect(100., 160., 12., 12.),
+                rect(230., 160., 12., 12.),
+                rect(100., 280., 12., 12.),
+                rect(230., 280., 12., 12.),
+            ],
+            blocked: vec![],
+            name_prefix: "uncued-bottom-row".into(),
+            supplement_ocr: false,
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 4, "{found:?}");
+        assert!(found.iter().all(|f| f.spec.kind == FieldKind::Radio));
+        assert_eq!(found[0].spec.group, found[1].spec.group);
+        assert_eq!(found[2].spec.group, found[3].spec.group);
+        assert_ne!(
+            found[0].spec.group, found[2].spec.group,
+            "a row outside the cue's reach must not join the cued group"
+        );
+    }
+
+    #[test]
+    fn radio_grid_rows_with_different_cues_stay_separate() {
+        let rect = |x, y, w, h| TextRect {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        let input = PageInput {
+            page: 0,
+            width: 800,
+            height: 500,
+            gray: vec![255; 800 * 500],
+            scale: 2.,
+            words: vec![
+                test_word("Select one", 80., 20., 150., 32.),
+                test_word("Alpha", 120., 60., 160., 72.),
+                test_word("Beta", 250., 60., 280., 72.),
+                test_word("Choose one", 80., 140., 150., 152.),
+                test_word("Gamma", 120., 170., 165., 182.),
+                test_word("Delta", 250., 170., 285., 182.),
+            ],
+            vectors: vec![],
+            blanks: vec![],
+            circles: vec![
+                rect(100., 60., 12., 12.),
+                rect(230., 60., 12., 12.),
+                rect(100., 170., 12., 12.),
+                rect(230., 170., 12., 12.),
+            ],
+            blocked: vec![],
+            name_prefix: "two-cued-rows".into(),
+            supplement_ocr: false,
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 4, "{found:?}");
+        assert!(found.iter().all(|f| f.spec.kind == FieldKind::Radio));
+        assert_eq!(found[0].spec.group, found[1].spec.group);
+        assert_eq!(found[2].spec.group, found[3].spec.group);
+        assert_ne!(
+            found[0].spec.group, found[2].spec.group,
+            "grid rows with different cues must not share a radio group"
         );
     }
 
