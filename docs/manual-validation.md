@@ -99,7 +99,7 @@ Physical picker/keyboard cadence, mixed-monitor behavior, printing, independent-
 
 ## Offline OCR tests
 
-The detection and detection-quality tests exercise OCR when `PDFREE_OCR_DIR` points to a folder that contains `tesseract.exe`, `tessdata/eng.traineddata`, and `tessdata/spa.traineddata`. A packaged app includes this worker; a source checkout does not.
+The detection and detection-quality tests exercise OCR when `PDFREE_OCR_DIR` points to a folder that contains `tesseract.exe` (`tesseract` on macOS and Linux), `tessdata/eng.traineddata`, and `tessdata/spa.traineddata`. A packaged app includes this worker; a source checkout does not.
 
 On Windows, with 7-Zip on `PATH`:
 
@@ -117,7 +117,7 @@ On Linux or macOS:
 ./scripts/test-ocr.sh
 ```
 
-On Linux x86-64, if `tesseract` is already on `PATH`, the script uses it without a version check and downloads/verifies the pinned English and Spanish models. Other supported paths use the local micromamba worker, installing pinned Tesseract 5.5.0 if that worker is absent. The script prints the worker path and version; record both with the qualification result. It sets `PDFREE_OCR_DIR` and runs the same two test binaries. It needs `curl`, `tar` and Python 3. Set `PDFREE_OCR_DIR` to use another folder; the script manages that folder and may replace its worker and model.
+On Linux x86-64, if `tesseract` is already on `PATH`, the script uses it without a version check and downloads/verifies the pinned English and Spanish models. Other supported paths use the local micromamba worker, installing pinned Tesseract 5.5.0 if that worker is absent. The script prints the worker path and version (the local worker is linked as `$PDFREE_OCR_DIR/tesseract`, which the tests select); record both with the qualification result. It sets `PDFREE_OCR_DIR` and runs the same two test binaries. It needs `curl`, `tar` and Python 3. Set `PDFREE_OCR_DIR` to use another folder; the script manages that folder and may replace its worker and model.
 
 Without the worker and models, the OCR tests fail with an offline OCR error. The other detection tests do not need OCR.
 

@@ -48,6 +48,11 @@ fn waits_for_navigation_page(action: &str) -> bool {
     )
 }
 
+/// Actions that read the navigation target page: the continuations above and
+/// ordinary next/previous, which must not step past an unloaded target.
+fn holds_navigation_target(action: &str) -> bool {
+    waits_for_navigation_page(action) || matches!(action, "form-next" | "form-previous")
+}
 /// Actions that hold a form navigation continuation. A newer navigation
 /// action replaces any of these, including the main Review action waiting on
 /// an unloaded queue front.
@@ -2323,7 +2328,7 @@ impl State {
             .forms
             .pending_action
             .as_deref()
-            .is_some_and(waits_for_navigation_page)
+            .is_some_and(holds_navigation_target)
         {
             return None;
         }
@@ -2360,7 +2365,7 @@ impl State {
             .forms
             .pending_action
             .as_deref()
-            .is_some_and(waits_for_navigation_page)
+            .is_some_and(holds_navigation_target)
         {
             self.forms.pending_action = None;
         }
@@ -2397,7 +2402,7 @@ impl State {
         };
         // A navigation action needs the target page records. Another page
         // event must not make it skip the target and advance the queue.
-        if waits_for_navigation_page(&action) && self.waiting_navigation_page(page_count).is_some()
+        if holds_navigation_target(&action) && self.waiting_navigation_page(page_count).is_some()
         {
             return;
         }
@@ -4969,7 +4974,7 @@ impl State {
                         .forms
                         .pending_action
                         .as_deref()
-                        .is_some_and(waits_for_navigation_page))
+                        .is_some_and(holds_navigation_target))
                     || review_failed;
                 if page_action_failed {
                     self.forms.pending_action = None;
