@@ -228,6 +228,22 @@ pub fn status(locale: Locale, message: &str) -> String {
         "Matching the file to this form…" => "Comparando el archivo con este formulario…".into(),
         "Preparing field detection…" => "Preparando la detección de campos…".into(),
         "Clearing the detection cache…" => "Borrando la caché de detección…".into(),
+        _ if message.starts_with("Scanning ") && message.ends_with(" locally…") => {
+            let scope = message
+                .strip_prefix("Scanning ")
+                .and_then(|message| message.strip_suffix(" locally…"))
+                .unwrap_or_default();
+            let scope = if scope == "whole document" {
+                "todo el documento".to_string()
+            } else if let Some(page) = scope.strip_prefix("page ") {
+                format!("página {page}")
+            } else if let Some(pages) = scope.strip_prefix("pages ") {
+                format!("páginas {pages}")
+            } else {
+                scope.to_string()
+            };
+            format!("Reconociendo campos localmente… ({scope})")
+        }
         "Recognizing fields locally… Cancel before installation to leave the PDF unchanged." => {
             "Reconociendo campos localmente… Cancele antes de la instalación para no modificar el PDF.".into()
         }

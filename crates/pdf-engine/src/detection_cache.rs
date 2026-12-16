@@ -866,6 +866,14 @@ mod tests {
         fs::create_dir_all(&temp.path).unwrap();
         let stale = temp.path.join(format!("{TEMP_PREFIX}crashed.tmp"));
         fs::write(&stale, vec![0u8; 800]).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&stale)
+            .unwrap()
+            .set_times(
+                fs::FileTimes::new().set_modified(SystemTime::now() - Duration::from_secs(30 * 60)),
+            )
+            .unwrap();
         cache.store(
             &digest(1),
             "eng",

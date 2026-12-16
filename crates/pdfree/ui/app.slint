@@ -1267,7 +1267,7 @@ export component AppWindow inherits Window {
                     }
                     Text { visible: root.dirty-document; text: "Unsaved"; color: Theme.warning; vertical-alignment: center; font-size: Theme.font-s; }
                     deck-trigger := ToolButton { text: "COMMAND DECK"; icon: Icons.command; tone: 1; leading: true; font-size: Theme.font-s; checkable: true; checked: root.deck-visible; hint: "Command Deck (Ctrl+K)";
-                        accessible-label: "Command Deck"; enabled: !root.file-busy && !root.rename-active;
+                        accessible-label: "Open Command Deck"; enabled: !root.file-busy && !root.rename-active;
                         clicked => { root.deck-from-toolbar = true; root.action("command-deck"); } }
                     Rectangle { width: 1px; background: Theme.border; }
                     ToolButton { text: "Open"; icon: Icons.open; compact: root.caption-compact; accessible-label: "Open PDF"; enabled: !root.file-busy && !root.rename-active; clicked => { root.action("open"); } }
@@ -2752,6 +2752,7 @@ export component AppWindow inherits Window {
                 }
             }
         }
+    }
     }
     Rectangle {
         visible: root.note-visible || root.pending-open || root.page-tools-visible || root.highlight-visible || root.annotation-list-visible || root.page-text-visible;
