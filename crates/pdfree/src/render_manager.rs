@@ -163,20 +163,6 @@ impl RenderManager {
         ui.set_pages(ModelRc::new(VecModel::from(pages)));
 
         ui.set_zoom_percent((zoom * 100.0).round() as i32);
-        ui.set_page_entry((first + 1).to_string().into());
-        ui.set_current_page_number((first + 1) as i32);
-        ui.set_status(
-            format!(
-                "Page {} of {}   •   Raster cache {:.1} MiB / 128 MiB",
-                first + 1,
-                layout.pages.len(),
-                self.cache.bytes() as f64 / 1048576.0
-            )
-            .into(),
-        );
-        if let Some(error) = &self.render_error {
-            ui.set_status(error.as_str().into());
-        }
         ui.set_render_message(self.render_error.as_deref().unwrap_or("").into());
         ui.set_page_entry((first + 1).to_string().into());
         ui.set_current_page_number((first + 1) as i32);
