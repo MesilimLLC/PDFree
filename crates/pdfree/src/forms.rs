@@ -3017,28 +3017,30 @@ impl State {
                             format!("at least {existing}")
                         };
                         format!(
-                            "No new fields found. {amount} existing {} kept on the checked {}. Draw one manually if needed.",
+                            "No new fields found on {scope}. {amount} existing {} kept. Draw one manually if needed.",
                             if existing == 1 {
                                 "field is"
                             } else {
                                 "fields are"
-                            },
-                            if scanned == 1 { "page" } else { "pages" }
+                            }
                         )
                     } else if scanned == 1 {
-                        format!("No new fields found · {scope}.")
+                        format!(
+                            "No new fields found on {scope}. Draw one manually, or try a broader scope."
+                        )
                     } else {
                         format!(
-                            "No new fields found on {scanned} pages. Existing fields are kept; draw one manually if needed."
+                            "No new fields found on {scope}. Existing fields are kept; draw one manually if needed."
                         )
                     }
-                } else if review_pages.is_empty() {
-                    format!("Created {count} fields. Click a field on the page to type in it.")
                 } else {
-                    format!(
-                        "Created {count} fields. {} page(s) need review.",
-                        review_pages.len()
-                    )
+                    let fields = if *count == 1 { "field" } else { "fields" };
+                    let review = match review_pages.len() {
+                        0 => String::new(),
+                        1 => " 1 page needs review.".into(),
+                        n => format!(" {n} pages need review."),
+                    };
+                    format!("Created {count} {fields} · {scope}.{review}")
                 };
                 ui.set_detection_status(format!("{message}{cache_note}").into());
                 if let Some(page) = review_pages.first() {
@@ -3584,12 +3586,16 @@ impl State {
             self.forms.review_requested = Some(request);
             self.engine.review_count(request.0, request.1);
         }
+        // A commit's follow-up must survive a viewport move so deferred actions can resume.
+        let pending_page = self.forms.pending.as_ref().map(|pending| pending.page);
         let mut wanted = pages.iter().copied().take(16).collect::<Vec<_>>();
-        if let Some(pending) = &self.forms.pending
-            && !wanted.contains(&pending.page)
-            && wanted.len() < 16
+        if let Some(page) = pending_page
+            && !wanted.contains(&page)
         {
-            wanted.push(pending.page);
+            if wanted.len() == 16 {
+                wanted.pop();
+            }
+            wanted.push(page);
         }
         if wanted != self.forms.wanted {
             self.remember_values();

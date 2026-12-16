@@ -19,6 +19,7 @@ $formsOcr = Join-Path $Destination 'ocr'
 & $formsExtractor x $formsInstaller ('-o' + $formsOcr) -y | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Tesseract extraction failed.' }
 Get-PinnedFormResource $formsLock.english (Join-Path $formsOcr 'tessdata/eng.traineddata')
+Get-PinnedFormResource $formsLock.spanish (Join-Path $formsOcr 'tessdata/spa.traineddata')
 foreach ($resource in $formsLock.runtime_files.PSObject.Properties) {
     if ((Get-FileHash -LiteralPath (Join-Path $formsOcr $resource.Name) -Algorithm SHA256).Hash -ne $resource.Value) { throw "OCR runtime checksum mismatch: $($resource.Name)" }
 }

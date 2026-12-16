@@ -21,6 +21,7 @@ impl MotionMode {
         match value {
             Some("interface") => Self::Interface,
             Some("off") => Self::Off,
+            Some("windows" | "follow-system") => Self::FollowSystem,
             _ => Self::FollowSystem,
         }
     }
@@ -59,10 +60,10 @@ pub struct UiSettings {
     pub form_width: f32,
     pub dark_mode: bool,
     pub motion_mode: MotionMode,
-    pub high_contrast: bool,
-    pub locale: String,
     pub recents_enabled: bool,
     pub recent_paths: Vec<String>,
+    pub high_contrast: bool,
+    pub locale: String,
 }
 
 impl Default for UiSettings {
@@ -75,10 +76,10 @@ impl Default for UiSettings {
             form_width: 300.0,
             dark_mode: false,
             motion_mode: MotionMode::FollowSystem,
-            high_contrast: false,
-            locale: "en-US".into(),
             recents_enabled: false,
             recent_paths: Vec::new(),
+            high_contrast: false,
+            locale: "en-US".into(),
         }
     }
 }
@@ -120,11 +121,12 @@ fn linux_config_home(
 }
 
 pub fn load() -> UiSettings {
+    let defaults = UiSettings::default();
     let Some(path) = settings_path() else {
-        return UiSettings::default();
+        return defaults;
     };
     let Ok(text) = std::fs::read_to_string(path) else {
-        return UiSettings::default();
+        return defaults;
     };
     decode(&text)
 }
@@ -160,17 +162,6 @@ fn decode_value(value: &serde_json::Value) -> UiSettings {
         form_width: number("form_width", defaults.form_width).clamp(240.0, 480.0),
         dark_mode: flag("dark_mode", defaults.dark_mode),
         motion_mode: MotionMode::from_value(value.get("motion_mode").and_then(|v| v.as_str())),
-        high_contrast: flag("high_contrast", defaults.high_contrast),
-        locale: value
-            .get("locale")
-            .and_then(serde_json::Value::as_str)
-            .and_then(|code| {
-                crate::i18n::UI_LOCALES
-                    .iter()
-                    .find(|candidate| candidate.code().eq_ignore_ascii_case(code.trim()))
-                    .map(|candidate| candidate.code().to_string())
-            })
-            .unwrap_or(defaults.locale),
         recents_enabled: flag("recents_enabled", false),
         recent_paths: if flag("recents_enabled", false) {
             value
@@ -185,6 +176,17 @@ fn decode_value(value: &serde_json::Value) -> UiSettings {
         } else {
             Vec::new()
         },
+        high_contrast: flag("high_contrast", defaults.high_contrast),
+        locale: value
+            .get("locale")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|code| {
+                crate::i18n::UI_LOCALES
+                    .iter()
+                    .find(|candidate| candidate.code().eq_ignore_ascii_case(code.trim()))
+                    .map(|candidate| candidate.code().to_string())
+            })
+            .unwrap_or(defaults.locale),
     }
 }
 
@@ -207,10 +209,10 @@ fn encode(settings: &UiSettings) -> serde_json::Value {
         "form_width": settings.form_width,
         "dark_mode": settings.dark_mode,
         "motion_mode": settings.motion_mode.value(),
-        "high_contrast": settings.high_contrast,
-        "locale": settings.locale,
         "recents_enabled": settings.recents_enabled,
         "recent_paths": settings.recent_paths,
+        "high_contrast": settings.high_contrast,
+        "locale": settings.locale,
     })
 }
 
@@ -222,15 +224,6 @@ pub fn apply(ui: &AppWindow, settings: &UiSettings) {
     ui.set_form_width(settings.form_width);
     ui.set_dark_mode(settings.dark_mode);
     ui.set_motion_mode(settings.motion_mode.index());
-    ui.set_high_contrast(settings.high_contrast);
-    let locale = viewer_core::Locale::from_code(&settings.locale);
-    ui.set_form_locale(
-        crate::i18n::UI_LOCALES
-            .iter()
-            .position(|candidate| *candidate == locale)
-            .unwrap_or(0) as i32,
-    );
-    crate::i18n::apply_defaults(ui, locale);
     ui.set_recents_enabled(settings.recents_enabled);
     set_recents(
         ui,
@@ -240,6 +233,15 @@ pub fn apply(ui: &AppWindow, settings: &UiSettings) {
             .map(|p| p.as_str().into())
             .collect(),
     );
+    ui.set_high_contrast(settings.high_contrast);
+    let locale = viewer_core::Locale::from_code(&settings.locale);
+    ui.set_form_locale(
+        crate::i18n::UI_LOCALES
+            .iter()
+            .position(|candidate| *candidate == locale)
+            .unwrap_or(0) as i32,
+    );
+    crate::i18n::apply_defaults(ui, locale);
 }
 
 pub fn snapshot(ui: &AppWindow) -> UiSettings {
@@ -251,10 +253,6 @@ pub fn snapshot(ui: &AppWindow) -> UiSettings {
         form_width: ui.get_form_width(),
         dark_mode: ui.get_dark_mode(),
         motion_mode: MotionMode::from_index(ui.get_motion_mode()),
-        high_contrast: ui.get_high_contrast(),
-        locale: crate::i18n::locale_for_index(ui.get_form_locale())
-            .code()
-            .into(),
         recents_enabled: ui.get_recents_enabled(),
         recent_paths: if ui.get_recents_enabled() {
             ui.get_recent_paths()
@@ -264,6 +262,10 @@ pub fn snapshot(ui: &AppWindow) -> UiSettings {
         } else {
             Vec::new()
         },
+        high_contrast: ui.get_high_contrast(),
+        locale: crate::i18n::locale_for_index(ui.get_form_locale())
+            .code()
+            .into(),
     }
 }
 
@@ -336,7 +338,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn motion_preferences_round_trip() {
+    fn motion_preferences_round_trip_and_unknown_profiles_follow_windows() {
         for motion_mode in [
             MotionMode::FollowSystem,
             MotionMode::Interface,
@@ -349,21 +351,51 @@ mod tests {
             assert_eq!(decode_value(&encode(&settings)).motion_mode, motion_mode);
             assert_eq!(MotionMode::from_index(motion_mode.index()), motion_mode);
         }
+        for value in [
+            serde_json::json!({}),
+            serde_json::json!({"motion_mode":"future"}),
+            serde_json::json!({"motion_mode":"windows"}),
+        ] {
+            assert_eq!(decode_value(&value).motion_mode, MotionMode::FollowSystem);
+        }
         assert_eq!(
-            decode(r#"{"motion_mode":"windows"}"#).motion_mode,
-            MotionMode::FollowSystem
+            encode(&UiSettings::default())["motion_mode"],
+            "follow-system"
         );
     }
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn linux_config_home_requires_absolute_paths() {
+    fn linux_config_path_uses_absolute_xdg_home_or_home_config() {
         use std::ffi::OsStr;
+        assert_eq!(
+            linux_config_home(
+                Some(OsStr::new("/tmp/config")),
+                Some(OsStr::new("/home/test"))
+            ),
+            Some(PathBuf::from("/tmp/config"))
+        );
         assert_eq!(
             linux_config_home(Some(OsStr::new("relative")), Some(OsStr::new("/home/test"))),
             Some(PathBuf::from("/home/test/.config"))
         );
         assert_eq!(linux_config_home(None, None), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn recents_accept_drive_paths_but_not_unc_or_device_paths() {
+        assert!(is_local_recent(r"C:\docs\file.pdf"));
+        assert!(is_local_recent("C:/docs/file.pdf"));
+        for path in [
+            r"C:relative.pdf",
+            r"\\server\share\file.pdf",
+            "//server/share/file.pdf",
+            "//?/C:/file.pdf",
+            "//./C:/file.pdf",
+        ] {
+            assert!(!is_local_recent(path), "{path}");
+        }
     }
 
     #[test]
@@ -387,20 +419,5 @@ mod tests {
     #[test]
     fn stored_locale_is_trimmed_and_case_normalized() {
         assert_eq!(decode(r#"{"locale":" ES-es "}"#).locale, "es-ES");
-    }
-    #[cfg(windows)]
-    #[test]
-    fn recents_accept_drive_paths_but_not_unc_or_device_paths() {
-        assert!(is_local_recent(r"C:\docs\file.pdf"));
-        assert!(is_local_recent("C:/docs/file.pdf"));
-        for path in [
-            r"C:relative.pdf",
-            r"\\server\share\file.pdf",
-            "//server/share/file.pdf",
-            "//?/C:/file.pdf",
-            "//./C:/file.pdf",
-        ] {
-            assert!(!is_local_recent(path), "{path}");
-        }
     }
 }
