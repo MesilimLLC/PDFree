@@ -82,25 +82,53 @@ pub(crate) struct SourceStamp {
     digest: [u8; 32],
 }
 impl SourceStamp {
+    /// Content digest captured at open. Detection uses it to reuse only
+    /// results for the same file bytes.
+    pub(crate) fn digest(&self) -> [u8; 32] {
+        self.digest
+    }
     pub fn read(path: &Path) -> Result<Self> {
-        let m = fs::metadata(path).map_err(err)?;
-        if !m.is_file() {
+        Self::read_snapshot(path).map(|(stamp, _)| stamp)
+    }
+
+    /// Read one bounded byte snapshot and derive its stamp from exactly those
+    /// bytes. The coordinator can open the returned bytes in MuPDF so its
+    /// detection cache key cannot race a second path lookup.
+    pub(crate) fn read_snapshot(path: &Path) -> Result<(Self, Vec<u8>)> {
+        let mut file = File::open(path).map_err(err)?;
+        let before = file.metadata().map_err(err)?;
+        if !before.is_file() {
             return Err("Signing requires a regular PDF file.".into());
         }
-        if m.len() > MAX_PDF as u64 {
+        if before.len() > MAX_PDF as u64 {
             return Err("The file exceeds the signing size limit.".into());
         }
-        let bytes = read_bounded(path, MAX_PDF)?;
-        let digest = platform::digest(&bytes)?;
-        let after = fs::metadata(path).map_err(err)?;
-        if m.len() != after.len() || m.modified().map_err(err)? != after.modified().map_err(err)? {
+        let mut bytes = Vec::with_capacity(before.len() as usize);
+        Read::by_ref(&mut file)
+            .take(MAX_PDF as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(err)?;
+        if bytes.len() > MAX_PDF {
+            return Err("The file exceeds the signing size limit.".into());
+        }
+        let after = file.metadata().map_err(err)?;
+        let before_modified = before.modified().map_err(err)?;
+        let modified = after.modified().map_err(err)?;
+        if before.len() != after.len()
+            || bytes.len() as u64 != after.len()
+            || before_modified != modified
+        {
             return Err("The source changed during inspection.".into());
         }
-        Ok(Self {
-            length: m.len(),
-            modified: m.modified().map_err(err)?,
-            digest,
-        })
+        let digest = platform::digest(&bytes)?;
+        Ok((
+            Self {
+                length: bytes.len() as u64,
+                modified,
+                digest,
+            },
+            bytes,
+        ))
     }
 }
 struct Staged(PathBuf);
@@ -859,8 +887,16 @@ mod platform {
 #[cfg(not(any(windows, target_os = "linux")))]
 mod platform {
     use super::*;
-    pub(super) fn digest(_bytes: &[u8]) -> Result<[u8; 32]> {
-        Err("Certificate signing requires Windows.".into())
+    pub(super) fn digest(bytes: &[u8]) -> Result<[u8; 32]> {
+        // Signing is Windows-only. Detection still needs a stable local file
+        // identity on other platforms, so hash the bytes for its page cache.
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        bytes.hash(&mut hasher);
+        let mut out = [0; 32];
+        out[..8].copy_from_slice(&hasher.finish().to_le_bytes());
+        out[8..16].copy_from_slice(&(bytes.len() as u64).to_le_bytes());
+        Ok(out)
     }
     pub(super) struct Signer;
     impl Signer {
@@ -876,6 +912,37 @@ mod platform {
     }
     pub(super) fn verify(_cms: &[u8], _data: &[&[u8]]) -> Result<String> {
         Err("Signature verification requires Windows.".into())
+    }
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_stamp_describes_the_returned_bytes_after_path_replacement() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "pdfree-source-snapshot-{}-{stamp}.pdf",
+            std::process::id()
+        ));
+        let mut source_a = PdfDocument::new();
+        source_a.new_page((300., 300.)).unwrap();
+        source_a.save(path.to_str().unwrap()).unwrap();
+        let (snapshot_stamp, bytes) = SourceStamp::read_snapshot(&path).unwrap();
+        let mut source_b = PdfDocument::new();
+        source_b.new_page((300., 300.)).unwrap();
+        source_b.new_page((300., 300.)).unwrap();
+        source_b.save(path.to_str().unwrap()).unwrap();
+
+        assert_eq!(snapshot_stamp.digest(), platform::digest(&bytes).unwrap());
+        assert_ne!(snapshot_stamp, SourceStamp::read(&path).unwrap());
+        let opened = PdfDocument::from_bytes(&bytes).unwrap();
+        assert_eq!(opened.page_count().unwrap(), 1);
+        let _ = fs::remove_file(path);
     }
 }
 

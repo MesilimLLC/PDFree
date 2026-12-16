@@ -10,7 +10,9 @@ Digital signing tests verify SHA-256 CMS integrity with Windows CryptoAPI and in
 
 ## Detection acceptance
 
-The final reserved set contains 24 generated English forms (144 labeled fields), indices 120–143, spanning native text/vector, scanned, positive/negative skew, low contrast, table distractors, and mixed pages. Detection matched 116 fields from 121 predictions: precision **95.87%**, recall **80.56%**, high-confidence precision **99.14%**, and matched-field semantic-type accuracy **100%**. All numerical gates pass. See forms-detection-quality.json for every detection and rectangle.
+The initial reserved set contained 24 generated English forms (144 labeled fields), indices 120–143, spanning native text/vector, scanned, positive/negative skew, low contrast, table distractors, and mixed pages. Detection matched 116 fields from 121 predictions: precision **95.87%**, recall **80.56%**, high-confidence precision **99.14%**, and matched-field semantic-type accuracy **100%**. All numerical gates pass. See forms-detection-quality.json for every detection and rectangle.
+
+**Historical evidence:** This paragraph and forms-detection-quality.json pre-date the conservative typing change and the added tall-notes, uneven-table, body-text, and centered-label held-out cases. The current gate covers 26 forms and 173 fields, including scanned weak-caption checkbox and radio cases; the weak radio captions stay in review. The latest rerun passes with precision 98.84%, recall 98.84%, high-confidence precision 100%, type accuracy 100%, 25/25 checkboxes, and 2/2 radios with no extras. Detection leaves word-labelled blanks Text; only a currency mark sets Number, and review sets Date or Signature.
 
 Earlier partitions were consumed during development and are not claimed as fresh acceptance evidence. They exposed OCR letters mistaken for round controls, table fragments accepted as underlines, and label gaps exceeding lookup bounds. These fixtures share a synthetic template and translated layouts; the scores do not establish broad real-world accuracy. The existing private corpus was preserved.
 

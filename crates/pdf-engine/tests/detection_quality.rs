@@ -2,7 +2,10 @@
 //! small development fixtures in detection.rs. Ground truth is authored here.
 use mupdf::{Buffer, Colorspace, Image, Matrix, pdf::PdfDocument};
 use pdf_engine::{Engine, Event};
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use viewer_core::{FieldKind, TextRect};
 fn transform(r: TextRect, angle: f32, cx: f32, cy: f32) -> TextRect {
     let (s, c) = angle.sin_cos();
@@ -27,28 +30,40 @@ fn transform(r: TextRect, angle: f32, cx: f32, cy: f32) -> TextRect {
     }
     b
 }
-fn fixture(index: usize) -> (PathBuf, Vec<(TextRect, FieldKind)>) {
+fn fixture_parameters(index: usize) -> (usize, u32) {
     let category = index % 6;
-    let shift = (index / 6) as f32 * 5.;
+    let shift = if (120..144).contains(&index) {
+        20 + (index as u32 / 6 % 4) * 5
+    } else {
+        (index as u32 / 6 % 4) * 5
+    };
+    (category, shift)
+}
+fn fixture(index: usize) -> (PathBuf, Vec<(TextRect, FieldKind)>) {
+    if index == 144 {
+        let (path, truth, _) = weak_caption_scan_case();
+        return (path, truth);
+    }
+    if index == 145 {
+        let (path, truth, _) = weak_caption_radio_scan_case();
+        return (path, truth);
+    }
+    let (category, shift) = fixture_parameters(index);
+    // Keep the authored layout on the page for every index. The reserved
+    // indices use a separate shift range from the development fixtures.
+    let shift = shift as f32;
     let height = 620.;
     let width = 440.;
-    let mut pdf = PdfDocument::new();
-    pdf.new_page((width, height)).unwrap();
-    let font = pdf
-        .new_object_from_str("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
-        .unwrap();
-    let font = pdf.add_object(&font).unwrap();
-    let mut fonts = pdf.new_dict().unwrap();
-    fonts.dict_put("F1", font).unwrap();
-    let mut resources = pdf.new_dict().unwrap();
-    resources.dict_put("Font", fonts).unwrap();
+    let mut pdf = text_page(width, height);
     let mut text = "0.8 w ".to_string();
     let mut truth = vec![];
+    // Detection does not type a field from its caption. These word-labelled
+    // boxes must stay Text; only shapes and currency marks set a type.
     for (i, (label, kind)) in [
         ("Name", FieldKind::Text),
-        ("Date", FieldKind::Date),
-        ("Amount", FieldKind::Number),
-        ("Signature", FieldKind::VisualSignature),
+        ("Date", FieldKind::Text),
+        ("Amount ($)", FieldKind::Number),
+        ("Signature", FieldKind::Text),
     ]
     .into_iter()
     .enumerate()
@@ -86,6 +101,29 @@ fn fixture(index: usize) -> (PathBuf, Vec<(TextRect, FieldKind)>) {
         left + 26.,
         height - top - 10.
     ));
+    let notes_left = 150. + shift;
+    let notes_top = 500. + shift;
+    let notes_bottom = notes_top + 70.;
+    assert!(
+        notes_bottom <= height,
+        "fixture layout must keep the notes box on the page"
+    );
+    truth.push((
+        TextRect {
+            left: notes_left,
+            top: notes_top,
+            right: 390.,
+            bottom: notes_bottom,
+        },
+        FieldKind::Multiline,
+    ));
+    text.push_str(&format!(
+        "BT /F1 11 Tf 20 {} Td (Notes:) Tj ET {} {} {} 70 re S ",
+        height - notes_top - 16.,
+        notes_left,
+        height - notes_bottom,
+        390. - notes_left
+    ));
     let line = 333. + shift;
     truth.push((
         TextRect {
@@ -94,7 +132,7 @@ fn fixture(index: usize) -> (PathBuf, Vec<(TextRect, FieldKind)>) {
             right: 390.,
             bottom: line - 1.,
         },
-        FieldKind::Number,
+        FieldKind::Text,
     ));
     text.push_str(&format!(
         "{left} {} m 390 {} l S BT /F1 11 Tf 20 {} Td (Quantity:) Tj ET ",
@@ -117,12 +155,7 @@ fn fixture(index: usize) -> (PathBuf, Vec<(TextRect, FieldKind)>) {
             }
         }
     }
-    let stream = pdf
-        .add_stream(&Buffer::from_bytes(text.as_bytes()).unwrap(), None, false)
-        .unwrap();
-    let mut page = pdf.find_page(0).unwrap();
-    page.dict_put("Resources", resources).unwrap();
-    page.dict_put("Contents", stream).unwrap();
+    set_content(&mut pdf, &text);
     if category != 0 {
         let pix = pdf
             .load_page(0)
@@ -204,20 +237,711 @@ fn fixture(index: usize) -> (PathBuf, Vec<(TextRect, FieldKind)>) {
             *r = transform(*r, angle, width / 2., height / 2.);
         }
     }
+    // Rust tests run in parallel in one process, so a pid and case index
+    // are not unique across test functions.
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
     let path = std::env::temp_dir().join(format!(
-        "pdfree-qualification-{}-{index}.pdf",
+        "pdfree-qualification-{}-{index}-{stamp}.pdf",
         std::process::id()
     ));
     assert!(!path.exists());
     pdf.save(path.to_str().unwrap()).unwrap();
     (path, truth)
 }
+
+#[test]
+fn held_out_fixture_layouts_do_not_collide_with_development_cases() {
+    let development = (0..120)
+        .map(fixture_parameters)
+        .collect::<std::collections::HashSet<_>>();
+    let reserved = (120..144)
+        .map(fixture_parameters)
+        .collect::<std::collections::HashSet<_>>();
+    assert!(
+        development.is_disjoint(&reserved),
+        "reserved fixtures must vary layout parameters independently"
+    );
+}
+
+/// Write a hollow PDF circle with four Bezier curves. The scan raster pass
+/// sees a round control with no dark corners.
+fn write_circle(text: &mut String, r: TextRect, height: f32) {
+    let cx = (r.left + r.right) / 2.;
+    let cy = height - (r.top + r.bottom) / 2.;
+    let radius = (r.right - r.left) / 2.;
+    let (left, right) = (cx - radius, cx + radius);
+    let (top, bottom) = (cy + radius, cy - radius);
+    let k = 0.552_284_8 * radius;
+    let (xr, xl, yt, yb) = (cx + k, cx - k, cy + k, cy - k);
+    text.push_str(&format!(
+        "{cx:.4} {top:.4} m {xr:.4} {top:.4} {right:.4} {yt:.4} {right:.4} {cy:.4} c \
+         {right:.4} {yb:.4} {xr:.4} {bottom:.4} {cx:.4} {bottom:.4} c \
+         {xl:.4} {bottom:.4} {left:.4} {yb:.4} {left:.4} {cy:.4} c \
+         {left:.4} {yt:.4} {xl:.4} {top:.4} {cx:.4} {top:.4} c S "
+    ));
+}
+
+/// Render one authored page into a scanned image on a new PDF page.
+fn save_scanned(pdf: PdfDocument, width: f32, height: f32, stem: &str) -> PathBuf {
+    let pix = pdf
+        .load_page(0)
+        .unwrap()
+        .to_pixmap(
+            &Matrix::new_scale(3., 3.),
+            &Colorspace::device_rgb(),
+            false,
+            false,
+        )
+        .unwrap();
+    let image = Image::from_pixmap(&pix).unwrap();
+    let mut scan = PdfDocument::new();
+    scan.new_page((width, height)).unwrap();
+    let image = scan.add_image(&image).unwrap();
+    let mut x = scan.new_dict().unwrap();
+    x.dict_put("Scan", image).unwrap();
+    let mut scan_resources = scan.new_dict().unwrap();
+    scan_resources.dict_put("XObject", x).unwrap();
+    let content = format!("q {width} 0 0 {height} 0 0 cm /Scan Do Q ");
+    let stream = scan
+        .add_stream(
+            &Buffer::from_bytes(content.as_bytes()).unwrap(),
+            None,
+            false,
+        )
+        .unwrap();
+    let mut page = scan.find_page(0).unwrap();
+    page.dict_put("Resources", scan_resources).unwrap();
+    page.dict_put("Contents", stream).unwrap();
+    let path = temp_pdf(&format!("held-out-{stem}"));
+    scan.save(path.to_str().unwrap()).unwrap();
+    path
+}
+
+/// A unique temporary PDF path for one generated fixture.
+fn temp_pdf(stem: &str) -> PathBuf {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path =
+        std::env::temp_dir().join(format!("pdfree-{stem}-{}-{stamp}.pdf", std::process::id()));
+    assert!(!path.exists());
+    path
+}
+
+fn remove_temp_pdf(path: &Path) {
+    let mut last_error = None;
+    for _ in 0..40 {
+        match std::fs::remove_file(path) {
+            Ok(()) => return,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::PermissionDenied
+                    || error.raw_os_error() == Some(32) =>
+            {
+                last_error = Some(error);
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(error) => panic!("could not remove test PDF {}: {error}", path.display()),
+        }
+    }
+    panic!(
+        "could not remove test PDF {} after waiting for its handle to close: {}",
+        path.display(),
+        last_error.expect("at least one removal attempt failed")
+    );
+}
+
+/// A one-page PDF with a Helvetica `F1` font and page resources.
+fn text_page(width: f32, height: f32) -> PdfDocument {
+    let mut pdf = PdfDocument::new();
+    pdf.new_page((width, height)).unwrap();
+    let font = pdf
+        .new_object_from_str("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+        .unwrap();
+    let font = pdf.add_object(&font).unwrap();
+    let mut fonts = pdf.new_dict().unwrap();
+    fonts.dict_put("F1", font).unwrap();
+    let mut resources = pdf.new_dict().unwrap();
+    resources.dict_put("Font", fonts).unwrap();
+    let mut page = pdf.find_page(0).unwrap();
+    page.dict_put("Resources", resources).unwrap();
+    pdf
+}
+
+/// Attach one content stream to the first page.
+fn set_content(pdf: &mut PdfDocument, text: &str) {
+    let stream = pdf
+        .add_stream(&Buffer::from_bytes(text.as_bytes()).unwrap(), None, false)
+        .unwrap();
+    let mut page = pdf.find_page(0).unwrap();
+    page.dict_put("Contents", stream).unwrap();
+}
+
+/// A held-out scan of the weak-caption rule. A 12 pt checkbox sits beside a
+/// long consent sentence and stays a review checkbox. A 20 pt decorative
+/// square under weak prose must not become a field.
+fn weak_caption_scan_case() -> (PathBuf, Vec<(TextRect, FieldKind)>, TextRect) {
+    let (width, height) = (440., 620.);
+    let mut pdf = text_page(width, height);
+    let mut text = "0.8 w ".to_string();
+    let mut truth = vec![];
+
+    let checkbox = TextRect {
+        left: 40.,
+        top: 120.,
+        right: 52.,
+        bottom: 132.,
+    };
+    truth.push((checkbox, FieldKind::Checkbox));
+    text.push_str(&format!(
+        "{} {} 12 12 re S BT /F1 8 Tf 64 {} Td (I agree to the terms and conditions in this privacy notice and consent to data use.) Tj ET ",
+        checkbox.left,
+        height - checkbox.bottom,
+        height - checkbox.top - 9.
+    ));
+
+    // Weak prose over a larger square. The square is decorative.
+    text.push_str(&format!(
+        "BT /F1 10 Tf 160 {} Td (The following space is for office use only.) Tj ET ",
+        height - 220.
+    ));
+    let decorative = TextRect {
+        left: 250.,
+        top: 260.,
+        right: 270.,
+        bottom: 280.,
+    };
+    text.push_str(&format!(
+        "{} {} {} {} re S ",
+        decorative.left,
+        height - decorative.bottom,
+        decorative.right - decorative.left,
+        decorative.bottom - decorative.top
+    ));
+
+    let notes = TextRect {
+        left: 160.,
+        top: 500.,
+        right: 420.,
+        bottom: 570.,
+    };
+    truth.push((notes, FieldKind::Multiline));
+    text.push_str(&format!(
+        "BT /F1 11 Tf 20 {} Td (Notes) Tj ET {} {} {} {} re S ",
+        height - 512.,
+        notes.left,
+        height - notes.bottom,
+        notes.right - notes.left,
+        notes.bottom - notes.top
+    ));
+
+    set_content(&mut pdf, &text);
+    let path = save_scanned(pdf, width, height, "weak-caption");
+    (path, truth, decorative)
+}
+
+/// A held-out scan of radio circles under a weak caption. Two hollow circles
+/// with weak option captions form one group and stay in review. A larger
+/// hollow circle under weak prose must stay decorative.
+fn weak_caption_radio_scan_case() -> (PathBuf, Vec<(TextRect, FieldKind)>, TextRect) {
+    let (width, height) = (440., 620.);
+    let mut pdf = text_page(width, height);
+    let mut text = "1.2 w ".to_string();
+    let mut truth = vec![];
+
+    // A weak group caption must not name or hide the two option controls.
+    text.push_str(&format!(
+        "BT /F1 9 Tf 40 {} Td (The following selections are for office use only.) Tj ET ",
+        height - 105.
+    ));
+    for (label, top) in [("Answer", 145.), ("Entry", 185.)] {
+        let circle = TextRect {
+            left: 40.,
+            top,
+            right: 54.,
+            bottom: top + 14.,
+        };
+        truth.push((circle, FieldKind::Radio));
+        write_circle(&mut text, circle, height);
+        text.push_str(&format!(
+            "BT /F1 11 Tf 64 {} Td ({label}) Tj ET ",
+            height - top - 10.
+        ));
+    }
+
+    // A larger hollow circle under weak prose is decorative.
+    text.push_str(&format!(
+        "BT /F1 10 Tf 160 {} Td (The following space is for office use only.) Tj ET ",
+        height - 265.
+    ));
+    let decorative = TextRect {
+        left: 260.,
+        top: 300.,
+        right: 280.,
+        bottom: 320.,
+    };
+    write_circle(&mut text, decorative, height);
+
+    let notes = TextRect {
+        left: 160.,
+        top: 500.,
+        right: 420.,
+        bottom: 570.,
+    };
+    truth.push((notes, FieldKind::Multiline));
+    text.push_str(&format!(
+        "BT /F1 11 Tf 20 {} Td (Notes) Tj ET {} {} {} {} re S ",
+        height - 512.,
+        notes.left,
+        height - notes.bottom,
+        notes.right - notes.left,
+        notes.bottom - notes.top
+    ));
+
+    set_content(&mut pdf, &text);
+    let path = save_scanned(pdf, width, height, "weak-caption-radios");
+    (path, truth, decorative)
+}
+
+fn detect_page(path: &Path, page: usize) -> Vec<viewer_core::FormField> {
+    let e = Engine::spawn(1);
+    e.open(1, 1, path.to_path_buf());
+    loop {
+        if matches!(
+            e.events.recv_timeout(Duration::from_secs(30)).unwrap(),
+            Event::Opened { .. }
+        ) {
+            break;
+        }
+    }
+    assert!(e.detect_fields(1, 0, 1, 2, vec![page]));
+    let mut revision = 0;
+    loop {
+        match e.events.recv_timeout(Duration::from_secs(90)).unwrap() {
+            Event::Changed { revision: r, .. } => revision = r,
+            Event::DetectionDone { .. } => break,
+            Event::FileError { message, .. } => panic!("{message}"),
+            _ => {}
+        }
+    }
+    e.form_pages(1, revision, vec![page]);
+    loop {
+        if let Event::Forms { fields, .. } = e.events.recv_timeout(Duration::from_secs(30)).unwrap()
+        {
+            break fields;
+        }
+    }
+}
+
+fn two_row_variant() -> PathBuf {
+    let (width, height) = (500., 360.);
+    let mut pdf = text_page(width, height);
+    let mut text = "0.8 w ".to_string();
+    for (label, x) in [("Name", 190.), ("Notes", 350.)] {
+        text.push_str(&format!(
+            "BT /F1 11 Tf {x} {} Td ({label}) Tj ET ",
+            height - 32. - 12.
+        ));
+    }
+    for (row, top, row_height) in [(1, 60., 22.), (2, 100., 30.)] {
+        text.push_str(&format!(
+            "BT /F1 11 Tf 20 {} Td (Member {row}) Tj ET ",
+            height - top - 16.
+        ));
+        for (left, right) in [(160., 280.), (300., 420.)] {
+            text.push_str(&format!(
+                "{left} {} {} {row_height} re S ",
+                height - top - row_height,
+                right - left
+            ));
+        }
+    }
+    // A one-column table with numbered row labels is still a table.
+    text.push_str(&format!(
+        "BT /F1 11 Tf 200 {} Td (Amount) Tj ET ",
+        height - 150. - 12.
+    ));
+    for (row, top) in [(1, 170.), (2, 200.)] {
+        text.push_str(&format!(
+            "BT /F1 11 Tf 20 {} Td (Row {row}) Tj ET {left} {} 110 22 re S ",
+            height - top - 16.,
+            height - top - 22.,
+            left = 160.
+        ));
+    }
+    // Two ordinary stacked answers with different captions stay ungrouped.
+    text.push_str(&format!(
+        "BT /F1 11 Tf 200 {} Td (Phone) Tj ET ",
+        height - 245. - 12.
+    ));
+    for (label, top) in [("Home", 265.), ("Work", 290.)] {
+        text.push_str(&format!(
+            "BT /F1 11 Tf 20 {} Td ({label}) Tj ET 160 {} 110 22 re S ",
+            height - top - 16.,
+            height - top - 22.
+        ));
+    }
+    set_content(&mut pdf, &text);
+    let path = temp_pdf("two-row");
+    pdf.save(path.to_str().unwrap()).unwrap();
+    path
+}
+
 fn iou(a: TextRect, b: TextRect) -> f32 {
     let i = (a.right.min(b.right) - a.left.max(b.left)).max(0.)
         * (a.bottom.min(b.bottom) - a.top.max(b.top)).max(0.);
     i / ((a.right - a.left) * (a.bottom - a.top) + (b.right - b.left) * (b.bottom - b.top) - i)
         .max(1.)
 }
+
+/// A separate layout for the tall-cell and body-text cases. The tables have
+/// unequal row heights, and one tall cell stands alone with a centered row
+/// label. The body-text frame must stay empty.
+fn layout_variant(
+    scanned: bool,
+) -> (
+    PathBuf,
+    Vec<(TextRect, FieldKind)>,
+    TextRect,
+    TextRect,
+    TextRect,
+) {
+    let (width, height) = (600., 700.);
+    let mut pdf = text_page(width, height);
+    let mut text = "0.8 w ".to_string();
+    let mut truth = vec![];
+    let write_text = |text: &mut String, value: &str, x: f32, top: f32| {
+        text.push_str(&format!(
+            "BT /F1 11 Tf {x} {} Td ({value}) Tj ET ",
+            height - top - 11.
+        ));
+    };
+    let write_box = |text: &mut String, r: TextRect| {
+        text.push_str(&format!(
+            "{} {} {} {} re S ",
+            r.left,
+            height - r.bottom,
+            r.right - r.left,
+            r.bottom - r.top
+        ));
+    };
+
+    // A two-column table with rows of 34, 48, and 62 points. The row labels
+    // sit at each row's vertical center.
+    write_text(&mut text, "Item", 190., 32.);
+    write_text(&mut text, "Notes", 350., 32.);
+    let columns = [(160., 280.), (300., 420.)];
+    let rows = [(60., 34.), (94., 48.), (142., 62.)];
+    for (index, (top, row_height)) in rows.iter().copied().enumerate() {
+        write_text(
+            &mut text,
+            &format!("Member {}", index + 1),
+            20.,
+            top + (row_height - 14.) / 2.,
+        );
+        for (left, right) in columns {
+            let r = TextRect {
+                left,
+                top,
+                right,
+                bottom: top + row_height,
+            };
+            write_box(&mut text, r);
+            truth.push((r, FieldKind::Multiline));
+        }
+    }
+
+    // A large labelled frame with body text inside is a page section, not an
+    // answer area. It has no ground-truth field.
+    write_text(&mut text, "Notes", 20., 230.);
+    let body = TextRect {
+        left: 160.,
+        top: 250.,
+        right: 420.,
+        bottom: 350.,
+    };
+    write_box(&mut text, body);
+    write_text(&mut text, "Body text is not an answer area.", 180., 275.);
+
+    // One tall cell with a column header and a centered row label.
+    write_text(&mut text, "Description", 210., 390.);
+    let single = TextRect {
+        left: 160.,
+        top: 410.,
+        right: 420.,
+        bottom: 490.,
+    };
+    write_box(&mut text, single);
+    write_text(&mut text, "Member 1", 20., 442.);
+    truth.push((single, FieldKind::Multiline));
+
+    // A tall notes box outside a table.
+    write_text(&mut text, "Notes", 20., 520.);
+    let notes = TextRect {
+        left: 160.,
+        top: 540.,
+        right: 420.,
+        bottom: 620.,
+    };
+    write_box(&mut text, notes);
+    truth.push((notes, FieldKind::Multiline));
+
+    set_content(&mut pdf, &text);
+    let path = if scanned {
+        save_scanned(pdf, width, height, "layout")
+    } else {
+        let path = temp_pdf("held-out-layout");
+        pdf.save(path.to_str().unwrap()).unwrap();
+        path
+    };
+    (path, truth, body, single, notes)
+}
+
+#[test]
+fn held_out_two_row_table_cells_keep_row_and_column_labels() {
+    let path = two_row_variant();
+    let fields = detect_page(&path, 0);
+    assert_eq!(fields.len(), 8, "{fields:#?}");
+    for row in 1..=2 {
+        for column in ["Name", "Notes"] {
+            let label = format!("Member {row} · {column}");
+            assert!(
+                fields.iter().any(|field| field.spec.label == label),
+                "missing two-column {label}: {fields:#?}"
+            );
+        }
+        let label = format!("Row {row} · Amount");
+        assert!(
+            fields.iter().any(|field| field.spec.label == label),
+            "missing one-column {label}: {fields:#?}"
+        );
+    }
+    assert!(
+        fields
+            .iter()
+            .filter(|field| field.spec.rect.top >= 260.)
+            .all(|field| viewer_core::sections::split(&field.spec.label).is_none()),
+        "ordinary answers must stay ungrouped: {fields:#?}"
+    );
+    assert!(
+        fields
+            .iter()
+            .all(|field| matches!(field.spec.kind, FieldKind::Text | FieldKind::Multiline)),
+        "a table cell must not take another type: {fields:#?}"
+    );
+    remove_temp_pdf(&path);
+}
+
+#[test]
+fn operating_agreement_capital_rows_are_grouped() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/corpus/operating-agreement-flat.pdf");
+    let fields = detect_page(&path, 5);
+    let capital = fields
+        .iter()
+        .filter(|field| {
+            viewer_core::sections::split(&field.spec.label).is_some_and(|(row, column)| {
+                row.starts_with("Contribution ") && matches!(column, "Description" | "Amount")
+            })
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(capital.len(), 18, "{capital:#?}");
+    for row in 1..=9 {
+        for column in ["Description", "Amount"] {
+            let label = format!("Contribution {row} · {column}");
+            assert!(
+                capital.iter().any(|field| field.spec.label == label),
+                "missing {label}: {capital:#?}"
+            );
+        }
+    }
+    assert!(
+        capital.iter().all(|field| !field.spec.review),
+        "named capital rows must not need review: {capital:#?}"
+    );
+    assert!(
+        capital
+            .iter()
+            .filter(|field| field.spec.label.ends_with("· Amount"))
+            .all(|field| field.spec.kind == FieldKind::Number),
+        "amount rows must keep Number: {capital:#?}"
+    );
+    let inline = fields
+        .iter()
+        .find(|field| field.spec.label == "CAPITAL CONTRIBUTIONS")
+        .expect("the inline total keeps the section name");
+    assert!(inline.spec.review, "the inline total must stay in review");
+}
+
+#[test]
+fn held_out_tall_cells_and_body_text_are_classified() {
+    for scanned in [false, true] {
+        assert_layout_variant(scanned);
+    }
+}
+
+fn assert_layout_variant(scanned: bool) {
+    let (path, truth, body, single, notes) = layout_variant(scanned);
+    let e = Engine::spawn(1);
+    e.open(1, 1, path.clone());
+    loop {
+        if matches!(
+            e.events.recv_timeout(Duration::from_secs(30)).unwrap(),
+            Event::Opened { .. }
+        ) {
+            break;
+        }
+    }
+    assert!(e.detect_fields(1, 0, 1, 2, vec![0]));
+    let mut revision = 0;
+    loop {
+        match e.events.recv_timeout(Duration::from_secs(90)).unwrap() {
+            Event::Changed { revision: r, .. } => revision = r,
+            Event::DetectionDone { .. } => break,
+            Event::FileError { message, .. } => panic!("{message}"),
+            _ => {}
+        }
+    }
+    e.form_pages(1, revision, vec![0]);
+    let fields = loop {
+        if let Event::Forms { fields, .. } = e.events.recv_timeout(Duration::from_secs(30)).unwrap()
+        {
+            break fields;
+        }
+    };
+    assert_eq!(
+        fields.len(),
+        truth.len(),
+        "extra or missing fields (scanned={scanned}): {fields:#?}"
+    );
+    let field_at = |r: TextRect| {
+        fields
+            .iter()
+            .find(|field| iou(field.spec.rect, r) >= 0.5)
+            .unwrap_or_else(|| panic!("missing {r:?} (scanned={scanned}): {fields:#?}"))
+    };
+    for row in 0..3 {
+        let member = format!("Member {}", row + 1);
+        let left = field_at(truth[row * 2].0);
+        let right = field_at(truth[row * 2 + 1].0);
+        assert!(
+            left.spec.label.contains(&member),
+            "the left table cell lost its row label (scanned={scanned}): {left:#?}"
+        );
+        assert!(
+            right.spec.label.contains(&member) && right.spec.label.contains("Notes"),
+            "the right table cell lost its row or column label (scanned={scanned}): {right:#?}"
+        );
+    }
+    let mut used = std::collections::HashSet::new();
+    for (r, kind) in &truth {
+        let best = fields
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !used.contains(index))
+            .map(|(index, field)| (index, iou(field.spec.rect, *r)))
+            .max_by(|a, b| a.1.total_cmp(&b.1));
+        let (index, score) = best.expect("a detected field");
+        assert!(score >= 0.5, "missing {r:?}: {fields:#?}");
+        used.insert(index);
+        assert_eq!(
+            fields[index].spec.kind, *kind,
+            "wrong type for {r:?} (scanned={scanned}): {fields:#?}"
+        );
+    }
+    let single_field = fields
+        .iter()
+        .find(|field| iou(field.spec.rect, single) >= 0.5)
+        .expect("the single tall cell");
+    let single_label = single_field.spec.label.to_ascii_lowercase();
+    assert!(
+        single_label.contains("member") && single_label.contains("description"),
+        "the centered row label and column header must name the single cell (scanned={scanned}): {single_field:#?}"
+    );
+    let notes_field = fields
+        .iter()
+        .find(|field| iou(field.spec.rect, notes) >= 0.5)
+        .expect("the tall notes box");
+    assert_eq!(
+        notes_field.spec.label, "Notes",
+        "the tall notes box must keep its label (scanned={scanned}): {notes_field:#?}"
+    );
+    assert!(
+        !fields.iter().any(|field| iou(field.spec.rect, body) >= 0.5),
+        "the body-text frame became a field (scanned={scanned}): {fields:#?}"
+    );
+    drop(e);
+    remove_temp_pdf(&path);
+}
+
+#[test]
+fn held_out_scan_keeps_a_small_weak_caption_checkbox_only() {
+    let (path, truth, decorative) = weak_caption_scan_case();
+    let fields = detect_page(&path, 0);
+    assert_eq!(fields.len(), truth.len(), "{fields:#?}");
+    let checkbox = fields
+        .iter()
+        .find(|field| field.spec.kind == FieldKind::Checkbox)
+        .unwrap_or_else(|| panic!("the small consent checkbox is missing: {fields:#?}"));
+    assert!(
+        checkbox.spec.review,
+        "a weak caption must stay in review: {checkbox:#?}"
+    );
+    let label = checkbox.spec.label.to_ascii_lowercase();
+    assert!(
+        label.contains("agree") || label.contains("terms"),
+        "the side sentence must name the checkbox: {checkbox:#?}"
+    );
+    assert!(
+        !fields
+            .iter()
+            .any(|field| iou(field.spec.rect, decorative) >= 0.3),
+        "the decorative square became a field: {fields:#?}"
+    );
+    remove_temp_pdf(&path);
+}
+
+#[test]
+fn held_out_scan_keeps_radio_circles_under_a_weak_caption() {
+    let (path, truth, decorative) = weak_caption_radio_scan_case();
+    let fields = detect_page(&path, 0);
+    assert_eq!(fields.len(), truth.len(), "{fields:#?}");
+    let radios = fields
+        .iter()
+        .filter(|field| field.spec.kind == FieldKind::Radio)
+        .collect::<Vec<_>>();
+    assert_eq!(radios.len(), 2, "{fields:#?}");
+    assert!(
+        radios.iter().all(|field| !field.spec.group.is_empty()),
+        "both circles must keep one radio group: {fields:#?}"
+    );
+    assert_eq!(
+        radios[0].spec.group, radios[1].spec.group,
+        "the two circles must share a group: {fields:#?}"
+    );
+    for label in ["Answer", "Entry"] {
+        assert!(
+            radios.iter().any(|field| field.spec.label == label),
+            "missing weak radio caption {label}: {fields:#?}"
+        );
+    }
+    assert!(
+        radios.iter().all(|field| field.spec.review),
+        "weak radio captions must stay in review: {fields:#?}"
+    );
+    assert!(
+        !fields
+            .iter()
+            .any(|field| iou(field.spec.rect, decorative) >= 0.3),
+        "the decorative circle became a field: {fields:#?}"
+    );
+    remove_temp_pdf(&path);
+}
+
 #[test]
 fn held_out_english_forms_meet_detection_precision_and_recall_gate() {
     let mut true_positive = 0;
@@ -226,6 +950,12 @@ fn held_out_english_forms_meet_detection_precision_and_recall_gate() {
     let mut high = 0;
     let mut high_correct = 0;
     let mut correct_types = 0;
+    let mut checkbox_expected = 0;
+    let mut checkbox_matched = 0;
+    let mut checkbox_extra = 0;
+    let mut radio_expected = 0;
+    let mut radio_matched = 0;
+    let mut radio_extra = 0;
     let mut cases = vec![];
     let development = std::env::var("PDFREE_FORM_DEVELOPMENT_CASES").ok();
     let indices = development
@@ -235,7 +965,7 @@ fn held_out_english_forms_meet_detection_precision_and_recall_gate() {
                 .map(|v| v.parse::<usize>().unwrap())
                 .collect::<Vec<_>>()
         })
-        .unwrap_or_else(|| (120..144).collect());
+        .unwrap_or_else(|| (120..146).collect());
     for index in indices.iter().copied() {
         let (path, truth) = fixture(index);
         let e = Engine::spawn(1);
@@ -269,6 +999,14 @@ fn held_out_english_forms_meet_detection_precision_and_recall_gate() {
         let mut used = std::collections::HashSet::new();
         let mut matched = 0;
         let mut typed = 0;
+        checkbox_expected += truth
+            .iter()
+            .filter(|(_, kind)| *kind == FieldKind::Checkbox)
+            .count();
+        radio_expected += truth
+            .iter()
+            .filter(|(_, kind)| *kind == FieldKind::Radio)
+            .count();
         for field in &fields {
             let best = truth
                 .iter()
@@ -280,11 +1018,13 @@ fn held_out_english_forms_meet_detection_precision_and_recall_gate() {
             if is_high {
                 high += 1;
             }
+            let mut matched_kind = None;
             if let Some((i, kind, score)) = best
                 && score >= 0.5
             {
                 used.insert(i);
                 matched += 1;
+                matched_kind = Some(kind);
                 if field.spec.kind == kind {
                     typed += 1;
                 }
@@ -292,20 +1032,61 @@ fn held_out_english_forms_meet_detection_precision_and_recall_gate() {
                     high_correct += 1;
                 }
             }
+            if field.spec.kind == FieldKind::Checkbox {
+                if matched_kind == Some(FieldKind::Checkbox) {
+                    checkbox_matched += 1;
+                } else {
+                    checkbox_extra += 1;
+                }
+            }
+            if field.spec.kind == FieldKind::Radio {
+                if matched_kind == Some(FieldKind::Radio) {
+                    radio_matched += 1;
+                } else {
+                    radio_extra += 1;
+                }
+            }
         }
+        let notes_index = truth
+            .iter()
+            .position(|(_, kind)| *kind == FieldKind::Multiline)
+            .expect("the tall notes box");
+        let notes_field = fields
+            .iter()
+            .find(|field| iou(field.spec.rect, truth[notes_index].0) >= 0.5)
+            .unwrap_or_else(|| {
+                panic!("case {index}: the tall notes box was not detected: {fields:#?}")
+            });
+        assert_eq!(
+            notes_field.spec.kind,
+            FieldKind::Multiline,
+            "case {index}: the tall notes box lost its type: {fields:#?}"
+        );
         true_positive += matched;
         correct_types += typed;
         predicted += fields.len();
         expected += truth.len();
-        cases.push(serde_json::json!({"case":index,"category":(["native","scan","skew_clockwise","skew_counterclockwise","low_contrast","mixed"][index%6]),"expected":truth.len(),"predicted":fields.len(),"matched":matched,"correct_types":typed,"detections":fields.iter().map(|f|serde_json::json!({"label":f.spec.label,"kind":format!("{:?}",f.spec.kind),"rect":[f.spec.rect.left,f.spec.rect.top,f.spec.rect.right,f.spec.rect.bottom],"score":f.detection.as_ref().map(|c|c.score)})).collect::<Vec<_>>()}));
+        let category = match index {
+            144 => "weak_caption_checkbox_scan",
+            145 => "weak_caption_radio_scan",
+            _ => [
+                "native",
+                "scan",
+                "skew_clockwise",
+                "skew_counterclockwise",
+                "low_contrast",
+                "mixed",
+            ][index % 6],
+        };
+        cases.push(serde_json::json!({"case":index,"category":category,"expected":truth.len(),"predicted":fields.len(),"matched":matched,"correct_types":typed,"detections":fields.iter().map(|f|serde_json::json!({"label":f.spec.label,"kind":format!("{:?}",f.spec.kind),"rect":[f.spec.rect.left,f.spec.rect.top,f.spec.rect.right,f.spec.rect.bottom],"score":f.detection.as_ref().map(|c|c.score)})).collect::<Vec<_>>()}));
         drop(e);
-        std::fs::remove_file(path).unwrap();
+        remove_temp_pdf(&path);
     }
     let precision = true_positive as f64 / predicted.max(1) as f64;
     let recall = true_positive as f64 / expected.max(1) as f64;
     let high_precision = high_correct as f64 / high.max(1) as f64;
     let type_accuracy = correct_types as f64 / true_positive.max(1) as f64;
-    let report = serde_json::json!({"dataset":if development.is_some(){"development"}else{"held_out"},"forms":indices.len(),"fields":expected,"matched":true_positive,"predicted":predicted,"precision":precision,"recall":recall,"high_confidence_precision":high_precision,"type_accuracy":type_accuracy,"cases":cases});
+    let report = serde_json::json!({"dataset":if development.is_some(){"development"}else{"held_out"},"forms":indices.len(),"fields":expected,"matched":true_positive,"predicted":predicted,"precision":precision,"recall":recall,"high_confidence_precision":high_precision,"type_accuracy":type_accuracy,"checkboxes":{"expected":checkbox_expected,"matched":checkbox_matched,"extra":checkbox_extra},"radios":{"expected":radio_expected,"matched":radio_matched,"extra":radio_extra},"cases":cases});
     println!("{report}");
     if let Some(folder) = std::env::var_os("PDFREE_FORM_EVIDENCE_DIR") {
         let folder = PathBuf::from(folder);
@@ -320,4 +1101,14 @@ fn held_out_english_forms_meet_detection_precision_and_recall_gate() {
         precision >= 0.9 && recall >= 0.8 && high_precision >= 0.95 && type_accuracy >= 0.9,
         "detection quality gate failed: {report}"
     );
+    assert_eq!(
+        checkbox_matched, checkbox_expected,
+        "checkbox recall gate failed: {report}"
+    );
+    assert_eq!(checkbox_extra, 0, "extra checkboxes: {report}");
+    assert_eq!(
+        radio_matched, radio_expected,
+        "radio recall gate failed: {report}"
+    );
+    assert_eq!(radio_extra, 0, "extra radios: {report}");
 }

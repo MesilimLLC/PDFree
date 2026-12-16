@@ -2,10 +2,12 @@ use super::State;
 use crate::{AnnotationItem, AnnotationSurface, AppWindow};
 use pdf_engine::{EditCommand, Event, FileAction, NativeAnnotation};
 use slint::{ComponentHandle, ModelRc, VecModel};
-#[cfg(target_os = "linux")]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{collections::BTreeMap, path::PathBuf};
 use viewer_core::{Annotation, Layout, parse_pages, validate_pdf_name};
+
+#[cfg(not(target_os = "linux"))]
+static PRINT_COPY_ID: AtomicU64 = AtomicU64::new(0);
 #[derive(Clone, Copy)]
 pub enum ToolDialog {
     Insert,
@@ -44,6 +46,7 @@ pub(crate) struct Editor {
     pending_close: bool,
     pending_unload: bool,
     continue_after_save: bool,
+    pub(super) pending_rename: Option<String>,
     save_dialog: bool,
     tool_dialog: Option<ToolDialog>,
     dialog_pages: Vec<usize>,
@@ -313,16 +316,14 @@ impl State {
                 ui.set_file_message("Could not prepare a print copy in the temp folder.".into());
                 return;
             }
-            let mut target = directory.join(format!("{stem}-print-{}.pdf", self.editor.operation));
-            let mut unique = 1;
-            while std::fs::symlink_metadata(&target).is_ok() {
-                target = directory.join(format!(
-                    "{stem}-print-{}-{}.pdf",
-                    self.editor.operation, unique
-                ));
-                unique += 1;
+            loop {
+                let id = PRINT_COPY_ID.fetch_add(1, Ordering::Relaxed);
+                let candidate =
+                    directory.join(format!("{stem}-print-{}-{id}.pdf", std::process::id()));
+                if std::fs::symlink_metadata(&candidate).is_err() {
+                    break candidate;
+                }
             }
-            target
         };
         let started = self.engine.print_copy(
             self.document.document,
@@ -365,6 +366,13 @@ impl State {
                 return;
             }
         };
+        self.editor.pending_rename = Some(name);
+        if !self.form_gate(ui, "rename") {
+            let name = self.editor.pending_rename.take().unwrap_or_default();
+            self.perform_rename(ui, name);
+        }
+    }
+    fn perform_rename(&mut self, ui: &AppWindow, name: String) {
         self.editor.operation += 1;
         self.file_started(
             ui,
@@ -431,6 +439,7 @@ impl State {
                 | "save"
                 | "save-as"
                 | "print"
+                | "rename"
                 | "rename-start"
                 | "rename-cancel"
                 | "cancel-note"
@@ -461,7 +470,11 @@ impl State {
         ) {
             return false;
         }
-        if ui.get_file_busy() || self.dialog_open {
+        // Prompt cancel/discard and rename cancel must stay live while a
+        // completion check is running; otherwise the held action fires later.
+        let prompt_control = matches!(action, "pending-cancel" | "pending-save" | "rename-cancel")
+            || (action == "pending-discard" && self.completion_check_running());
+        if (ui.get_file_busy() || self.dialog_open) && !prompt_control {
             return true;
         }
         match action {
@@ -516,21 +529,36 @@ impl State {
                 ui.set_highlight_visible(false);
                 ui.invoke_focus_document();
             }
-            "pending-cancel" => {
-                self.editor.pending_open = None;
-                self.editor.pending_close = false;
-                self.editor.pending_unload = false;
-                ui.set_pending_unload(false);
-                self.editor.continue_after_save = false;
-                ui.set_pending_open(false);
-                ui.set_pending_close(false);
+            "pending-cancel" | "pending-discard" => {
+                self.cancel_held_action();
+                if action == "pending-discard" {
+                    self.finish_pending(ui);
+                } else {
+                    self.editor.pending_open = None;
+                    self.editor.pending_close = false;
+                    self.editor.pending_unload = false;
+                    ui.set_pending_unload(false);
+                    self.editor.continue_after_save = false;
+                    ui.set_pending_open(false);
+                    ui.set_pending_close(false);
+                }
             }
-            "pending-discard" => self.finish_pending(ui),
+            "rename" => {
+                if let Some(name) = self.editor.pending_rename.take() {
+                    self.perform_rename(ui, name);
+                }
+            }
+            // pending-discard is handled together with pending-cancel above.
+            // The unsaved-changes prompt acts on the reader'"'"'s explicit
+            // choice. Save must not open the completion review behind the
+            // modal; regular Save/Save As still run the check.
             "pending-save" => {
                 self.editor.continue_after_save = true;
                 self.save(ui);
             }
             "rename-cancel" => {
+                self.cancel_held_action();
+                self.editor.pending_rename = None;
                 ui.set_rename_active(false);
                 ui.set_file_message("".into());
                 ui.invoke_focus_document();
@@ -559,9 +587,26 @@ impl State {
                 ui.set_file_message("Enter to save and rename • Escape to cancel".into());
                 ui.invoke_focus_rename();
             }
-            "save" => self.save(ui),
-            "save-as" if ui.get_ready() => self.editor.save_dialog = true,
-            "print" if ui.get_ready() => self.print(ui),
+            // Save, save as, and print wait for the form completion check.
+            // A complete form, or a document without fields, runs the action
+            // when the check result arrives.
+            "save" => {
+                if !self.form_gate(ui, "save") {
+                    self.save(ui);
+                }
+            }
+            "save-as" if ui.get_ready() => {
+                if !self.form_gate(ui, "save-as") {
+                    self.editor.save_dialog = true;
+                }
+            }
+            "print" if ui.get_ready() => {
+                if !self.form_gate(ui, "print") {
+                    self.print(ui);
+                }
+            }
+            // Undo and redo keep the reader where it is. The engine reports
+            // no focus page for history steps.
             "undo" if ui.get_can_undo() => self.submit_edit(ui, EditCommand::Undo),
             "redo" if ui.get_can_redo() => self.submit_edit(ui, EditCommand::Redo),
             "page-tools" if ui.get_ready() && !ui.get_note_visible() => {
@@ -858,10 +903,12 @@ impl State {
                     ui.set_file_message("Change applied. Ctrl+S to save.".into());
                 }
                 self.viewport.generation = self.viewport.generation.max(*generation);
+                let old_anchor = self.viewport.layout.anchor(-ui.get_scroll_y());
                 self.viewport.sizes = vec![info.first_page; info.pages];
                 self.tools.reset(ui);
                 ui.set_can_copy(info.can_copy);
                 ui.set_can_form(info.can_form);
+                ui.set_has_form(info.has_form);
                 ui.set_document_signed(info.signed);
                 ui.set_can_edit_forms(info.can_edit);
                 ui.set_can_annotate(info.can_annotate);
@@ -876,12 +923,27 @@ impl State {
                 ui.set_tiles(ModelRc::default());
                 ui.set_previews(ModelRc::default());
                 ui.set_annotations(ModelRc::default());
-                self.viewport.layout = Layout::new(
+                self.viewport.layout = Layout::with_mode(
                     &self.viewport.sizes,
                     self.viewport.zoom,
                     (ui.get_view_width() - 14.0).max(1.0),
+                    self.viewport.mode,
+                    self.viewport.reading_page,
                 );
-                self.navigate(ui, (*focus_page).min(info.pages - 1));
+                if let Some(focus_page) = focus_page {
+                    self.navigate(ui, (*focus_page).min(info.pages - 1));
+                } else {
+                    // History and form edits keep the reader'"'"'s place. The
+                    // replacement layout may have different page sizes, so
+                    // restore the old page/fraction instead of reusing pixels.
+                    // If the edit removed the page under the reader (an
+                    // appended page on undo), keep the last remaining page
+                    // rather than resolving an out-of-range anchor to page 0.
+                    let anchor = (old_anchor.0.min(info.pages.saturating_sub(1)), old_anchor.1);
+                    let y = self.viewport.layout.resolve_anchor(anchor);
+                    let max_scroll = (self.viewport.layout.height - ui.get_view_height()).max(0.);
+                    ui.set_scroll_y(-y.clamp(0., max_scroll));
+                }
                 self.viewport.previous_view = None;
                 self.viewport.dirty = true;
                 self.render.render_error = None;
@@ -919,6 +981,7 @@ impl State {
                     kind,
                     FileAction::Save | FileAction::SaveAs | FileAction::Rename
                 ) {
+                    self.editor.pending_rename = None;
                     self.document.path = Some(path.clone());
                     ui.set_document_name(
                         path.file_name()
@@ -963,13 +1026,8 @@ impl State {
             } if *document == self.document.document && *operation == self.editor.operation => {
                 ui.set_file_busy(false);
                 self.editor.continue_after_save = false;
-                if self.editor.page_tool_operation.take() == Some(*operation) {
-                    self.page_tool_message(ui, message.as_str());
-                } else if self.forms.detection_scope.is_none() {
-                    ui.set_file_message(message.as_str().into());
-                }
-                #[cfg(target_os = "linux")]
-                cleanup_print_directory(self.editor.print_directory.take().as_deref());
+                self.editor.pending_rename = None;
+                ui.set_file_message(message.as_str().into());
                 true
             }
             _ => false,

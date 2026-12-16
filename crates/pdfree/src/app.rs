@@ -32,6 +32,15 @@ mod render_manager;
 mod viewport;
 
 pub use editing::ToolDialog;
+pub use forms::{FieldMapDialog, ValuesDialog};
+
+/// Create a window with the English panel copy already applied. Settings can
+/// replace it before the first show, and tests get the same defaults.
+pub fn new_window() -> Result<AppWindow, slint::PlatformError> {
+    let ui = AppWindow::new()?;
+    crate::i18n::apply_defaults(&ui, viewer_core::Locale::EnUs);
+    Ok(ui)
+}
 
 pub struct State {
     pub(crate) engine: Engine,
@@ -486,6 +495,7 @@ impl State {
                     }
                     ui.set_can_copy(info.can_copy);
                     ui.set_can_form(info.can_form);
+                    ui.set_has_form(info.has_form);
                     ui.set_document_signed(info.signed);
                     ui.set_can_edit_forms(info.can_edit);
                     ui.set_can_annotate(info.can_annotate);
@@ -570,6 +580,7 @@ impl State {
                 _ => {}
             }
         }
+        self.retry_deferred(ui);
         self.update_map(ui);
         if self.viewport.sizes.is_empty() {
             if let Some(event_data) = self.benchmark.benchmark_empty_window(
@@ -761,6 +772,7 @@ impl State {
 
         if self.viewport.current_page != first {
             ui.set_page_entry((first + 1).to_string().into());
+            ui.set_current_page_number((first + 1) as i32);
             self.viewport.current_page = first;
             ui.set_current_page_number((first + 1) as i32);
         }

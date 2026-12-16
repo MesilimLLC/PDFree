@@ -3373,6 +3373,7 @@ name = "pdfree"
 version = "0.1.0"
 dependencies = [
  "embed-resource",
+ "i-slint-backend-testing",
  "pdf-engine",
  "png",
  "rfd",
@@ -3380,6 +3381,7 @@ dependencies = [
  "slint",
  "slint-build",
  "viewer-core",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -33,6 +33,8 @@ pub const NATIVE_STORE_LIMIT_MIB: usize = 256;
 #[derive(Clone, Debug)]
 pub struct DocumentInfo {
     pub can_form: bool,
+    /// The catalog has an AcroForm, even if its field tree is damaged.
+    pub has_form: bool,
     pub can_edit: bool,
     pub signed: bool,
     pub pages: usize,
@@ -165,6 +167,15 @@ impl fmt::Display for EngineError {
 }
 impl std::error::Error for EngineError {}
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FormValuesMode {
+    /// Rows the values-file writer would emit.
+    Export,
+    /// All rows the values-file importer may diagnose, including locked ones.
+    Import,
+    /// Every widget, including signatures, passwords, and radio members.
+    Layout,
+}
 #[derive(Debug)]
 pub enum Event {
     Signed {
@@ -184,6 +195,8 @@ pub enum Event {
         operation: u64,
         count: usize,
         review_pages: Vec<usize>,
+        /// Pages answered from unchanged-file cache instead of a new scan.
+        cached_pages: usize,
     },
     Forms {
         document: u64,
@@ -195,8 +208,37 @@ pub enum Event {
         document: u64,
         revision: u64,
         count: usize,
-        /// False when a page could not be read, so `count` is only a lower bound.
+        /// Fields for the form-panel field browser, in document order.
+        catalog: Vec<viewer_core::FormField>,
+        /// False when a page could not be read, so `count` and `catalog` are
+        /// only a lower bound.
         complete: bool,
+        /// True when the field catalog exceeded its bounded size.
+        truncated: bool,
+        /// Pages whose complete field list is represented in `catalog`.
+        /// Catalog entries from other pages are only partial.
+        pages: Vec<usize>,
+    },
+    /// Every fillable field of the document, for the values file.
+    FormValues {
+        document: u64,
+        revision: u64,
+        fields: Vec<viewer_core::FormField>,
+        /// False when a page could not be read, so fields may be missing.
+        complete: bool,
+        /// True when the field limit stopped the scan.
+        truncated: bool,
+    },
+    FormIssues {
+        document: u64,
+        revision: u64,
+        issues: Vec<viewer_core::FormIssue>,
+        /// Number of pages the check read.
+        scanned: usize,
+        /// False when a page could not be read, so problems may be missing.
+        complete: bool,
+        /// True when the scan stopped at the issue limit.
+        truncated: bool,
     },
     Outlines {
         document: u64,
@@ -220,7 +262,9 @@ pub enum Event {
         dirty: bool,
         can_undo: bool,
         can_redo: bool,
-        focus_page: usize,
+        /// Page to show after the change. None for undo and redo and for
+        /// form edits, which keep the current view.
+        focus_page: Option<usize>,
     },
     Annotations {
         document: u64,
@@ -316,6 +360,8 @@ struct View {
 struct Desired {
     forms: Option<(u64, u64, Vec<usize>)>,
     review_count: Option<(u64, u64)>,
+    form_check: Option<(u64, u64)>,
+    form_values: Option<(u64, u64, FormValuesMode)>,
     outlines: Option<(u64, u64)>,
     links: Option<(u64, u64, Vec<usize>)>,
     annotations: Option<(u64, u64, Vec<usize>)>,
@@ -463,10 +509,28 @@ impl Engine {
         ));
         let _ = self.wake.try_send(());
     }
-    /// Count review-flagged fields across every page of the document at `revision`.
-    /// The result arrives as `Event::ReviewCount`; a newer request supersedes an older one.
+    /// Count review-flagged fields and collect the form-panel catalog across
+    /// every page at `revision`. The result arrives as `Event::ReviewCount`; a
+    /// newer request supersedes an older one.
     pub fn review_count(&self, document: u64, revision: u64) {
         self.shared.desired.lock().unwrap().review_count = Some((document, revision));
+        let _ = self.wake.try_send(());
+    }
+    /// Collect every fillable field of the document at `revision`, for a
+    /// values file. The result arrives as `Event::FormValues`.
+    pub fn form_values(&self, document: u64, revision: u64) {
+        self.form_values_with_mode(document, revision, FormValuesMode::Export);
+    }
+
+    /// Request form values with a scan policy suited to the caller.
+    pub fn form_values_with_mode(&self, document: u64, revision: u64, mode: FormValuesMode) {
+        self.shared.desired.lock().unwrap().form_values = Some((document, revision, mode));
+        let _ = self.wake.try_send(());
+    }
+    /// Check required fields and values across every page at `revision`.
+    /// The result arrives as `Event::FormIssues`; a newer request supersedes an older one.
+    pub fn check_forms(&self, document: u64, revision: u64) {
+        self.shared.desired.lock().unwrap().form_check = Some((document, revision));
         let _ = self.wake.try_send(());
     }
     pub fn links_pages(&self, document: u64, revision: u64, pages: Vec<usize>) {

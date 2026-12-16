@@ -1,5 +1,9 @@
 //! Owned form contracts. Native object identities are valid only in their stamped revision.
 use crate::TextRect;
+use crate::format::{
+    Locale, format_number, is_currency, is_date_format, is_number_format, normalize_date,
+    normalize_number_value,
+};
 use std::collections::HashSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,7 +35,7 @@ impl FieldKind {
     pub fn label(self) -> &'static str {
         match self {
             Self::Text => "Text",
-            Self::Multiline => "Multiline text",
+            Self::Multiline => "Multi-line text",
             Self::Date => "Date",
             Self::Number => "Number",
             Self::Checkbox => "Checkbox",
@@ -62,6 +66,8 @@ pub struct FieldSpec {
     pub group: String,
     pub review: bool,
     pub date_format: String,
+    pub number_format: String,
+    pub currency: String,
     pub decimals: u8,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,7 +89,7 @@ impl FormValue {
         }
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct FieldRef {
     pub field: i32,
     pub widget: i32,
@@ -111,6 +117,72 @@ impl FormField {
                 && self.value.text() == "Off")
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormProblem {
+    MissingRequired,
+    InvalidValue,
+}
+impl FormProblem {
+    /// Short status for an issue row. The detail says how to fix it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::MissingRequired => "Required field is empty",
+            Self::InvalidValue => "Value is not valid",
+        }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormIssue {
+    /// The exact widget and its page. Radio group members share a name, so a
+    /// name alone cannot tell them apart.
+    pub id: FieldRef,
+    pub name: String,
+    pub label: String,
+    pub problem: FormProblem,
+    /// Why the value is not valid. Empty for a missing required field.
+    pub detail: String,
+}
+/// Problems that keep the form on one page from being complete, in field
+/// order. A field the reader cannot edit cannot be filled or fixed.
+/// An invalid value is reported as invalid, not also as missing.
+pub fn page_issues(fields: &[FormField]) -> Vec<FormIssue> {
+    let mut issues = Vec::new();
+    let mut seen = std::collections::BTreeSet::<i32>::new();
+    for f in fields {
+        if f.spec.read_only || (!f.editable && !f.signable) || !seen.insert(f.id.field) {
+            continue;
+        }
+        let empty = f.is_empty() || f.value.text().trim().is_empty();
+        if f.spec.required && empty {
+            issues.push(FormIssue {
+                id: f.id,
+                name: f.spec.name.clone(),
+                label: f.spec.label.clone(),
+                problem: FormProblem::MissingRequired,
+                detail: String::new(),
+            });
+        } else if let Err(detail) = validate_field_value(f) {
+            issues.push(FormIssue {
+                id: f.id,
+                name: f.spec.name.clone(),
+                label: f.spec.label.clone(),
+                problem: FormProblem::InvalidValue,
+                detail,
+            });
+        }
+    }
+    issues
+}
+
+/// Validate a widget against the values the engine will actually accept.
+/// PDF choice fields may show display strings that differ from their export
+/// values, so validate against export_values when present.
+pub fn validate_field_value(field: &FormField) -> Result<(), String> {
+    let options = (!field.export_values.is_empty()).then_some(field.export_values.as_slice());
+    field
+        .spec
+        .validate_value_with_options(&field.value, options)
+}
 #[derive(Clone, Debug, PartialEq)]
 pub struct DetectionConfidence {
     pub score: f32,
@@ -123,13 +195,29 @@ pub struct DetectedField {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum FormEdit {
-    SetVisualSignature { id: FieldRef, mark: SignatureMark },
-    SetValue { id: FieldRef, value: FormValue },
+    SetVisualSignature {
+        id: FieldRef,
+        mark: SignatureMark,
+    },
+    SetValue {
+        id: FieldRef,
+        value: FormValue,
+    },
+    /// Set several values as one edit, so the whole import is one undo step.
+    SetValues(Vec<FormValueEdit>),
     Create(Vec<FieldSpec>),
     CreateDetected(Vec<DetectedField>),
-    Update { id: FieldRef, spec: FieldSpec },
+    Update {
+        id: FieldRef,
+        spec: FieldSpec,
+    },
     Delete(FieldRef),
     Confirm(FieldRef),
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormValueEdit {
+    pub id: FieldRef,
+    pub value: FormValue,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum SignatureMark {
@@ -206,9 +294,14 @@ impl FieldSpec {
             );
         }
         if self.decimals > 12
-            || !["YYYY-MM-DD", "MM/DD/YYYY", "DD/MM/YYYY"].contains(&self.date_format.as_str())
+            || !is_date_format(&self.date_format)
+            || !is_number_format(&self.number_format)
+            || !is_currency(&self.currency)
         {
-            return Err("Choose a supported date format and 0–12 decimal places.".into());
+            return Err(
+                "Choose a supported date, number or currency format and 0–12 decimal places."
+                    .into(),
+            );
         }
         if self.options.len() > 256
             || self
@@ -232,6 +325,16 @@ impl FieldSpec {
         Ok(())
     }
     pub fn validate_value(&self, value: &FormValue) -> Result<(), String> {
+        self.validate_value_with_options(value, None)
+    }
+
+    /// Validate with the option values a caller will actually accept, such as
+    /// a PDF choice field's export values.
+    pub fn validate_value_with_options(
+        &self,
+        value: &FormValue,
+        options: Option<&[String]>,
+    ) -> Result<(), String> {
         let text = value.text();
         if text.len() > 16_384 || text.contains('\0') {
             return Err("Field values are limited to 16,384 UTF-8 bytes.".into());
@@ -241,73 +344,15 @@ impl FieldSpec {
         }
         match self.kind {
             FieldKind::Number => {
-                let s = text
-                    .strip_prefix('-')
-                    .or_else(|| text.strip_prefix('+'))
-                    .unwrap_or(&text);
-                let mut parts = s.split('.');
-                let whole = parts.next().unwrap_or("");
-                let decimal = parts.next();
-                if whole.is_empty()
-                    || !whole.bytes().all(|b| b.is_ascii_digit())
-                    || decimal.is_some_and(|s| {
-                        s.is_empty()
-                            || s.len() > self.decimals as usize
-                            || !s.bytes().all(|b| b.is_ascii_digit())
-                    })
-                    || parts.next().is_some()
-                {
-                    return Err(format!(
-                        "Enter a decimal number with at most {} decimal places.",
-                        self.decimals
-                    ));
-                }
+                normalize_number_value(&text, &self.number_format, self.decimals)?;
             }
             FieldKind::Date => {
-                let separator = if self.date_format == "YYYY-MM-DD" {
-                    '-'
-                } else {
-                    '/'
-                };
-                let p: Vec<_> = text.split(separator).collect();
-                if p.len() != 3 {
-                    return Err(format!("Enter a date as {}.", self.date_format));
-                }
-                let (y, m, d) = match self.date_format.as_str() {
-                    "MM/DD/YYYY" => (p[2], p[0], p[1]),
-                    "DD/MM/YYYY" => (p[2], p[1], p[0]),
-                    _ => (p[0], p[1], p[2]),
-                };
-                let parse = |s: &str| {
-                    s.bytes()
-                        .all(|b| b.is_ascii_digit())
-                        .then(|| s.parse::<u32>().ok())
-                        .flatten()
-                };
-                let (Some(year), Some(month), Some(day)) = (parse(y), parse(m), parse(d)) else {
-                    return Err("Enter a valid date.".into());
-                };
-                let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-                let days = match month {
-                    4 | 6 | 9 | 11 => 30,
-                    2 => {
-                        if leap {
-                            29
-                        } else {
-                            28
-                        }
-                    }
-                    1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-                    _ => 0,
-                };
-                if y.len() != 4
-                    || m.len() != 2
-                    || d.len() != 2
-                    || year == 0
-                    || day == 0
-                    || day > days
-                {
-                    return Err("Enter a valid calendar date.".into());
+                if normalize_date(&text, &self.date_format).is_none() {
+                    return Err(format!(
+                        "Enter a date as {} (for example {}).",
+                        self.date_format,
+                        date_example(&self.date_format)
+                    ));
                 }
             }
             FieldKind::Dropdown | FieldKind::List => {
@@ -315,7 +360,11 @@ impl FieldSpec {
                     FormValue::Text(s) => vec![s.clone()],
                     FormValue::Selection(v) => v.clone(),
                 };
-                if selected.iter().any(|s| !self.options.contains(s)) {
+                let options = options.unwrap_or(&self.options);
+                if selected
+                    .iter()
+                    .any(|s| !s.is_empty() && !options.contains(s))
+                {
                     return Err("Select values from the field's options.".into());
                 }
             }
@@ -325,227 +374,33 @@ impl FieldSpec {
     }
 }
 
-fn valid_calendar_date(year: u32, month: u32, day: u32) -> bool {
-    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
-    let days = match month {
-        4 | 6 | 9 | 11 => 30,
-        2 => {
-            if leap {
-                29
-            } else {
-                28
-            }
-        }
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        _ => 0,
-    };
-    year >= 1 && day >= 1 && day <= days
+fn date_example(format: &str) -> &'static str {
+    match format {
+        "MM/DD/YYYY" => "12/31/2026",
+        "DD/MM/YYYY" => "31/12/2026",
+        "DD.MM.YYYY" => "31.12.2026",
+        _ => "2026-12-31",
+    }
 }
 
-/// Parse a date written in a common variant format and render it in the
-/// field's expected `format` (one of YYYY-MM-DD, MM/DD/YYYY, DD/MM/YYYY).
-/// Accepts any of `-`, `/`, `.`, space, or comma separators, one- or
-/// two-digit months and days, two-digit years (00-69 → 2000s, 70-99 →
-/// 1900s), English month names, and compact YYYYMMDD / MMDDYYYY digits.
-/// When month/day order is ambiguous, the target format's order decides
-/// (month-first for YYYY-MM-DD). Returns None for anything that is not a
-/// real calendar date.
-pub fn normalize_date(input: &str, format: &str) -> Option<String> {
-    const MONTHS: [&str; 12] = [
-        "january",
-        "february",
-        "march",
-        "april",
-        "may",
-        "june",
-        "july",
-        "august",
-        "september",
-        "october",
-        "november",
-        "december",
-    ];
-    let text = input.trim();
-    if text.is_empty() {
-        return None;
-    }
-    let tokens: Vec<&str> = text
-        .split(|c: char| matches!(c, '-' | '/' | '.' | ',') || c.is_whitespace())
-        .filter(|t| !t.is_empty())
-        .collect();
-    let full_year = |token: &str, value: u32| -> u32 {
-        if token.len() == 2 {
-            if value <= 69 {
-                2000 + value
-            } else {
-                1900 + value
-            }
-        } else {
-            value
-        }
-    };
-    let numeric = |token: &str| -> Option<u32> {
-        token
-            .bytes()
-            .all(|b| b.is_ascii_digit())
-            .then(|| token.parse().ok())
-            .flatten()
-    };
-    let (year, month, day) = if tokens.len() == 1 {
-        // Compact digits: YYYYMMDD or MMDDYYYY.
-        let t = tokens[0];
-        if t.len() != 8 || !t.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        let (a, b, c) = (
-            t[..2].parse::<u32>().ok()?,
-            t[2..4].parse::<u32>().ok()?,
-            t[4..].parse::<u32>().ok()?,
-        );
-        if (1900..=2099).contains(&(a * 100 + b)) {
-            (a * 100 + b, c / 100, c % 100)
-        } else if (1900..=2099).contains(&c) {
-            (c, a, b)
-        } else {
-            return None;
-        }
-    } else if tokens.len() == 3 {
-        let alpha: Vec<usize> = tokens
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| t.bytes().all(|b| b.is_ascii_alphabetic()))
-            .map(|(i, _)| i)
-            .collect();
-        if alpha.len() == 1 {
-            // "24 Nov 1997" or "Nov 24, 1997".
-            let name = tokens[alpha[0]].to_ascii_lowercase();
-            let month = MONTHS
-                .iter()
-                .position(|m| *m == name || m.starts_with(&name[..3.min(name.len())]))
-                .filter(|_| name.len() >= 3)? as u32
-                + 1;
-            let rest: Vec<&str> = tokens
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| *i != alpha[0])
-                .map(|(_, t)| *t)
-                .collect();
-            let (a, b) = (numeric(rest[0])?, numeric(rest[1])?);
-            let (day, year) = if rest[1].len() == 4 || b > 31 {
-                (a, full_year(rest[1], b))
-            } else if rest[0].len() == 4 || a > 31 {
-                (b, full_year(rest[0], a))
-            } else {
-                (a, full_year(rest[1], b))
-            };
-            (year, month, day)
-        } else if alpha.is_empty() {
-            let p: Vec<u32> = tokens.iter().map(|t| numeric(t)).collect::<Option<_>>()?;
-            let year_at = if tokens[0].len() == 4 {
-                0
-            } else if tokens[2].len() == 4 || tokens[2].len() == 2 {
-                2
-            } else {
-                return None;
-            };
-            if year_at == 0 {
-                (full_year(tokens[0], p[0]), p[1], p[2])
-            } else {
-                let (month, day) = if p[0] > 12 {
-                    (p[1], p[0])
-                } else if p[1] > 12 {
-                    (p[0], p[1])
-                } else if format == "DD/MM/YYYY" {
-                    (p[1], p[0])
-                } else {
-                    (p[0], p[1])
-                };
-                (full_year(tokens[2], p[2]), month, day)
-            }
-        } else {
-            return None;
-        }
+/// Render a number for display in a form panel or a printed summary.
+pub fn display_number(value: &str, spec: &FieldSpec, locale: Locale) -> String {
+    let shown = if spec.currency.is_empty() {
+        format_number(value, &spec.number_format, "", locale)
     } else {
-        return None;
+        crate::format::format_currency_in_with_decimals(
+            value,
+            &spec.currency,
+            &spec.number_format,
+            locale,
+            spec.decimals,
+        )
     };
-    if !valid_calendar_date(year, month, day) {
-        return None;
-    }
-    Some(match format {
-        "MM/DD/YYYY" => format!("{month:02}/{day:02}/{year:04}"),
-        "DD/MM/YYYY" => format!("{day:02}/{month:02}/{year:04}"),
-        "YYYY-MM-DD" => format!("{year:04}-{month:02}-{day:02}"),
-        _ => return None,
-    })
-}
-
-#[cfg(test)]
-mod date_tests {
-    use super::normalize_date;
-
-    #[test]
-    fn common_date_variants_normalize_to_the_field_format() {
-        // Already canonical stays canonical in every supported format.
-        assert_eq!(
-            normalize_date("1997-11-24", "YYYY-MM-DD").as_deref(),
-            Some("1997-11-24")
-        );
-        // US slash dates into ISO, including one-digit parts and 2-digit years.
-        assert_eq!(
-            normalize_date("11/24/1997", "YYYY-MM-DD").as_deref(),
-            Some("1997-11-24")
-        );
-        assert_eq!(
-            normalize_date("1/5/26", "YYYY-MM-DD").as_deref(),
-            Some("2026-01-05")
-        );
-        assert_eq!(
-            normalize_date("1/5/98", "YYYY-MM-DD").as_deref(),
-            Some("1998-01-05")
-        );
-        // Unambiguous day-first input lands correctly in a US field.
-        assert_eq!(
-            normalize_date("24/11/1997", "MM/DD/YYYY").as_deref(),
-            Some("11/24/1997")
-        );
-        // Ambiguous order follows the target format.
-        assert_eq!(
-            normalize_date("03/04/1997", "DD/MM/YYYY").as_deref(),
-            Some("03/04/1997")
-        );
-        assert_eq!(
-            normalize_date("03/04/1997", "MM/DD/YYYY").as_deref(),
-            Some("03/04/1997")
-        );
-        // Month names, dotted ISO, and compact digits.
-        assert_eq!(
-            normalize_date("Nov 24, 1997", "YYYY-MM-DD").as_deref(),
-            Some("1997-11-24")
-        );
-        assert_eq!(
-            normalize_date("24 November 1997", "MM/DD/YYYY").as_deref(),
-            Some("11/24/1997")
-        );
-        assert_eq!(
-            normalize_date("1997.11.24", "MM/DD/YYYY").as_deref(),
-            Some("11/24/1997")
-        );
-        assert_eq!(
-            normalize_date("19971124", "YYYY-MM-DD").as_deref(),
-            Some("1997-11-24")
-        );
-        assert_eq!(
-            normalize_date("11241997", "YYYY-MM-DD").as_deref(),
-            Some("1997-11-24")
-        );
-        // Leap years are real calendar checks, not pattern matches.
-        assert_eq!(
-            normalize_date("2/29/2000", "YYYY-MM-DD").as_deref(),
-            Some("2000-02-29")
-        );
-        assert_eq!(normalize_date("2/29/1997", "YYYY-MM-DD"), None);
-        assert_eq!(normalize_date("13/40/1997", "YYYY-MM-DD"), None);
-        assert_eq!(normalize_date("not a date", "YYYY-MM-DD"), None);
-        assert_eq!(normalize_date("", "YYYY-MM-DD"), None);
+    // Never replace an existing but malformed value with an empty draft: the
+    // user must see the value that needs correction.
+    if shown.is_empty() && !value.trim().is_empty() {
+        value.to_string()
+    } else {
+        shown
     }
 }
