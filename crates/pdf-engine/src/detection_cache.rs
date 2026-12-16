@@ -591,17 +591,14 @@ fn tesseract_version(executable: &Path) -> Option<String> {
     if !output.status.success() {
         return None;
     }
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .next()
-        .filter(|line| !line.trim().is_empty())
-        .or_else(|| {
-            String::from_utf8_lossy(&output.stderr)
-                .lines()
-                .next()
-                .filter(|line| !line.trim().is_empty())
-        })
-        .map(|line| line.trim().to_string())
+    let version_line = |bytes: &[u8]| {
+        String::from_utf8_lossy(bytes)
+            .lines()
+            .next()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| line.trim().to_string())
+    };
+    version_line(&output.stdout).or_else(|| version_line(&output.stderr))
 }
 
 fn unidentified_runtime_identity() -> String {
