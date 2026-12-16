@@ -2,11 +2,11 @@ use crate::{
     AutoError, AutomationSession, MutationResult, OutputResult, SplitResult, external_pages,
     file_size,
 };
-use pdf_engine::{EditCommand, Event, FileAction};
+use pdf_engine::{EditCommand, Event};
 use pdfree_protocol::{
-    EditOp, OpBatch, SignatureMarkWire, parse_annotation_id, parse_field_id,
+    Diagnostic, EditOp, OpBatch, SignatureMarkWire, parse_annotation_id, parse_field_id,
 };
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use viewer_core::{Annotation, FieldRef, FormEdit, SignatureMark, TextRect, validate_pdf_name};
 
 pub fn validate_new_output(path: &Path, extension: &str) -> Result<(), AutoError> {
@@ -47,6 +47,13 @@ pub fn validate_new_output(path: &Path, extension: &str) -> Result<(), AutoError
     }
 }
 
+fn not_secure_redaction_warning() -> Diagnostic {
+    Diagnostic::warning(
+        "not_secure_redaction",
+        "Removing or extracting pages does not securely redact their content or metadata.",
+    )
+}
+
 fn require_absolute_file(path: &Path, extension: &str, what: &str) -> Result<(), AutoError> {
     if !path.is_absolute() {
         return Err(AutoError::invalid_input(format!(
@@ -73,21 +80,21 @@ fn require_absolute_file(path: &Path, extension: &str, what: &str) -> Result<(),
 }
 
 fn field_ref(text: &str) -> Result<FieldRef, AutoError> {
-    let (page, field, widget) = parse_field_id(text).map_err(|error| {
-        AutoError::invalid_input(format!("invalid field_id: {error}"))
-    })?;
+    let (page, field, widget) = parse_field_id(text)
+        .map_err(|error| AutoError::invalid_input(format!("invalid field_id: {error}")))?;
     Ok(FieldRef {
-        field: field as i32,
-        widget: widget as i32,
+        field: i32::try_from(field)
+            .map_err(|_| AutoError::invalid_input("field ID exceeds the supported range"))?,
+        widget: i32::try_from(widget)
+            .map_err(|_| AutoError::invalid_input("widget ID exceeds the supported range"))?,
         page: (page - 1) as usize,
     })
 }
 
-fn annotation_target(text: &str, pages: usize) -> Result<(usize, usize, u32), AutoError> {
-    let (page, ordinal) = parse_annotation_id(text).map_err(|error| {
-        AutoError::invalid_input(format!("invalid annotation_id: {error}"))
-    })?;
-    if page as usize > pages {
+fn annotation_target(text: &str, pages: Option<usize>) -> Result<(usize, usize, u32), AutoError> {
+    let (page, ordinal) = parse_annotation_id(text)
+        .map_err(|error| AutoError::invalid_input(format!("invalid annotation_id: {error}")))?;
+    if pages.is_some_and(|pages| page as usize > pages) {
         return Err(AutoError::invalid_input(format!(
             "annotation page {page} is outside the document"
         )));
@@ -97,7 +104,7 @@ fn annotation_target(text: &str, pages: usize) -> Result<(usize, usize, u32), Au
 
 fn checked_external_pages(
     pages: &[u32],
-    total: usize,
+    total: Option<usize>,
     operation: &str,
 ) -> Result<(Vec<usize>, Vec<u32>), AutoError> {
     if pages.is_empty() {
@@ -109,9 +116,13 @@ fn checked_external_pages(
     let mut internal = Vec::new();
     let mut external = Vec::new();
     for page in pages {
-        if *page == 0 || *page as usize > total {
+        if *page == 0 || total.is_some_and(|total| *page as usize > total) {
+            let range = total.map_or_else(
+                || "the document's current page range".to_owned(),
+                |total| format!("the 1..={total} page range"),
+            );
             return Err(AutoError::invalid_input(format!(
-                "{operation} page {page} is outside the 1..={total} page range"
+                "{operation} page {page} is outside {range}"
             )));
         }
         if !seen.insert(*page) {
@@ -132,12 +143,13 @@ fn signature_mark(mark: &SignatureMarkWire) -> Result<SignatureMark, AutoError> 
         SignatureMarkWire::Clear => Ok(SignatureMark::Empty),
         SignatureMarkWire::ImagePath { path } => {
             require_absolute_file(path, "png", "signature image").or_else(|_| {
-                require_absolute_file(path, "jpg", "signature image").or_else(|_| {
-                    require_absolute_file(path, "jpeg", "signature image")
-                })
+                require_absolute_file(path, "jpg", "signature image")
+                    .or_else(|_| require_absolute_file(path, "jpeg", "signature image"))
             })?;
             let length = std::fs::metadata(path)
-                .map_err(|error| AutoError::invalid_input(format!("signature image unavailable: {error}")))?
+                .map_err(|error| {
+                    AutoError::invalid_input(format!("signature image unavailable: {error}"))
+                })?
                 .len();
             if length > 4 * 1024 * 1024 {
                 return Err(AutoError::invalid_input(
@@ -155,20 +167,27 @@ fn signature_mark(mark: &SignatureMarkWire) -> Result<SignatureMark, AutoError> 
 
 fn convert_operation(
     operation: &EditOp,
-    pages: usize,
+    pages: Option<usize>,
 ) -> Result<(EditCommand, Vec<u32>, bool), AutoError> {
     // The boolean is true for annotation/form permission and false for assembly permission.
     match operation {
-        EditOp::AddNote { page, x, y, text } => Ok((
-            EditCommand::Add(Annotation::Note {
-                page: (*page - 1) as usize,
-                x: *x,
-                y: *y,
-                text: text.clone(),
-            }),
-            vec![*page],
-            true,
-        )),
+        EditOp::AddNote { page, x, y, text } => {
+            if *page == 0 || pages.is_some_and(|pages| *page as usize > pages) {
+                return Err(AutoError::invalid_input(format!(
+                    "add_note page {page} is outside the document"
+                )));
+            }
+            Ok((
+                EditCommand::Add(Annotation::Note {
+                    page: (*page - 1) as usize,
+                    x: *x,
+                    y: *y,
+                    text: text.clone(),
+                }),
+                vec![*page],
+                true,
+            ))
+        }
         EditOp::UpdateNote {
             annotation_id,
             text,
@@ -192,19 +211,26 @@ fn convert_operation(
                 true,
             ))
         }
-        EditOp::AddHighlight { page, rects } => Ok((
-            EditCommand::Add(Annotation::Highlight {
-                page: (*page - 1) as usize,
-                rects: rects
-                    .iter()
-                    .copied()
-                    .map(TextRect::try_from)
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|error| AutoError::invalid_input(error.to_string()))?,
-            }),
-            vec![*page],
-            true,
-        )),
+        EditOp::AddHighlight { page, rects } => {
+            if *page == 0 || pages.is_some_and(|pages| *page as usize > pages) {
+                return Err(AutoError::invalid_input(format!(
+                    "add_highlight page {page} is outside the document"
+                )));
+            }
+            Ok((
+                EditCommand::Add(Annotation::Highlight {
+                    page: (*page - 1) as usize,
+                    rects: rects
+                        .iter()
+                        .copied()
+                        .map(TextRect::try_from)
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(|error| AutoError::invalid_input(error.to_string()))?,
+                }),
+                vec![*page],
+                true,
+            ))
+        }
         EditOp::SetHighlightColor { annotation_id, rgb } => {
             let (page, ordinal, external) = annotation_target(annotation_id, pages)?;
             Ok((
@@ -223,8 +249,10 @@ fn convert_operation(
         }
         EditOp::SetFieldValue { field_id, value } => {
             let reference = field_ref(field_id)?;
-            if reference.page >= pages {
-                return Err(AutoError::invalid_input("field page is outside the document"));
+            if pages.is_some_and(|pages| reference.page >= pages) {
+                return Err(AutoError::invalid_input(
+                    "field page is outside the document",
+                ));
             }
             Ok((
                 EditCommand::Form(FormEdit::SetValue {
@@ -238,7 +266,7 @@ fn convert_operation(
         EditOp::CreateField { spec } => {
             let spec = viewer_core::FieldSpec::try_from(spec.clone())
                 .map_err(|error| AutoError::invalid_input(error.to_string()))?;
-            if spec.page >= pages {
+            if pages.is_some_and(|pages| spec.page >= pages) {
                 return Err(AutoError::invalid_input(
                     "created field page is outside the document",
                 ));
@@ -254,8 +282,10 @@ fn convert_operation(
             let reference = field_ref(field_id)?;
             let spec = viewer_core::FieldSpec::try_from(spec.clone())
                 .map_err(|error| AutoError::invalid_input(error.to_string()))?;
-            if reference.page >= pages || spec.page >= pages {
-                return Err(AutoError::invalid_input("field page is outside the document"));
+            if pages.is_some_and(|pages| reference.page >= pages || spec.page >= pages) {
+                return Err(AutoError::invalid_input(
+                    "field page is outside the document",
+                ));
             }
             Ok((
                 EditCommand::Form(FormEdit::Update {
@@ -268,8 +298,10 @@ fn convert_operation(
         }
         EditOp::DeleteField { field_id } => {
             let reference = field_ref(field_id)?;
-            if reference.page >= pages {
-                return Err(AutoError::invalid_input("field page is outside the document"));
+            if pages.is_some_and(|pages| reference.page >= pages) {
+                return Err(AutoError::invalid_input(
+                    "field page is outside the document",
+                ));
             }
             Ok((
                 EditCommand::Form(FormEdit::Delete(reference)),
@@ -279,8 +311,10 @@ fn convert_operation(
         }
         EditOp::ConfirmField { field_id } => {
             let reference = field_ref(field_id)?;
-            if reference.page >= pages {
-                return Err(AutoError::invalid_input("field page is outside the document"));
+            if pages.is_some_and(|pages| reference.page >= pages) {
+                return Err(AutoError::invalid_input(
+                    "field page is outside the document",
+                ));
             }
             Ok((
                 EditCommand::Form(FormEdit::Confirm(reference)),
@@ -288,7 +322,10 @@ fn convert_operation(
                 true,
             ))
         }
-        EditOp::RotatePages { pages: selected, degrees } => {
+        EditOp::RotatePages {
+            pages: selected,
+            degrees,
+        } => {
             let (internal, external) = checked_external_pages(selected, pages, "rotate_pages")?;
             Ok((
                 EditCommand::Rotate {
@@ -313,15 +350,19 @@ fn convert_operation(
         }
         EditOp::DeletePages { pages: selected } => {
             let (internal, external) = checked_external_pages(selected, pages, "delete_pages")?;
-            if internal.len() == pages {
+            if pages.is_some_and(|pages| internal.len() == pages) {
                 return Err(AutoError::invalid_input(
                     "a PDF must keep at least one page",
                 ));
             }
-            Ok((EditCommand::DeletePages { pages: internal }, external, false))
+            Ok((
+                EditCommand::DeletePages { pages: internal },
+                external,
+                false,
+            ))
         }
         EditOp::InsertBlank { after_page } => {
-            if *after_page as usize > pages {
+            if pages.is_some_and(|pages| *after_page as usize > pages) {
                 return Err(AutoError::invalid_input(
                     "insert_blank after_page is outside the document",
                 ));
@@ -335,7 +376,7 @@ fn convert_operation(
             ))
         }
         EditOp::InsertPdf { after_page, paths } => {
-            if *after_page as usize > pages {
+            if pages.is_some_and(|pages| *after_page as usize > pages) {
                 return Err(AutoError::invalid_input(
                     "insert_pdf after_page is outside the document",
                 ));
@@ -357,9 +398,8 @@ fn convert_operation(
                 require_absolute_file(path, "pdf", "merged PDF")?;
             }
             Ok((
-                EditCommand::Insert {
+                EditCommand::Append {
                     paths: paths.clone(),
-                    at: pages,
                 },
                 vec![],
                 false,
@@ -367,8 +407,10 @@ fn convert_operation(
         }
         EditOp::PlaceVisualSignature { field_id, mark } => {
             let reference = field_ref(field_id)?;
-            if reference.page >= pages {
-                return Err(AutoError::invalid_input("field page is outside the document"));
+            if pages.is_some_and(|pages| reference.page >= pages) {
+                return Err(AutoError::invalid_input(
+                    "field page is outside the document",
+                ));
             }
             Ok((
                 EditCommand::Form(FormEdit::SetVisualSignature {
@@ -379,25 +421,37 @@ fn convert_operation(
                 true,
             ))
         }
-        EditOp::Undo | EditOp::Redo => unreachable!("history operations are handled before conversion"),
+        EditOp::Undo | EditOp::Redo => {
+            unreachable!("history operations are handled before conversion")
+        }
     }
 }
 
 impl AutomationSession {
     pub fn apply_ops(&self, batch: &OpBatch) -> Result<MutationResult, AutoError> {
-        self.ensure_active()?;
         batch
             .validate()
             .map_err(|error| AutoError::invalid_input(error.to_string()))?;
+        let _request = self.lock_request()?;
+        self.ensure_active()?;
         let mut state = self.lock_state()?;
         let operation_count = batch.operations.len();
-        let (command, changed_pages) = if operation_count == 1 {
+        let diagnostics = if batch
+            .operations
+            .iter()
+            .any(|operation| matches!(operation, EditOp::DeletePages { .. }))
+        {
+            vec![not_secure_redaction_warning()]
+        } else {
+            Vec::new()
+        };
+        let (command, mut changed_pages) = if operation_count == 1 {
             match &batch.operations[0] {
                 EditOp::Undo => (EditCommand::Undo, vec![]),
                 EditOp::Redo => (EditCommand::Redo, vec![]),
                 operation => {
                     let (command, changed, form_or_annotation) =
-                        convert_operation(operation, state.info.pages)?;
+                        convert_operation(operation, Some(state.info.pages))?;
                     if form_or_annotation {
                         if !state.info.can_annotate && !state.info.can_form {
                             return Err(AutoError::permission_denied(
@@ -418,8 +472,7 @@ impl AutomationSession {
             let mut needs_form_or_annotation = false;
             let mut needs_assembly = false;
             for operation in &batch.operations {
-                let (command, changed, form_or_annotation) =
-                    convert_operation(operation, state.info.pages)?;
+                let (command, changed, form_or_annotation) = convert_operation(operation, None)?;
                 commands.push(command);
                 changed_pages.extend(changed);
                 needs_form_or_annotation |= form_or_annotation;
@@ -435,10 +488,10 @@ impl AutomationSession {
                     "This PDF does not permit page assembly",
                 ));
             }
-            changed_pages.sort_unstable();
-            changed_pages.dedup();
             (EditCommand::Batch(commands), changed_pages)
         };
+        changed_pages.sort_unstable();
+        changed_pages.dedup();
         let document = self.inner.document;
         let revision = state.revision;
         let operation = self.next_operation();
@@ -450,9 +503,15 @@ impl AutomationSession {
         {
             return Err(AutoError::busy("PDF engine is busy"));
         }
-        let deadline = self.deadline();
+        let deadline = self.deadline()?;
         loop {
-            match self.recv_event(deadline)? {
+            let event = match self.recv_event(deadline) {
+                Ok(event) => event,
+                Err(error) => {
+                    return Err(self.outcome_unknown_error(error, "edit"));
+                }
+            };
+            match event {
                 Event::Changed {
                     document: id,
                     operation: event_operation,
@@ -477,6 +536,7 @@ impl AutomationSession {
                         focus_page: Some(focus_page as u32 + 1),
                         changed_pages,
                         operation_count,
+                        diagnostics,
                     });
                 }
                 Event::FileError {
@@ -506,6 +566,7 @@ impl AutomationSession {
     }
 
     pub fn save(&self) -> Result<OutputResult, AutoError> {
+        let _request = self.lock_request()?;
         self.ensure_active()?;
         let mut state = self.lock_state()?;
         let document = self.inner.document;
@@ -521,12 +582,14 @@ impl AutomationSession {
             output: path,
             action: "save".into(),
             revision,
+            diagnostics: Vec::new(),
         })
     }
 
     pub fn save_as(&self, output: &Path) -> Result<OutputResult, AutoError> {
-        self.ensure_active()?;
         validate_new_output(output, "pdf")?;
+        let _request = self.lock_request()?;
+        self.ensure_active()?;
         let mut state = self.lock_state()?;
         let document = self.inner.document;
         let revision = state.revision;
@@ -546,12 +609,14 @@ impl AutomationSession {
             output: path,
             action: "save_as".into(),
             revision,
+            diagnostics: Vec::new(),
         })
     }
 
     pub fn rename(&self, name: &str) -> Result<OutputResult, AutoError> {
-        self.ensure_active()?;
         let valid_name = validate_pdf_name(name).map_err(AutoError::invalid_input)?;
+        let _request = self.lock_request()?;
+        self.ensure_active()?;
         let mut state = self.lock_state()?;
         let document = self.inner.document;
         let revision = state.revision;
@@ -567,12 +632,14 @@ impl AutomationSession {
             output: path,
             action: "rename".into(),
             revision,
+            diagnostics: Vec::new(),
         })
     }
 
     pub fn extract(&self, pages: &[usize], output: &Path) -> Result<OutputResult, AutoError> {
-        self.ensure_active()?;
         validate_new_output(output, "pdf")?;
+        let _request = self.lock_request()?;
+        self.ensure_active()?;
         let state = self.lock_state()?;
         if !(state.info.can_copy && state.info.can_assemble) {
             return Err(AutoError::permission_denied(
@@ -584,11 +651,13 @@ impl AutomationSession {
         let document = self.inner.document;
         drop(state);
         let operation = self.next_operation();
-        if !self
-            .inner
-            .engine
-            .extract(document, revision, operation, output.to_path_buf(), internal)
-        {
+        if !self.inner.engine.extract(
+            document,
+            revision,
+            operation,
+            output.to_path_buf(),
+            internal,
+        ) {
             return Err(AutoError::busy("PDF engine is busy"));
         }
         let (path, _) = self.wait_file_done(operation)?;
@@ -597,16 +666,18 @@ impl AutomationSession {
             output: path,
             action: "extract".into(),
             revision,
+            diagnostics: vec![not_secure_redaction_warning()],
         })
     }
 
     pub fn split(&self, after_page: usize, directory: &Path) -> Result<SplitResult, AutoError> {
-        self.ensure_active()?;
         if !directory.is_absolute() || !directory.is_dir() {
             return Err(AutoError::invalid_input(
                 "split directory must be an existing absolute directory",
             ));
         }
+        let _request = self.lock_request()?;
+        self.ensure_active()?;
         let state = self.lock_state()?;
         if !(state.info.can_copy && state.info.can_assemble) {
             return Err(AutoError::permission_denied(
@@ -649,6 +720,119 @@ impl AutomationSession {
             directory: directory.to_path_buf(),
             files,
             revision,
+            diagnostics: vec![not_secure_redaction_warning()],
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    fn fixture(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/corpus")
+            .join(name)
+    }
+
+    fn session() -> AutomationSession {
+        AutomationSession::open(crate::OpenOptions {
+            path: fixture("blank.pdf"),
+            password: None,
+            timeout: Duration::from_secs(5),
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn merge_batch_appends_in_sequence_and_accepts_later_new_page_edits() {
+        let pdf = fixture("blank.pdf");
+        let session = session();
+        let result = session
+            .apply_ops(&OpBatch {
+                schema_version: pdfree_protocol::OP_SCHEMA_VERSION,
+                operations: vec![
+                    EditOp::MergePdf {
+                        paths: vec![pdf.clone()],
+                    },
+                    EditOp::MergePdf { paths: vec![pdf] },
+                    EditOp::AddNote {
+                        page: 3,
+                        x: 10.0,
+                        y: 10.0,
+                        text: "appended page".into(),
+                    },
+                ],
+            })
+            .unwrap();
+
+        assert_eq!(session.info().unwrap().pages, 3);
+        assert_eq!(result.changed_pages, vec![3]);
+
+        let rotated = session
+            .apply_ops(&OpBatch {
+                schema_version: pdfree_protocol::OP_SCHEMA_VERSION,
+                operations: vec![EditOp::RotatePages {
+                    pages: vec![3, 1],
+                    degrees: 90,
+                }],
+            })
+            .unwrap();
+        assert_eq!(rotated.changed_pages, vec![1, 3]);
+
+        let deleted = session
+            .apply_ops(&OpBatch {
+                schema_version: pdfree_protocol::OP_SCHEMA_VERSION,
+                operations: vec![EditOp::DeletePages { pages: vec![3] }],
+            })
+            .unwrap();
+        assert_eq!(deleted.diagnostics[0].code, "not_secure_redaction");
+    }
+
+    #[test]
+    fn an_edit_timeout_invalidates_the_session() {
+        let session = session();
+        let error = session.outcome_unknown_error(
+            AutoError::timeout("timed out waiting for the PDF engine"),
+            "edit",
+        );
+
+        assert_eq!(error.code, pdfree_protocol::ERR_TIMEOUT);
+        assert!(!error.retryable);
+        let recovery = session.info().unwrap_err();
+        assert_eq!(recovery.code, pdfree_protocol::ERR_STALE_REVISION);
+        assert!(!recovery.retryable);
+    }
+
+    #[test]
+    fn field_xrefs_above_i32_are_rejected_as_invalid_input() {
+        assert_eq!(
+            field_ref("1:2147483648:1").unwrap_err().code,
+            pdfree_protocol::ERR_INVALID_INPUT
+        );
+    }
+
+    #[test]
+    fn standalone_note_and_highlight_reject_pages_outside_the_document() {
+        let note = EditOp::AddNote {
+            page: 2,
+            x: 1.0,
+            y: 1.0,
+            text: "note".into(),
+        };
+        let highlight = EditOp::AddHighlight {
+            page: 2,
+            rects: vec![],
+        };
+        assert_eq!(
+            convert_operation(&note, Some(1)).unwrap_err().code,
+            pdfree_protocol::ERR_INVALID_INPUT
+        );
+        assert_eq!(
+            convert_operation(&highlight, Some(1)).unwrap_err().code,
+            pdfree_protocol::ERR_INVALID_INPUT
+        );
     }
 }

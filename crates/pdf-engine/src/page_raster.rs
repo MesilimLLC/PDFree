@@ -6,12 +6,7 @@ fn err(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
-fn rotate_rgba(
-    width: u32,
-    height: u32,
-    rgba: &[u8],
-    rotation: u16,
-) -> (u32, u32, Vec<u8>) {
+fn rotate_rgba(width: u32, height: u32, rgba: &[u8], rotation: u16) -> (u32, u32, Vec<u8>) {
     let (out_width, out_height) = if matches!(rotation, 90 | 270) {
         (height, width)
     } else {
@@ -83,7 +78,7 @@ pub(crate) fn render_page(
         .map_err(err)?;
     let width = width as u32;
     let height = height as u32;
-    if pixmap.width() as u32 != width || pixmap.height() as u32 != height {
+    if pixmap.width() != width || pixmap.height() != height {
         return Err("Rendered page dimensions did not match the requested raster".into());
     }
     let stride = pixmap.stride() as usize;
@@ -92,12 +87,7 @@ pub(crate) fn render_page(
     for y in 0..height as usize {
         let row = &samples[y * stride..][..width as usize * 3];
         for pixel in row.as_chunks::<3>().0 {
-            rgba.extend_from_slice(&[
-                pixel[0],
-                pixel[1],
-                pixel[2],
-                crate::constants::ALPHA_OPAQUE,
-            ]);
+            rgba.extend_from_slice(&[pixel[0], pixel[1], pixel[2], crate::constants::ALPHA_OPAQUE]);
         }
     }
     let (width, height, rgba) = rotate_rgba(width, height, &rgba, rotation);

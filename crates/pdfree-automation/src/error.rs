@@ -1,7 +1,7 @@
 use pdfree_protocol::{
-    ERR_BUSY, ERR_CANCELLED, ERR_ENGINE_ERROR, ERR_INVALID_INPUT, ERR_NOT_FOUND,
-    ERR_OUTPUT_EXISTS, ERR_PASSWORD_REJECTED, ERR_PASSWORD_REQUIRED, ERR_PERMISSION_DENIED,
-    ERR_PLATFORM_UNAVAILABLE, ERR_STALE_REVISION, ERR_TIMEOUT,
+    ERR_BUSY, ERR_CANCELLED, ERR_ENGINE_ERROR, ERR_INVALID_INPUT, ERR_NOT_FOUND, ERR_OUTPUT_EXISTS,
+    ERR_PASSWORD_REJECTED, ERR_PASSWORD_REQUIRED, ERR_PERMISSION_DENIED, ERR_PLATFORM_UNAVAILABLE,
+    ERR_STALE_REVISION, ERR_TIMEOUT,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -85,7 +85,11 @@ impl AutoError {
     }
 
     pub fn password_rejected() -> Self {
-        Self::new(ERR_PASSWORD_REJECTED, "The password was not accepted", false)
+        Self::new(
+            ERR_PASSWORD_REJECTED,
+            "The password was not accepted",
+            false,
+        )
     }
 
     pub fn platform_unavailable(message: impl Into<String>) -> Self {
@@ -95,14 +99,32 @@ impl AutoError {
     pub fn engine_message(message: impl Into<String>) -> Self {
         let message = message.into();
         let lower = message.to_ascii_lowercase();
-        if lower.contains("does not permit") || lower.contains("permission") {
+        if lower.starts_with("this pdf does not permit ") {
             Self::permission_denied(message)
-        } else if lower.contains("already exists") {
+        } else if lower == "output already exists"
+            || lower.starts_with("output already exists:")
+            || lower == "that filename already exists. choose a new name."
+            || lower == "a split output already exists; no files were created."
+        {
             Self::output_exists(message)
-        } else if lower.contains("revision changed") || lower.contains("document changed") {
+        } else if lower.starts_with("document revision changed")
+            || lower.starts_with("document changed during ")
+            || lower.starts_with("document changed before ")
+            || lower.starts_with("the document changed; ")
+            || lower.starts_with("the document changed before ")
+        {
             Self::stale_revision(message)
-        } else if lower.contains("cancelled") || lower.contains("canceled") {
+        } else if lower == "field detection cancelled."
+            || lower == "field detection cancelled; no fields were created."
+            || lower == "signing cancelled."
+            || lower == "signing cancelled; no output was published."
+        {
             Self::new(ERR_CANCELLED, message, true)
+        } else if lower == "field name already exists."
+            || lower == "group name already exists."
+            || (lower.starts_with("a field named ") && lower.ends_with(" already exists."))
+        {
+            Self::invalid_input(message)
         } else if lower.contains("no longer exists") || lower.contains("not found") {
             Self::not_found(message)
         } else {
@@ -127,5 +149,37 @@ impl From<AutoError> for pdfree_protocol::ErrorBody {
             retryable: value.retryable,
             details: value.details,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unrelated_existing_names_and_merge_cancellation_are_engine_errors() {
+        assert_eq!(
+            AutoError::engine_message(
+                "Imported form resource names conflict with existing forms; merge cancelled"
+            )
+            .code,
+            ERR_ENGINE_ERROR
+        );
+        assert_eq!(
+            AutoError::engine_message("Field name already exists.").code,
+            ERR_INVALID_INPUT
+        );
+    }
+
+    #[test]
+    fn known_output_conflicts_and_document_cancellation_keep_their_codes() {
+        assert_eq!(
+            AutoError::engine_message("A split output already exists; no files were created.").code,
+            ERR_OUTPUT_EXISTS
+        );
+        assert_eq!(
+            AutoError::engine_message("Field detection cancelled.").code,
+            ERR_CANCELLED
+        );
     }
 }

@@ -538,7 +538,7 @@ Exact v1 mutation/output result shapes:
 ```text
 MutationResult {
   revision, dirty, can_undo, can_redo, focus_page,
-  changed_pages: [page], operation_count
+  changed_pages: [page], operation_count, diagnostics: [Diagnostic]
 }
 OutputResult { path, bytes, action, revision, diagnostics: [Diagnostic] }
 SplitResult {
@@ -725,7 +725,7 @@ Expected: PASS. Then run `cargo test -p pdfree` to prove the GUI refactor did no
 - [ ] **Step 5: Commit**
 
 ```bash
-git add crates/pdfree-automation crates/pdfree/src
+git add Cargo.lock crates/pdfree/Cargo.toml crates/pdfree-automation crates/pdfree/src
 git commit -m "feat: automate detection signing and printing safely"
 ```
 

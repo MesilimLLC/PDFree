@@ -29,6 +29,7 @@
 - Failed IPC authentication must close the connection without echoing the token; test in Task 4.
 - A socket client disconnecting while work is queued must not block or panic the UI; test in Task 6.
 - Actions that launch native dialogs, alter files/settings, print, mutate the document, or resolve unsaved-change prompts must never be available in `control` mode; test in Tasks 3 and 6.
+- Safe view actions such as `zoom-in` and `zoom-out` must use a non-mutating UI path; they must not submit an edited form value as a side effect before changing the view.
 
 ---
 
@@ -36,6 +37,7 @@
 
 **Files:**
 - Modify: `crates/pdfree/Cargo.toml`
+- Modify: `crates/pdfree/src/main.rs` to register `agent_compat_tests`
 - Modify: `crates/pdfree/build.rs`
 - Modify: `scripts/check.ps1`
 - Modify: `scripts/check-linux.sh`
@@ -50,7 +52,7 @@ Important evidence from the pinned dependency: Slint's `mcp` feature starts no s
 
 - [ ] **Step 1: Write the failing static/compile contract tests**
 
-In `crates/pdfree/src/agent_compat_tests.rs`:
+Register `#[cfg(test)] mod agent_compat_tests;` in `crates/pdfree/src/main.rs`, then add the tests in `crates/pdfree/src/agent_compat_tests.rs`:
 
 ```rust
 #[test]
@@ -103,7 +105,7 @@ Expected: PASS. The compile proves Slint MCP dependencies resolve on the current
 - [ ] **Step 5: Commit**
 
 ```bash
-git add crates/pdfree/Cargo.toml crates/pdfree/build.rs scripts/check.ps1 scripts/check-linux.sh docs/agent/gui.md
+git add Cargo.lock crates/pdfree/Cargo.toml crates/pdfree/build.rs crates/pdfree/src/main.rs crates/pdfree/src/agent_compat_tests.rs scripts/check.ps1 scripts/check-linux.sh docs/agent/gui.md
 git commit -m "feat: enable opt-in Slint UI introspection"
 ```
 
@@ -230,7 +232,7 @@ select-all, thumbnails, up, view-continuous, view-facing, view-single,
 zoom-in, zoom-out
 ```
 
-Everything else among the 93 extracted root actions is `FullOnly`, including open/native dialogs, printing, saving/renaming, document/form/annotation mutations, extraction/split/merge/insert, recents/settings mutation, pending save/discard, close-document, destructive confirmations, and workflow entrypoints such as `form-toggle`/`form-detect` that can start significant work. In particular `form-close`, `form-first`, `form-next`, and `form-previous` are **not** safe actions: `crates/pdfree/src/forms.rs` calls `form_commit` for these paths, so they can mutate form values even though their names sound navigational. `caption-action` values (`drag`, `maximize`, `minimize`, `close`) are not part of this catalog.
+Everything else among the 93 extracted root actions is `FullOnly`, including open/native dialogs, printing, saving/renaming, document/form/annotation mutations, extraction/split/merge/insert, recents/settings mutation, pending save/discard, close-document, destructive confirmations, and workflow entrypoints such as `form-toggle`/`form-detect` that can start significant work. In particular `form-close`, `form-first`, `form-next`, and `form-previous` are **not** safe actions: `crates/pdfree/src/forms.rs` calls `form_commit` for these paths, so they can mutate form values even though their names sound navigational. Safe zoom actions must bypass that form-commit path. `caption-action` values (`drag`, `maximize`, `minimize`, `close`) are not part of this catalog.
 
 - [ ] **Step 1: Write the failing catalog coverage tests**
 
@@ -316,7 +318,7 @@ git commit -m "feat: classify GUI actions for agent control"
 
 The split between `validate_frame` and `execute_request` is required: socket workers can authenticate/authorize and construct responses, but only the UI thread owns `GuiControl`. Transport must use `validate_frame` and queue `Dispatch` requests; it must not call `handle_frame` on the socket worker. Notifications use `id=None`; they may dispatch work but produce no response.
 
-`GuiStateSnapshot` fields: `document_name`, `status`, `ready`, `loading`, `password_required`, `current_page_number`, `page_count`, `zoom_percent`, `reading_mode`, `dirty_document`, `file_busy`, `can_undo`, `can_redo`, `can_copy`, `can_annotate`, `can_assemble`, `can_form`, `can_edit_forms`, `form_mode`, `form_detecting`, `document_signed`, `search_visible`, `search_query`, `search_status`, `sidebar_visible`, `bookmarks_visible`, `page_tools_visible`, `annotation_list_visible`, `note_visible`, `note_placement`, `pending_open`, `pending_close`, `deck_visible`, `more_menu_visible`, `view_menu_visible`, `context_visible`, `page_text_visible`, `signature_visible`, `digital_visible`, `recents_enabled`, `dark_mode`, `reduced_motion`. Use `Option` only where the UI cannot know a value; otherwise plain booleans/integers/strings.
+`GuiStateSnapshot` fields: `document_name`, `status`, `ready`, `loading`, `password_required`, `current_page_number`, `page_count`, `zoom_percent`, `reading_mode`, `dirty_document`, `file_busy`, `can_undo`, `can_redo`, `can_copy`, `can_annotate`, `can_assemble`, `can_form`, `can_edit_forms`, `form_mode`, `form_detecting`, `document_signed`, `search_visible`, `search_status`, `sidebar_visible`, `bookmarks_visible`, `page_tools_visible`, `annotation_list_visible`, `note_visible`, `note_placement`, `pending_open`, `pending_close`, `deck_visible`, `more_menu_visible`, `view_menu_visible`, `context_visible`, `page_text_visible`, `signature_visible`, `digital_visible`, `recents_enabled`, `dark_mode`, `reduced_motion`. Do not expose `search_query`: it may contain copied document text. Use `Option` only where the UI cannot know a value; otherwise plain booleans/integers/strings.
 
 `GuiControl` trait:
 
@@ -504,7 +506,7 @@ git commit -m "feat: add opt-in local GUI control socket"
 - Test: `crates/pdfree/src/reader_tests.rs` or new UI test module
 
 **Interfaces:**
-- Consumes: `State::open`, `State::navigate`, `State::search`, generated `ui.invoke_action`, and AppWindow properties.
+- Consumes: `State::request_open` (preserves the existing unsaved-changes guard), `State::navigate`, `State::search`, generated `ui.invoke_action`, and AppWindow properties.
 - Produces:
   - `pub struct UiGuiControl` implementing `GuiControl`
   - `pub fn drain_ipc_jobs(ui: &AppWindow, state: &Rc<RefCell<State>>, receiver: &std::sync::mpsc::Receiver<GuiIpcJob>)`
@@ -629,7 +631,7 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add docs/agent/gui.md README.md docs/feature-matrix.md assets/agent/pdfree/SKILL.md scripts/package.ps1 scripts/package-linux.sh
+git add Cargo.lock docs/agent/gui.md README.md docs/feature-matrix.md assets/agent/pdfree/SKILL.md scripts/package.ps1 scripts/package-linux.sh crates/pdfree/src/agent_compat_tests.rs crates/pdfree/src/main.rs
 git commit -m "docs: document live GUI agent interfaces"
 ```
 

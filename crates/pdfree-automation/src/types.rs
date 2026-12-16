@@ -192,6 +192,8 @@ pub struct MutationResult {
     pub focus_page: Option<u32>,
     pub changed_pages: Vec<u32>,
     pub operation_count: usize,
+    #[serde(default)]
+    pub diagnostics: Vec<Diagnostic>,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
@@ -200,6 +202,8 @@ pub struct OutputResult {
     pub action: String,
     pub bytes: u64,
     pub revision: u64,
+    #[serde(default)]
+    pub diagnostics: Vec<Diagnostic>,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
@@ -207,6 +211,8 @@ pub struct SplitResult {
     pub directory: PathBuf,
     pub files: Vec<PathBuf>,
     pub revision: u64,
+    #[serde(default)]
+    pub diagnostics: Vec<Diagnostic>,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]

@@ -1168,7 +1168,8 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                     .unwrap_or_else(|| crate::editing::annotations(doc, page));
                 match result {
                     Ok((annotations, truncated, unsupported)) => {
-                        annotation_cache.insert(page, (annotations.clone(), truncated, unsupported));
+                        annotation_cache
+                            .insert(page, (annotations.clone(), truncated, unsupported));
                         emit(
                             &shared,
                             &events,

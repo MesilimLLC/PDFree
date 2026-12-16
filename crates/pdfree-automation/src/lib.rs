@@ -12,5 +12,5 @@ mod types;
 pub use error::*;
 pub use mutation::validate_new_output;
 pub use session::{AutomationSession, OpenOptions};
+pub(crate) use session::{SessionState, external_page, external_pages, file_size};
 pub use types::*;
-pub(crate) use session::{SessionState, document_info_result, external_page, external_pages, file_size};

@@ -6,6 +6,7 @@ use crate::{
     SearchHitResult, SearchResult, external_page, external_pages, file_size,
 };
 use pdf_engine::Event;
+use pdfree_protocol::FormValueWire;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use viewer_core::{Annotation, FormValue, LinkDestination};
@@ -39,6 +40,18 @@ fn link_destination(destination: &LinkDestination) -> LinkDestinationWire {
     }
 }
 
+fn form_value_wire(value: &FormValue, password: bool) -> FormValueWire {
+    if password {
+        return match value {
+            FormValue::Text(_) => FormValueWire::Text {
+                text: String::new(),
+            },
+            FormValue::Selection(_) => FormValueWire::Selection { values: vec![] },
+        };
+    }
+    FormValueWire::from(value)
+}
+
 fn page_selection_or_all(
     state: &crate::SessionState,
     pages: Option<&[usize]>,
@@ -51,6 +64,7 @@ fn page_selection_or_all(
 
 impl AutomationSession {
     pub fn text(&self, pages: &[usize]) -> Result<Vec<PageTextResult>, AutoError> {
+        let _request = self.lock_request()?;
         self.ensure_active()?;
         let state = self.lock_state()?;
         if !state.info.can_copy {
@@ -66,7 +80,7 @@ impl AutomationSession {
             self.inner.engine.text_pages(document, chunk.to_vec());
             let mut pending: HashSet<usize> = chunk.iter().copied().collect();
             let mut received = HashMap::new();
-            let deadline = self.deadline();
+            let deadline = self.deadline()?;
             while !pending.is_empty() {
                 match self.recv_event(deadline)? {
                     Event::Text {
@@ -81,7 +95,7 @@ impl AutomationSession {
                         operation: "text",
                         page: Some(page),
                         message,
-                    } if id == document && pending.contains(&page) => {
+                    } if id == document && pending.remove(&page) => {
                         return Err(AutoError::engine_message(message));
                     }
                     _ => {}
@@ -104,7 +118,6 @@ impl AutomationSession {
     }
 
     pub fn search(&self, query: &str, max_hits: usize) -> Result<SearchResult, AutoError> {
-        self.ensure_active()?;
         if query.is_empty() || query.len() > 512 || query.contains('\0') {
             return Err(AutoError::invalid_input(
                 "search query must contain 1-512 characters without NUL",
@@ -115,6 +128,8 @@ impl AutomationSession {
                 "max_hits must be in the range 1..=10000",
             ));
         }
+        let _request = self.lock_request()?;
+        self.ensure_active()?;
         let state = self.lock_state()?;
         if !state.info.can_copy {
             return Err(AutoError::permission_denied(
@@ -128,11 +143,9 @@ impl AutomationSession {
         let search = self.next_search();
         self.inner.engine.search(document, search, query);
         let mut hits = Vec::new();
-        let mut scanned_pages = 0;
-        let mut errors = 0;
         let mut truncated = false;
-        let deadline = self.deadline();
-        loop {
+        let deadline = self.deadline()?;
+        let (scanned_pages, errors) = loop {
             match self.recv_event(deadline)? {
                 Event::SearchPage {
                     document: id,
@@ -144,8 +157,6 @@ impl AutomationSession {
                     errors: event_errors,
                     ..
                 } if id == document && id_search == search => {
-                    scanned_pages = scanned;
-                    errors = event_errors;
                     truncated |= engine_truncated;
                     for hit in page_hits {
                         if hits.len() < max_hits {
@@ -158,18 +169,18 @@ impl AutomationSession {
                         }
                     }
                     if done {
-                        break;
+                        break (scanned, event_errors);
                     }
                     if hits.len() >= max_hits {
                         truncated = true;
                         let replacement = self.next_search();
                         self.inner.engine.search(document, replacement, "");
-                        break;
+                        break (scanned, event_errors);
                     }
                 }
                 _ => {}
             }
-        }
+        };
         let hit_count = hits.len();
         Ok(SearchResult {
             revision,
@@ -184,12 +195,13 @@ impl AutomationSession {
     }
 
     pub fn outlines(&self) -> Result<OutlinesResult, AutoError> {
+        let _request = self.lock_request()?;
         self.ensure_active()?;
         let state = self.lock_state()?;
         let revision = state.revision;
         let document = self.inner.document;
         self.inner.engine.outlines(document, revision);
-        let deadline = self.deadline();
+        let deadline = self.deadline()?;
         loop {
             match self.recv_event(deadline)? {
                 Event::Outlines {
@@ -223,6 +235,7 @@ impl AutomationSession {
     }
 
     pub fn links(&self, pages: Option<&[usize]>) -> Result<LinksResult, AutoError> {
+        let _request = self.lock_request()?;
         self.ensure_active()?;
         let state = self.lock_state()?;
         let internal = page_selection_or_all(&state, pages)?;
@@ -235,7 +248,7 @@ impl AutomationSession {
                 .links_pages(document, revision, chunk.to_vec());
             let mut pending: HashSet<usize> = chunk.iter().copied().collect();
             let mut received = HashMap::new();
-            let deadline = self.deadline();
+            let deadline = self.deadline()?;
             while !pending.is_empty() {
                 match self.recv_event(deadline)? {
                     Event::Links {
@@ -293,6 +306,7 @@ impl AutomationSession {
     }
 
     pub fn annotations(&self, pages: Option<&[usize]>) -> Result<AnnotationsResult, AutoError> {
+        let _request = self.lock_request()?;
         self.ensure_active()?;
         let state = self.lock_state()?;
         let internal = page_selection_or_all(&state, pages)?;
@@ -306,7 +320,7 @@ impl AutomationSession {
                 .annotation_pages(document, revision, chunk.to_vec());
             let mut pending: HashSet<usize> = chunk.iter().copied().collect();
             let mut received = HashMap::new();
-            let deadline = self.deadline();
+            let deadline = self.deadline()?;
             while !pending.is_empty() {
                 match self.recv_event(deadline)? {
                     Event::Annotations {
@@ -374,7 +388,7 @@ impl AutomationSession {
                         operation: "annotations",
                         page: Some(page),
                         message,
-                    } if id == document && pending.contains(&page) => {
+                    } if id == document && pending.remove(&page) => {
                         return Err(AutoError::engine_message(message));
                     }
                     _ => {}
@@ -394,6 +408,7 @@ impl AutomationSession {
     }
 
     pub fn forms(&self) -> Result<FormsResult, AutoError> {
+        let _request = self.lock_request()?;
         self.ensure_active()?;
         let state = self.lock_state()?;
         let revision = state.revision;
@@ -406,7 +421,7 @@ impl AutomationSession {
                 .engine
                 .form_pages(document, revision, chunk.to_vec());
             let mut pending: HashSet<usize> = chunk.iter().copied().collect();
-            let deadline = self.deadline();
+            let deadline = self.deadline()?;
             while !pending.is_empty() {
                 match self.recv_event(deadline)? {
                     Event::Forms {
@@ -436,7 +451,7 @@ impl AutomationSession {
                                 review: field.spec.review,
                                 date_format: field.spec.date_format.clone(),
                                 decimals: field.spec.decimals,
-                                value: FormValueWire::from(&field.value),
+                                value: form_value_wire(&field.value, field.password),
                                 export_values: field.export_values.clone(),
                                 export_value: field.export_value.clone(),
                                 editable: field.editable,
@@ -459,7 +474,7 @@ impl AutomationSession {
                         operation: "forms",
                         page: Some(page),
                         message,
-                    } if id == document && pending.contains(&page) => {
+                    } if id == document && pending.remove(&page) => {
                         return Err(AutoError::engine_message(message));
                     }
                     _ => {}
@@ -476,13 +491,14 @@ impl AutomationSession {
         rotation: u16,
         output: &Path,
     ) -> Result<RenderResult, AutoError> {
-        self.ensure_active()?;
         if !scale.is_finite() || scale <= 0.0 || scale > 16.0 {
             return Err(AutoError::invalid_input(
                 "render scale must be finite and in the range (0, 16]",
             ));
         }
         validate_new_output(output, "png")?;
+        let _request = self.lock_request()?;
+        self.ensure_active()?;
         let state = self.lock_state()?;
         let internal = external_page(&state, page)?;
         let revision = state.revision;
@@ -500,7 +516,7 @@ impl AutomationSession {
         ) {
             return Err(AutoError::busy("PDF engine is busy"));
         }
-        let deadline = self.deadline();
+        let deadline = self.deadline()?;
         let pixels = loop {
             match self.recv_event(deadline)? {
                 Event::PageRaster {
@@ -525,10 +541,7 @@ impl AutomationSession {
             .open(output)
             .map_err(|error| {
                 if error.kind() == std::io::ErrorKind::AlreadyExists {
-                    AutoError::output_exists(format!(
-                        "output already exists: {}",
-                        output.display()
-                    ))
+                    AutoError::output_exists(format!("output already exists: {}", output.display()))
                 } else {
                     AutoError::engine(format!(
                         "could not create PNG output {}: {error}",
@@ -541,7 +554,9 @@ impl AutomationSession {
             encoder.set_color(png::ColorType::Rgba);
             encoder.set_depth(png::BitDepth::Eight);
             let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
-            writer.write_image_data(&pixels.rgba).map_err(|e| e.to_string())
+            writer
+                .write_image_data(&pixels.rgba)
+                .map_err(|e| e.to_string())
         })();
         if let Err(message) = write_result {
             let _ = std::fs::remove_file(output);
@@ -560,5 +575,26 @@ impl AutomationSession {
             rotation,
             bytes: file_size(output),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn password_form_values_are_redacted() {
+        assert_eq!(
+            form_value_wire(&FormValue::Text("secret".into()), true),
+            FormValueWire::Text {
+                text: String::new(),
+            }
+        );
+        assert_eq!(
+            form_value_wire(&FormValue::Text("ordinary".into()), false),
+            FormValueWire::Text {
+                text: "ordinary".into(),
+            }
+        );
     }
 }

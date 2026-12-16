@@ -394,6 +394,11 @@ pub(crate) fn mutate(doc: &mut PdfDocument, command: &EditCommand) -> Result<usi
             insert(doc, paths, *at)?;
             Ok(*at)
         }
+        EditCommand::Append { paths } => {
+            let at = info.pages;
+            insert(doc, paths, at)?;
+            Ok(at)
+        }
         EditCommand::Undo | EditCommand::Redo => {
             Err("History commands must use the coordinator journal".into())
         }
@@ -1058,6 +1063,57 @@ pub(crate) fn split(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn append_commands_use_the_page_count_after_prior_batch_commands() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "pdfree-append-test-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        let first = directory.join("first.pdf");
+        let second = directory.join("second.pdf");
+
+        for (path, bounds) in [(&first, (300.0, 400.0)), (&second, (500.0, 600.0))] {
+            let mut source = PdfDocument::new();
+            source.new_page(bounds).unwrap();
+            let mut bytes = Vec::new();
+            source
+                .write_to_with_options(&mut bytes, files::options())
+                .unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+
+        let mut target = PdfDocument::new();
+        target.new_page((100.0, 200.0)).unwrap();
+        mutate(
+            &mut target,
+            &EditCommand::Batch(vec![
+                EditCommand::Append {
+                    paths: vec![first.clone()],
+                },
+                EditCommand::Append {
+                    paths: vec![second.clone()],
+                },
+            ]),
+        )
+        .unwrap();
+
+        assert_eq!(target.page_count().unwrap(), 3);
+        assert_eq!(
+            target.load_page(1).unwrap().bounds().unwrap().width(),
+            300.0
+        );
+        assert_eq!(
+            target.load_page(2).unwrap().bounds().unwrap().width(),
+            500.0
+        );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn resource_names_are_not_actions_but_annotation_action_chains_are_validated() {

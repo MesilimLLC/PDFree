@@ -412,7 +412,7 @@ impl EditOp {
                 FieldSpec::try_from(spec.clone())?;
             }
             Self::RotatePages { pages, degrees } => {
-                if pages.is_empty() || pages.iter().any(|page| *page == 0) {
+                if pages.is_empty() || pages.contains(&0) {
                     return Err(ProtocolError::invalid_input(
                         "rotate_pages requires positive 1-based page numbers",
                     ));
@@ -428,7 +428,7 @@ impl EditOp {
                 positive_page(*to, "move_page destination")?;
             }
             Self::DeletePages { pages } => {
-                if pages.is_empty() || pages.iter().any(|page| *page == 0) {
+                if pages.is_empty() || pages.contains(&0) {
                     return Err(ProtocolError::invalid_input(
                         "delete_pages requires positive 1-based page numbers",
                     ));

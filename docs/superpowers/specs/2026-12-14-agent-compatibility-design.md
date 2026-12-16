@@ -160,7 +160,7 @@ Policy flags:
 - `--allow-print`: register `pdfree_print`.
 - default mode allows query tools plus new-output mutations (`apply_ops`, undo/redo, save-as, extract, split, detect-forms, render), because their target paths are explicit and prevalidated.
 
-Tool metadata uses accurate MCP annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint=false`). Long operations are implemented with the MCP tasks extension when the client advertises task capability; clients without that capability receive ordinary synchronous tool calls. Cancellation is cooperative: cancellation stops further automation work and closes that session's engine; already-running native MuPDF calls are allowed to finish internally, matching existing PDFree cancellation semantics.
+Tool metadata uses accurate MCP annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint=false`). Long operations are implemented with the MCP tasks extension when the client advertises task capability; clients without that capability receive ordinary synchronous tool calls. Cancellation is cooperative: cancellation stops further automation work and closes that session's engine; already-running native MuPDF calls are allowed to finish internally. Output publication must be coordinated with cancellation: if cancellation wins the publication gate, no output is published; if publication wins, return the committed output path rather than reporting cancellation. A caller timeout with an unresolved outcome makes the session recovery-required and must not promise that retrying is safe.
 
 The server exposes resources for agent onboarding:
 

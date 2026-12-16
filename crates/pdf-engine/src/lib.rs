@@ -77,6 +77,9 @@ pub enum EditCommand {
         paths: Vec<PathBuf>,
         at: usize,
     },
+    Append {
+        paths: Vec<PathBuf>,
+    },
     Blank {
         at: usize,
     },

@@ -160,8 +160,7 @@ fn open_web_link(url: &str) -> Result<(), String> {
     let mut child = std::process::Command::new("xdg-open")
         .arg(url)
         .spawn()
-        .map_err(|error| format!("Could not open the web link with xdg-open: {error}"))
-        ?;
+        .map_err(|error| format!("Could not open the web link with xdg-open: {error}"))?;
     // Reap the launcher off the UI thread so it cannot become a zombie.
     std::thread::spawn(move || {
         let _ = child.wait();

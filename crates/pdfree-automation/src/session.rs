@@ -8,11 +8,46 @@ use std::time::{Duration, Instant};
 
 static DOCUMENT_IDS: AtomicU64 = AtomicU64::new(1);
 
-#[derive(Clone, Debug)]
+fn deadline_after(timeout: Duration) -> Result<Instant, AutoError> {
+    Instant::now()
+        .checked_add(timeout)
+        .ok_or_else(|| AutoError::invalid_input("timeout is too large"))
+}
+
+fn dispose_engine_async(engine: Engine) {
+    let engine = Arc::new(Mutex::new(Some(engine)));
+    let cleanup = Arc::clone(&engine);
+    let worker = std::thread::Builder::new()
+        .name("pdfree-engine-cleanup".into())
+        .spawn(move || {
+            let engine = cleanup.lock().ok().and_then(|mut engine| engine.take());
+            drop(engine);
+        });
+    if worker.is_ok() {
+        drop(engine);
+    } else {
+        // Preserve the nonblocking timeout contract if the OS cannot start a
+        // cleanup thread; dropping Engine here could join an uninterruptible load.
+        std::mem::forget(engine);
+    }
+}
+
+#[derive(Clone)]
 pub struct OpenOptions {
     pub path: PathBuf,
     pub password: Option<String>,
     pub timeout: Duration,
+}
+
+impl std::fmt::Debug for OpenOptions {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("OpenOptions")
+            .field("path", &self.path)
+            .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
+            .field("timeout", &self.timeout)
+            .finish()
+    }
 }
 
 pub(crate) struct SessionState {
@@ -28,7 +63,9 @@ pub(crate) struct SessionInner {
     pub engine: Engine,
     pub events: Receiver<Event>,
     pub state: Mutex<SessionState>,
+    pub request: Mutex<()>,
     pub cancelled: AtomicBool,
+    pub outcome_unknown: AtomicBool,
     pub document: u64,
     pub generation: AtomicU64,
     pub operation: AtomicU64,
@@ -46,6 +83,7 @@ impl AutomationSession {
         if options.timeout.is_zero() {
             return Err(AutoError::invalid_input("timeout must be non-zero"));
         }
+        let deadline = deadline_after(options.timeout)?;
         let path = std::fs::canonicalize(&options.path).map_err(|error| {
             AutoError::invalid_input(format!(
                 "Input PDF {} is unavailable: {error}",
@@ -60,26 +98,31 @@ impl AutomationSession {
         let document = DOCUMENT_IDS.fetch_add(1, Ordering::Relaxed);
         let generation = 1;
         engine.open_with_password(document, generation, path.clone(), options.password);
-        let deadline = Instant::now() + options.timeout;
         let info = loop {
-            let event = receive_event(&events, document, deadline, &AtomicBool::new(false))?;
+            let event = match receive_event(&events, document, deadline, &AtomicBool::new(false)) {
+                Ok(event) => event,
+                Err(error) => {
+                    dispose_engine_async(engine);
+                    return Err(error);
+                }
+            };
             match event {
                 Event::Opened {
-                    document: id,
-                    info,
-                    ..
+                    document: id, info, ..
                 } if id == document => break info,
                 Event::Error {
                     document: id,
                     error,
                 } if id == document => {
-                    return Err(match error {
+                    let error = match error {
                         EngineError::PasswordRequired => AutoError::password_required(),
                         EngineError::PasswordRejected => AutoError::password_rejected(),
                         EngineError::InvalidDocument(message) | EngineError::Render(message) => {
                             AutoError::engine_message(message)
                         }
-                    });
+                    };
+                    dispose_engine_async(engine);
+                    return Err(error);
                 }
                 _ => {}
             }
@@ -96,7 +139,9 @@ impl AutomationSession {
                     can_undo: false,
                     can_redo: false,
                 }),
+                request: Mutex::new(()),
                 cancelled: AtomicBool::new(false),
+                outcome_unknown: AtomicBool::new(false),
                 document,
                 generation: AtomicU64::new(generation),
                 operation: AtomicU64::new(1),
@@ -144,12 +189,34 @@ impl AutomationSession {
         })
     }
 
+    pub(crate) fn lock_request(&self) -> Result<MutexGuard<'_, ()>, AutoError> {
+        self.inner.request.lock().map_err(|_| {
+            AutoError::engine("automation request queue is unavailable after a prior panic")
+        })
+    }
+
     pub(crate) fn ensure_active(&self) -> Result<(), AutoError> {
         if self.is_cancelled() {
             Err(AutoError::cancelled())
+        } else if self.inner.outcome_unknown.load(Ordering::Acquire) {
+            Err(AutoError::new(
+                pdfree_protocol::ERR_STALE_REVISION,
+                "A prior operation's outcome is unknown; close and reopen the document before continuing.",
+                false,
+            ))
         } else {
             Ok(())
         }
+    }
+
+    pub(crate) fn outcome_unknown_error(&self, mut error: AutoError, operation: &str) -> AutoError {
+        self.inner.outcome_unknown.store(true, Ordering::Release);
+        error.retryable = false;
+        error.message = format!(
+            "{}; the {operation} outcome is unknown. Close and reopen the document before retrying.",
+            error.message
+        );
+        error
     }
 
     pub(crate) fn next_operation(&self) -> u64 {
@@ -173,14 +240,23 @@ impl AutomationSession {
         )
     }
 
-    pub(crate) fn deadline(&self) -> Instant {
-        Instant::now() + self.inner.timeout
+    pub(crate) fn deadline(&self) -> Result<Instant, AutoError> {
+        deadline_after(self.inner.timeout)
     }
 
-    pub(crate) fn wait_file_done(&self, operation: u64) -> Result<(PathBuf, FileAction), AutoError> {
-        let deadline = self.deadline();
+    pub(crate) fn wait_file_done(
+        &self,
+        operation: u64,
+    ) -> Result<(PathBuf, FileAction), AutoError> {
+        let deadline = self.deadline()?;
         loop {
-            match self.recv_event(deadline)? {
+            let event = match self.recv_event(deadline) {
+                Ok(event) => event,
+                Err(error) => {
+                    return Err(self.outcome_unknown_error(error, "file operation"));
+                }
+            };
+            match event {
                 Event::FileDone {
                     document,
                     operation: id,
@@ -194,6 +270,16 @@ impl AutomationSession {
                     operation: id,
                     message,
                 } if document == self.inner.document && id == operation => {
+                    let lower = message.to_ascii_lowercase();
+                    if lower.contains("recovery copy")
+                        || lower.contains("rollback failed")
+                        || lower.contains("file is at")
+                    {
+                        return Err(self.outcome_unknown_error(
+                            AutoError::engine_message(message),
+                            "file operation",
+                        ));
+                    }
                     return Err(AutoError::engine_message(message));
                 }
                 _ => {}
@@ -278,5 +364,72 @@ pub(crate) fn external_pages(
 }
 
 pub(crate) fn file_size(path: &std::path::Path) -> u64 {
-    std::fs::metadata(path).map(|metadata| metadata.len()).unwrap_or(0)
+    std::fs::metadata(path)
+        .map(|metadata| metadata.len())
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    #[test]
+    fn timeout_overflow_is_reported_as_invalid_input() {
+        let error = deadline_after(Duration::MAX).unwrap_err();
+        assert_eq!(error.code, pdfree_protocol::ERR_INVALID_INPUT);
+    }
+
+    #[test]
+    fn open_options_debug_redacts_the_password() {
+        let options = OpenOptions {
+            path: PathBuf::from("document.pdf"),
+            password: Some("sensitive-password".into()),
+            timeout: Duration::from_secs(1),
+        };
+
+        let debug = format!("{options:?}");
+        assert!(!debug.contains("sensitive-password"));
+        assert!(debug.contains("[REDACTED]"));
+    }
+
+    fn open_session() -> AutomationSession {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/blank.pdf");
+        AutomationSession::open(OpenOptions {
+            path,
+            password: None,
+            timeout: Duration::from_secs(5),
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn cloned_sessions_serialize_engine_event_requests() {
+        let session = open_session();
+        let request = session.lock_request().unwrap();
+        let clone = session.clone();
+        let (started, wait_started) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let _request = clone.lock_request().unwrap();
+            started.send(()).unwrap();
+        });
+
+        assert!(
+            wait_started
+                .recv_timeout(Duration::from_millis(50))
+                .is_err()
+        );
+        drop(request);
+        wait_started.recv_timeout(Duration::from_secs(1)).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn an_unknown_edit_outcome_disables_further_requests() {
+        let session = open_session();
+        session.inner.outcome_unknown.store(true, Ordering::Release);
+
+        let error = session.info().unwrap_err();
+        assert_eq!(error.code, pdfree_protocol::ERR_STALE_REVISION);
+    }
 }
