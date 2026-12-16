@@ -26,7 +26,9 @@ fn sample_with(scanned: bool, suffix: &str, content: &str) -> PathBuf {
     let mut doc = PdfDocument::new();
     doc.new_page((400., 300.)).unwrap();
     let font = doc
-        .new_object_from_str("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+        .new_object_from_str(
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+        )
         .unwrap();
     let font = doc.add_object(&font).unwrap();
     let mut fonts = doc.new_dict().unwrap();
@@ -285,7 +287,7 @@ fn spanish_scanned_form_finds_spanish_fields() {
                         if is_name {
                             label == "nombre"
                         } else {
-                            label.ends_with("fono")
+                            label.starts_with("tel") && label.ends_with("fono")
                         }
                     })
                     .unwrap_or_else(|| panic!("missing Spanish field: {fields:?}"));
@@ -321,7 +323,9 @@ fn three_page_form() -> PathBuf {
 fn pages_form(pages: usize) -> PathBuf {
     let mut doc = PdfDocument::new();
     let font = doc
-        .new_object_from_str("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+        .new_object_from_str(
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+        )
         .unwrap();
     let font = doc.add_object(&font).unwrap();
     for index in 0..pages {
