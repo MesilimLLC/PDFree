@@ -1476,8 +1476,10 @@ pub(crate) fn apply(doc: &mut PdfDocument, edit: &FormEdit) -> Result<usize> {
             Ok(spec.page)
         }
         FormEdit::Delete(id) => {
-            let page = delete_field(doc, *id)?;
-            regenerate(doc)?;
+            let (page, regenerate_needed) = delete_field(doc, *id)?;
+            if regenerate_needed {
+                regenerate(doc)?;
+            }
             Ok(page)
         }
         FormEdit::DeleteMany(ids) => {
@@ -1493,17 +1495,25 @@ pub(crate) fn apply(doc: &mut PdfDocument, edit: &FormEdit) -> Result<usize> {
             }
             // One command deletes the whole selection, so it is one undo step.
             let mut page = 0;
+            let mut regenerate_needed = false;
             for id in ids {
-                page = delete_field(doc, id)?;
+                let (deleted_page, needs_regeneration) = delete_field(doc, id)?;
+                page = deleted_page;
+                regenerate_needed |= needs_regeneration;
             }
             // One regeneration for the whole batch, not one per field.
-            regenerate(doc)?;
+            if regenerate_needed {
+                regenerate(doc)?;
+            }
             Ok(page)
         }
     }
 }
 
-fn delete_field(doc: &mut PdfDocument, id: FieldRef) -> Result<usize> {
+/// Delete one authorable field. Return its page and whether the remaining
+/// widgets need an appearance refresh. A visual signature is only an
+/// annotation with appearance streams, so deleting it skips that pass.
+fn delete_field(doc: &mut PdfDocument, id: FieldRef) -> Result<(usize, bool)> {
     let f = locate(doc, id)?;
     if !f.authorable {
         return Err("Only simple editable fields can be deleted.".into());
@@ -1544,11 +1554,11 @@ fn delete_field(doc: &mut PdfDocument, id: FieldRef) -> Result<usize> {
             remove_root_field(doc, id.field)?;
         }
         crate::visual_signatures::delete(doc, &f)?;
-        return Ok(f.spec.page);
+        return Ok((f.spec.page, true));
     }
     if f.spec.kind == FieldKind::VisualSignature {
         crate::visual_signatures::delete(doc, &f)?;
-        return Ok(f.spec.page);
+        return Ok((f.spec.page, false));
     }
     let mut form = font_resources(doc)?;
     let mut fields = form
@@ -1586,7 +1596,7 @@ fn delete_field(doc: &mut PdfDocument, id: FieldRef) -> Result<usize> {
         }
     }
     p.dict_put("Annots", annots).map_err(err)?;
-    Ok(f.spec.page)
+    Ok((f.spec.page, true))
 }
 fn appearances(doc: &PdfDocument, id: FieldRef) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
     let widget = doc.new_indirect(id.widget, 0).map_err(err)?;

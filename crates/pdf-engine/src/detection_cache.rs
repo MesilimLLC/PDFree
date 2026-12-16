@@ -270,6 +270,98 @@ impl DiskCache {
     }
 }
 
+#[cfg(windows)]
+mod windows_private {
+    use std::mem::size_of;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE};
+    use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SetNamedSecurityInfoW};
+    use windows_sys::Win32::Security::{
+        ACCESS_ALLOWED_ACE, ACL, ACL_REVISION, AddAccessAllowedAceEx, CONTAINER_INHERIT_ACE,
+        DACL_SECURITY_INFORMATION, GetLengthSid, GetTokenInformation, InitializeAcl,
+        OBJECT_INHERIT_ACE, PROTECTED_DACL_SECURITY_INFORMATION, TOKEN_QUERY, TOKEN_USER,
+        TokenUser,
+    };
+    use windows_sys::Win32::Storage::FileSystem::FILE_ALL_ACCESS;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    /// Replace the object's DACL with one entry for the current user, so
+    /// other local accounts cannot read cached document metadata. A directory
+    /// gets an inheritable entry; a file gets an explicit entry.
+    pub(super) fn protect(path: &Path, directory: bool) -> std::io::Result<()> {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let result = protect_with_token(path, directory, token);
+        unsafe {
+            CloseHandle(token);
+        }
+        result
+    }
+
+    fn protect_with_token(path: &Path, directory: bool, token: HANDLE) -> std::io::Result<()> {
+        let mut length = 0u32;
+        unsafe {
+            GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut length);
+        }
+        if length == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut info = vec![0u64; length.div_ceil(8) as usize];
+        if unsafe {
+            GetTokenInformation(
+                token,
+                TokenUser,
+                info.as_mut_ptr().cast(),
+                length,
+                &mut length,
+            )
+        } == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        let user = unsafe { &*info.as_ptr().cast::<TOKEN_USER>() };
+        let sid = user.User.Sid;
+        let sid_length = unsafe { GetLengthSid(sid) } as usize;
+        if sid_length == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let acl_length =
+            size_of::<ACL>() + size_of::<ACCESS_ALLOWED_ACE>() - size_of::<u32>() + sid_length;
+        let mut acl_storage = vec![0u64; acl_length.div_ceil(8)];
+        let acl = acl_storage.as_mut_ptr().cast::<ACL>();
+        if unsafe { InitializeAcl(acl, acl_length as u32, ACL_REVISION) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let flags = if directory {
+            CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE
+        } else {
+            0
+        };
+        if unsafe { AddAccessAllowedAceEx(acl, ACL_REVISION, flags, FILE_ALL_ACCESS, sid) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let code = unsafe {
+            SetNamedSecurityInfoW(
+                wide.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                acl,
+                std::ptr::null(),
+            )
+        };
+        if code != ERROR_SUCCESS {
+            return Err(std::io::Error::from_raw_os_error(code as i32));
+        }
+        Ok(())
+    }
+}
+
 fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     fs::create_dir_all(dir)?;
     #[cfg(unix)]
@@ -281,6 +373,8 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
             let _ = fs::set_permissions(dir, permissions);
         }
     }
+    #[cfg(windows)]
+    windows_private::protect(dir, true)?;
     Ok(())
 }
 
@@ -296,7 +390,13 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     file.write_all(bytes)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    fs::write(path, bytes)?;
+    windows_private::protect(path, false)
+}
+
+#[cfg(not(any(unix, windows)))]
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     fs::write(path, bytes)
 }
