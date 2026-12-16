@@ -6105,11 +6105,11 @@ fn form_language_and_local_number_formats_are_wired() {
     assert_eq!(ui.get_form_number_format(), "1.234,56");
     assert_eq!(ui.get_form_currency(), "Sin moneda");
     let labels = ui.get_form_kind_filter_labels();
-    assert_eq!(labels.row_data(0).unwrap().as_str(), "Todos los tipos (0)");
+    assert_eq!(labels.row_data(0).unwrap().as_str(), "Todos los tipos");
     assert_eq!(labels.row_data(1).unwrap().as_str(), "Texto (0)");
     assert_eq!(
         labels.row_data(labels.row_count() - 1).unwrap().as_str(),
-        "Todas las firmas (0)"
+        "Todas las firmas"
     );
 
     state.open(&ui, fixture("blank.pdf"));
@@ -8078,9 +8078,9 @@ fn field_browser_searches_filters_groups_and_zooms_to_a_field() {
             && u.get_form_browser_summary() == "3 fields"
     });
 
-    // The Type list counts every field in the catalog.
+    // Only the per-kind labels carry counts; the aggregates stay bare.
     let labels = ui.get_form_kind_filter_labels();
-    assert_eq!(labels.row_data(0).unwrap().as_str(), "All types (3)");
+    assert_eq!(labels.row_data(0).unwrap().as_str(), "All types");
     assert_eq!(labels.row_data(1).unwrap().as_str(), "Text (3)");
 
     // The list opens grouped by section, so related fields stay together.
@@ -8354,7 +8354,7 @@ fn field_browser_searches_filters_groups_and_zooms_to_a_field() {
         let labels = u.get_form_kind_filter_labels();
         labels
             .row_data(labels.row_count() - 1)
-            .is_some_and(|label| label.as_str() == "All signatures (2)")
+            .is_some_and(|label| label.as_str() == "All signatures")
             && labels
                 .row_data(text_filter)
                 .is_some_and(|label| label.as_str() == "Text (3)")
@@ -8396,7 +8396,7 @@ fn field_browser_searches_filters_groups_and_zooms_to_a_field() {
     );
     assert_eq!(
         labels.row_data(labels.row_count() - 1).unwrap().as_str(),
-        "All signatures (2)"
+        "All signatures"
     );
 
     // The filtered row opens the visual signature action before signing.
