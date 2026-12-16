@@ -315,6 +315,7 @@ fn rename_is_real_and_conflicts_never_overwrite_or_lose_source() {
             .any(|entry| entry.unwrap().file_name() == "NEW NAME.PDF")
     );
     assert!(engine.rename(1, 21, "CON.pdf".into()));
+    #[cfg(not(target_os = "linux"))]
     assert!(matches!(
         wait(&engine, |e| matches!(
             e,
@@ -322,6 +323,17 @@ fn rename_is_real_and_conflicts_never_overwrite_or_lose_source() {
         )),
         Event::FileError { .. }
     ));
+    #[cfg(target_os = "linux")]
+    {
+        assert!(matches!(
+            wait(&engine, |e| matches!(
+                e,
+                Event::FileDone { operation: 21, .. }
+            )),
+            Event::FileDone { .. }
+        ));
+        assert!(dir.join("CON.pdf").exists());
+    }
     assert!(engine.save_as(1, 3, occupied.clone(), vec![]));
     assert!(matches!(
         wait(&engine, |e| matches!(
@@ -455,6 +467,40 @@ fn print_copy_needs_only_print_permission() {
         }
     ));
     assert!(target.exists());
+    #[cfg(target_os = "linux")]
+    {
+        let source_doc = mupdf::pdf::PdfDocument::try_from(
+            mupdf::Document::open(source.to_str().unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            source_doc
+                .trailer()
+                .unwrap()
+                .get_dict("Encrypt")
+                .unwrap()
+                .is_some(),
+            "fixture should be encrypted"
+        );
+        drop(source_doc);
+        let printed = mupdf::pdf::PdfDocument::try_from(
+            mupdf::Document::open(target.to_str().unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            printed
+                .trailer()
+                .unwrap()
+                .get_dict("Encrypt")
+                .unwrap()
+                .is_none(),
+            "CUPS print copy should not retain PDF encryption"
+        );
+        assert!(
+            !printed.needs_password().unwrap(),
+            "CUPS print copy should not need a password"
+        );
+    }
     let extract_target = dir.join("extract.pdf");
     assert!(engine.extract(1, 0, 2, extract_target.clone(), vec![0]));
     assert!(matches!(

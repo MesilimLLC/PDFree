@@ -34,6 +34,13 @@ pub const NATIVE_STORE_LIMIT_MIB: usize = 256;
 /// Maximum fields accepted by one ConfirmAll or DeleteMany edit.
 pub const MAX_FORM_BATCH_FIELDS: usize = constants::MAX_SHEET_FIELDS;
 
+/// Maximum active form pages in the reader layout.
+pub const MAX_ACTIVE_FORM_PAGES: usize = constants::MAX_ACTIVE_FORM_PAGES;
+
+/// Maximum form pages accepted by one page request. This leaves room for a
+/// pending browser target and the review page beside the active layout.
+pub const MAX_FORM_PAGES: usize = constants::MAX_FORM_PAGES;
+
 #[derive(Clone, Debug)]
 pub struct DocumentInfo {
     pub can_form: bool,
@@ -225,8 +232,10 @@ pub enum Event {
         /// False when a page could not be read, so `count` and `catalog` are
         /// only a lower bound.
         complete: bool,
-        /// Pages whose geometry was read successfully. Used to keep stale
-        /// catalog entries only for pages a partial scan could not see.
+        /// True when the field catalog exceeded its bounded size.
+        truncated: bool,
+        /// Pages whose complete field list is represented in `catalog`.
+        /// Catalog entries from other pages are only partial.
         pages: Vec<usize>,
     },
     /// Every fillable field of the document, for the values file.

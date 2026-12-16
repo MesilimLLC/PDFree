@@ -2,9 +2,10 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'pr/**']
   pull_request:
-    branches: [main]
+    branches: [main, 'pr/**', 'freebuff/**']
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -13,15 +14,16 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUSTBACKTRACE: 1
-  MUPDF_MSVC_PLATFORM_TOOLSET: v145
-  CARGO_BUILD_JOBS: 1
-  LIBCLANG_PATH: ${{ github.workspace }}\.tools\python\clang\native
-  BINDGEN_EXTRA_CLANG_ARGS: '-include "${{ github.workspace }}\scripts\msvc-bindgen.h"'
-  PDFREE_OCR_DIR: ${{ github.workspace }}\.tools\forms\ocr
 
 jobs:
   test:
     runs-on: windows-latest
+    env:
+      MUPDF_MSVC_PLATFORM_TOOLSET: v145
+      CARGO_BUILD_JOBS: 1
+      LIBCLANG_PATH: ${{ github.workspace }}\.tools\python\clang\native
+      BINDGEN_EXTRA_CLANG_ARGS: '-include "${{ github.workspace }}\scripts\msvc-bindgen.h"'
+      PDFREE_OCR_DIR: ${{ github.workspace }}\.tools\forms\ocr
 
     steps:
       - name: Checkout repository
@@ -81,6 +83,97 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run cargo test
+        env:
+          SLINT_EMIT_DEBUG_INFO: '1'
         run: |
           & cargo test --workspace --locked
           exit $LASTEXITCODE
+
+  linux-ubuntu:
+    name: Linux compatibility (Ubuntu 24.04)
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_BUILD_JOBS: 2
+      BINDGEN_EXTRA_CLANG_ARGS: -include stddef.h
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Install native, OCR, print, and packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang cmake libclang-dev pkg-config \
+            libfontconfig1-dev libfreetype-dev libx11-dev libx11-xcb-dev libxcursor-dev \
+            libxi-dev libxrandr-dev libxext-dev libxrender-dev libxcb-render0-dev \
+            libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libegl1-mesa-dev libgl-dev libdbus-1-dev libssl-dev \
+            tesseract-ocr tesseract-ocr-eng cups-client xdg-utils xdg-desktop-portal \
+            desktop-file-utils openssl
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.97.1
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run Linux checks
+        run: bash scripts/check-linux.sh
+
+      - name: Build and install Ubuntu package
+        run: |
+          bash scripts/package-linux.sh ubuntu24.04
+          package=$(find dist -name 'PDFree-*-linux-ubuntu24.04-x86_64.deb' -print -quit)
+          test -n "$package"
+          desktop-file-validate assets/pdfree.desktop
+          sudo apt-get install -y "./$package"
+          test -x /usr/bin/pdfree
+          dpkg-deb --info "$package"
+
+  linux-debian:
+    name: Linux compatibility (Debian 13)
+    runs-on: ubuntu-24.04
+    container: debian:13
+    env:
+      CARGO_BUILD_JOBS: 2
+      BINDGEN_EXTRA_CLANG_ARGS: -include stddef.h
+    steps:
+      - name: Install checkout prerequisites
+        run: |
+          apt-get update
+          apt-get install -y ca-certificates git
+
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Install tools and native, OCR, print, and packaging dependencies
+        run: |
+          apt-get install -y curl python3 build-essential clang cmake \
+            libclang-dev pkg-config libfontconfig1-dev libfreetype-dev libx11-dev \
+            libx11-xcb-dev libxcursor-dev libxi-dev libxrandr-dev libxext-dev libxrender-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev \
+            libxkbcommon-x11-dev libwayland-dev libegl1-mesa-dev libgl-dev libdbus-1-dev \
+            libssl-dev tesseract-ocr tesseract-ocr-eng cups-client xdg-utils \
+            xdg-desktop-portal desktop-file-utils openssl
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.97.1
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run Linux checks
+        run: bash scripts/check-linux.sh
+
+      - name: Build and install Debian package
+        run: |
+          bash scripts/package-linux.sh debian13
+          package=$(find dist -name 'PDFree-*-linux-debian13-x86_64.deb' -print -quit)
+          test -n "$package"
+          desktop-file-validate assets/pdfree.desktop
+          apt-get install -y "./$package"
+          test -x /usr/bin/pdfree
+          dpkg-deb --info "$package"

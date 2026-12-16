@@ -4,7 +4,7 @@ Statuses describe application behavior, not everything MuPDF could support.
 
 | Capability | Status | Evidence / limit |
 |---|---|---|
-| Native Open dialog / command-line PDF | Implemented | Background dialog, coordinator-owned document |
+| Native Open dialog / command-line PDF | Implemented | Windows native picker; Linux XDG Portal picker; coordinator-owned document |
 | Continuous view and page navigation | Implemented | Virtual page/tile models; page entry and shortcuts |
 | Zoom 25–400%, fit width/page | Implemented | DPI-aware tiles; temporary scaled previews |
 | Background rendering / bounded queue | Implemented | Coordinator plus up to four workers |
@@ -26,11 +26,11 @@ Statuses describe application behavior, not everything MuPDF could support.
 | Undo / redo | Implemented | Shared annotation/page/form history, 200 commands / 128 MiB; filename changes and exports are separate |
 | Save As | Implemented, experimental | New file only; opens the copy, leaves previous source unchanged; preserves encryption |
 | Inline filename rename and save | Implemented | Enter commits current annotations and filename; another file is never replaced; undo history retained |
-| Direct Save / Ctrl+S | Implemented, experimental | Verified sibling staging and Windows replacement with recovery backup |
+| Direct Save / Ctrl+S | Implemented, experimental | Verified sibling staging, atomic replacement, recovery copy, and original mode preservation |
 | Rotate / move / delete / blank page | Implemented, experimental | Shared undo; must retain one page; ASSEMBLE permission |
 | Insert / merge | Partial | Up to 16 unpassworded PDFs; supported links/destinations, popup/annotation graphs and AcroForm fields preserved; incompatible forms/actions rejected |
 | Extract / split | Implemented, experimental | New files only; COPY and ASSEMBLE; bookmarks removed; not secure redaction |
-| Print (Ctrl+P, toolbar, context menu) | Implemented, experimental | Windows only: writes a uniquely named sibling copy, then `ShellExecuteW` with the `print` verb; other platforms keep the copy and report printing unsupported |
+| Print (Ctrl+P, toolbar, context menu) | Implemented, experimental | Windows uses the default PDF handler; Linux enforces PRINT permission, submits an unencrypted private temporary copy to CUPS, then removes it |
 | Existing AcroForm filling | Implemented, experimental | Owned field/widget identities, text/button/choice/list values, linked widgets, permissions, shared undo and verified save |
 | Manual form authoring | Implemented, experimental | Draw/move/resize/duplicate/delete, simple type conversion, labels and properties; imported complex trees remain fill-only |
 | Date / Number / Currency formats | Implemented | Standard text widgets with PDFree metadata for date, number and currency patterns; local separators and symbols accepted; other readers see ordinary text fields |
@@ -39,7 +39,7 @@ Statuses describe application behavior, not everything MuPDF could support.
 | Multi-line text fields | Implemented | Empty tall boxes and tall table cells detected as multi-line; line breaks and resizing supported |
 | Automatic field detection | Implemented, experimental | Offline native/raster/OCR analysis, three pages at once, per-page reuse for unchanged files, whole document in 100-page chunks, atomic install and review; English and Spanish, measured synthetic qualification |
 | Visual signatures | Implemented, experimental | Typed/drawn/PNG/JPEG marks as Stamp appearances; separate from digital signature fields |
-| Digital signatures | Implemented, experimental | Local PKCS#12, incremental new output, integrity verification and read-only reopen; Windows, one signer, trust not evaluated |
+| Digital signatures | Implemented, experimental | Local PKCS#12, incremental new output, SHA-256 integrity verification and read-only reopen; Windows and Linux, one signer, trust not evaluated |
 | Redaction, searchable-text OCR, compression, conversion | Unsupported in prototype | Detection OCR does not add a text layer |
 | Existing content editing | Unsupported in prototype | Separate fidelity research |
 | AI, cloud, telemetry | Unsupported in prototype | No startup services or network runtime |

@@ -87,6 +87,47 @@ fn objects(doc: &PdfDocument) -> Result<Vec<PdfObject>> {
     }
     Ok(found)
 }
+
+/// Names used by the creation validator, without loading every page's widget
+/// previews. Detection uses this for document-wide collision checks so an
+/// unreadable or oversized unselected page cannot abort a selected-page run.
+pub(crate) fn existing_names(doc: &PdfDocument) -> Result<Vec<String>> {
+    existing_names_with_limit(doc, 10_000)
+}
+
+fn existing_names_with_limit(doc: &PdfDocument, widget_limit: usize) -> Result<Vec<String>> {
+    let mut names = std::collections::BTreeSet::new();
+    // Names are a best-effort collision check. A malformed or oversized tree
+    // must not prevent detection on otherwise readable selected pages.
+    for object in objects(doc).unwrap_or_default() {
+        if let Ok(text) = string(&object, "T")
+            && !text.is_empty()
+        {
+            names.insert(text);
+        }
+    }
+    let pages = doc.page_count().map_err(err)? as usize;
+    for page in 0..pages {
+        // Some PDFs have widget annotations that are not linked from
+        // AcroForm/Fields. Read their names without constructing previews.
+        // Bound each page independently so unrelated widgets cannot exhaust
+        // the budget for later pages.
+        if let Ok(native) = doc.load_pdf_page(page as i32) {
+            for widget in native.widgets().take(widget_limit) {
+                if let Ok(Some(name)) = widget.name()
+                    && !name.is_empty()
+                {
+                    names.insert(name);
+                }
+            }
+        }
+        for field in crate::visual_signatures::fields(doc, page).unwrap_or_default() {
+            names.insert(field.spec.name);
+        }
+    }
+    Ok(names.into_iter().collect())
+}
+
 pub(crate) fn security(doc: &PdfDocument) -> Result<(bool, bool, bool)> {
     let r = root(doc)?;
     let form = r.get_dict("AcroForm").map_err(err)?;

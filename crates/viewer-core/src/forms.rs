@@ -2,7 +2,7 @@
 use crate::TextRect;
 use crate::format::{
     Locale, format_number, is_currency, is_date_format, is_number_format, normalize_date,
-    normalize_number,
+    normalize_number_value,
 };
 use std::collections::HashSet;
 
@@ -143,21 +143,13 @@ pub struct FormIssue {
     pub detail: String,
 }
 /// Problems that keep the form on one page from being complete, in field
-/// order. A read-only field cannot be filled or fixed, so it never counts.
+/// order. A field the reader cannot edit cannot be filled or fixed.
 /// An invalid value is reported as invalid, not also as missing.
 pub fn page_issues(fields: &[FormField]) -> Vec<FormIssue> {
     let mut issues = Vec::new();
-    let mut seen = std::collections::BTreeSet::<(i32, String)>::new();
+    let mut seen = std::collections::BTreeSet::<i32>::new();
     for f in fields {
-        // Skip fields the reader cannot supply. Editable can be false for a
-        // read-only annotation while the field itself still needs a value.
-        if f.spec.read_only {
-            continue;
-        }
-        // A multi-widget non-radio field has one value. Radio members keep
-        // their own identities because the reader chooses one member, but a
-        // repeated annotation must not produce duplicate issues.
-        if f.spec.kind != FieldKind::Radio && !seen.insert((f.id.field, f.spec.name.clone())) {
+        if f.spec.read_only || (!f.editable && !f.signable) || !seen.insert(f.id.field) {
             continue;
         }
         let empty = f.is_empty() || f.value.text().trim().is_empty();
@@ -359,7 +351,7 @@ impl FieldSpec {
         }
         match self.kind {
             FieldKind::Number => {
-                normalize_number(&text, &self.number_format, self.decimals)?;
+                normalize_number_value(&text, &self.number_format, self.decimals)?;
             }
             FieldKind::Date => {
                 if normalize_date(&text, &self.date_format).is_none() {
