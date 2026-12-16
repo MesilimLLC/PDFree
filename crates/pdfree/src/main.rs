@@ -1,4 +1,4 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
 
 mod app;
 #[cfg(test)]
@@ -12,6 +12,9 @@ use slint::ComponentHandle;
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
 use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
 slint::include_modules!();
+
+#[cfg(target_os = "linux")]
+static REDUCED_MOTION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 enum DialogResult {
     Certificate {
@@ -58,9 +61,79 @@ fn reduced_motion() -> bool {
     ok == 0 || enabled == 0
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn reduced_motion() -> bool {
-    true
+    REDUCED_MOTION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(target_os = "linux")]
+fn read_portal_reduced_motion() -> Option<bool> {
+    let output = std::process::Command::new("gdbus")
+        .args([
+            "call",
+            "--session",
+            "--dest",
+            "org.freedesktop.portal.Desktop",
+            "--object-path",
+            "/org/freedesktop/portal/desktop",
+            "--method",
+            "org.freedesktop.portal.Settings.Read",
+            "org.freedesktop.appearance",
+            "reduced-motion",
+        ])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    let output = String::from_utf8_lossy(&output.stdout);
+    let value = output
+        .rsplit("uint32 ")
+        .next()?
+        .split(|character: char| !character.is_ascii_digit())
+        .next()?;
+    match value {
+        "0" => Some(false),
+        "1" => Some(true),
+        // 2 = prefer no reduced motion (animations allowed).
+        "2" => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn read_gnome_reduced_motion() -> Option<bool> {
+    // GNOME 46 and older do not expose the standardized portal key. Fall back
+    // to the GNOME interface setting and invert its "animations enabled" flag.
+    let output = std::process::Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.interface", "enable-animations"])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    match String::from_utf8_lossy(&output.stdout).trim() {
+        "true" => Some(false),
+        "false" => Some(true),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn start_motion_preference_monitor() {
+    use std::sync::atomic::Ordering;
+    let _ = std::thread::Builder::new()
+        .name("pdfree-motion-preference".into())
+        .spawn(|| {
+            loop {
+                let reduced = read_portal_reduced_motion()
+                    .or_else(read_gnome_reduced_motion)
+                    .unwrap_or(true);
+                REDUCED_MOTION.store(reduced, Ordering::Relaxed);
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        });
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn reduced_motion() -> bool {
+    false
 }
 
 fn sync_motion(ui: &AppWindow, trace: &trace::Trace, initial: bool) {
@@ -72,6 +145,8 @@ fn sync_motion(ui: &AppWindow, trace: &trace::Trace, initial: bool) {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "linux")]
+    start_motion_preference_monitor();
     let started = std::time::Instant::now();
     let mut args = std::env::args_os().skip(1);
     let mut path = None;
@@ -127,7 +202,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // anything so dropping multiple files cannot replace the active document.
     let drops = Rc::new(RefCell::new(Vec::<PathBuf>::new()));
     let drop_paths = drops.clone();
-    ui.window().on_winit_window_event(move |_, event| {
+    let input_ui = ui.as_weak();
+    ui.window().on_winit_window_event(move |window, event| {
+        use slint::winit_030::winit::event::ElementState;
+        if matches!(event, WindowEvent::Resized(_))
+            && let Some(ui) = input_ui.upgrade()
+            && let Some(maximized) = window.with_winit_window(|window| window.is_maximized())
+        {
+            ui.set_window_maximized(maximized);
+        }
+        if matches!(
+            event,
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                ..
+            } | WindowEvent::MouseWheel { .. }
+                | WindowEvent::Touch(_)
+                | WindowEvent::Resized(_)
+                | WindowEvent::ScaleFactorChanged { .. }
+                | WindowEvent::DroppedFile(_)
+        ) && let Some(ui) = input_ui.upgrade()
+            && ui.get_zoom_preview_active()
+        {
+            ui.set_zoom_preview_active(false);
+        }
         if let WindowEvent::DroppedFile(path) = event {
             let mut batch = drop_paths.borrow_mut();
             if batch.len() < 2 {
@@ -136,6 +234,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return EventResult::PreventDefault;
         }
         EventResult::Propagate
+    });
+    let caption_ui = ui.as_weak();
+    let caption_state = state.clone();
+    let caption_trace = trace.clone();
+    ui.on_caption_action(move |action| {
+        caption_trace.event(
+            "caption_action",
+            serde_json::json!({"action": action.as_str()}),
+        );
+        let Some(ui) = caption_ui.upgrade() else {
+            return;
+        };
+        if action == "close" {
+            if caption_state.borrow_mut().request_close(&ui) {
+                let _ = ui.hide();
+                let _ = slint::quit_event_loop();
+            }
+            return;
+        }
+        ui.window()
+            .with_winit_window(|window| match action.as_str() {
+                "minimize" => window.set_minimized(true),
+                "maximize" => {
+                    let maximized = !window.is_maximized();
+                    window.set_maximized(maximized);
+                    ui.set_window_maximized(maximized);
+                }
+                "drag" => {
+                    let _ = window.drag_window();
+                }
+                _ => {}
+            });
     });
     let (dialog_send, dialog_receive) = std::sync::mpsc::sync_channel(1);
     let timer_dialog_send = dialog_send.clone();
@@ -319,6 +449,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let focus_left_state = state.clone();
     ui.on_form_browser_focus_left(move || {
         focus_left_state.borrow_mut().form_browser_focus_left();
+    });
+    let form_focus_left_state = state.clone();
+    ui.on_form_focus_left(move || {
+        form_focus_left_state.borrow_mut().form_focus_left();
     });
     let form_state = state.clone();
     let form_ui = ui.as_weak();

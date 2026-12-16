@@ -4,8 +4,15 @@
 /// Maximum number of pages a document may have before being rejected.
 pub const MAX_PAGES: usize = 1_000_000;
 
-/// Maximum number of pages requested in a single forms query.
-pub const MAX_FORM_PAGES: usize = 16;
+/// Maximum active pages kept in one form request. An 8K portrait window at the
+/// minimum zoom can show more than 40 16:9 pages at once, so this is above the
+/// old limit and leaves room for short pages.
+pub const MAX_ACTIVE_FORM_PAGES: usize = 64;
+
+/// Maximum number of pages requested in a single forms query. Three spare
+/// slots keep a pending target, the review page, and a waiting navigation
+/// target beside the active layout.
+pub const MAX_FORM_PAGES: usize = MAX_ACTIVE_FORM_PAGES + 3;
 
 /// Maximum number of form problems one completion check reports. The list is
 /// meant for a person to work through, so a longer tail adds no value and
@@ -158,7 +165,8 @@ pub const DETECTION_DISK_CACHE_BYTES: u64 = 32 * 1024 * 1024;
 /// Maximum bytes for one cached source document. A larger result is not
 /// stored; recognition still succeeds. The same estimate bounds the memory
 /// cache for one source, so four sources stay near 32 MiB. Page pixels and
-/// OCR text are never cached.
+/// raw OCR output are never cached; field labels derived from OCR may be
+/// retained.
 pub const DETECTION_CACHE_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Maximum number of detected fields before aborting.

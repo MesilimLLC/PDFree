@@ -11,7 +11,7 @@ fn field(
 ) -> FormField {
     FormField {
         id: FieldRef {
-            field: 1,
+            field: widget,
             widget,
             page,
         },
@@ -76,6 +76,29 @@ fn import_accepts_local_number_and_currency_formats() {
     .unwrap();
     assert!(plan.invalid.is_empty(), "{:?}", plan.invalid);
     assert_eq!(plan.values[0].value, FormValue::Text("1234.56".into()));
+}
+
+#[test]
+fn import_does_not_reinterpret_overprecise_canonical_numbers_as_grouping() {
+    let mut number = field(
+        0,
+        1,
+        "amount",
+        "Amount",
+        FieldKind::Number,
+        FormValue::Text(String::new()),
+    );
+    number.spec.number_format = "1.234,56".into();
+    number.spec.decimals = 2;
+    let csv = "Page,Name,Value\r\n1,amount,1.239\r\n";
+    let plan = sheet::import(std::slice::from_ref(&number), csv).unwrap();
+    assert!(plan.values.is_empty());
+    assert_eq!(plan.invalid.len(), 1);
+
+    number.spec.decimals = 3;
+    let plan = sheet::import(&[number], csv).unwrap();
+    assert!(plan.invalid.is_empty());
+    assert_eq!(plan.values[0].value, FormValue::Text("1.239".into()));
 }
 
 #[test]
@@ -153,6 +176,60 @@ fn export_uses_clear_names_and_quotes_special_values() {
     assert!(!csv.contains("Password"), "{csv:?}");
     assert!(!csv.contains("Fixed"), "read-only fields are not fillable");
     assert!(!csv.contains("Signature"), "{csv:?}");
+}
+
+#[test]
+fn export_neutralizes_formula_cells_and_import_restores_them() {
+    let dangerous = field(
+        0,
+        1,
+        "=name",
+        "=1+1",
+        FieldKind::Text,
+        FormValue::Text("@SUM(A1:A2)".into()),
+    );
+    let negative = field(
+        0,
+        2,
+        "negative",
+        "Negative",
+        FieldKind::Number,
+        FormValue::Text("-1.25".into()),
+    );
+    let fields = [dangerous, negative];
+    let csv = sheet::export(&fields);
+    assert!(
+        csv.contains("'=1+1,'=name,Text,'@SUM(A1:A2)\r\n"),
+        "{csv:?}"
+    );
+    assert!(
+        csv.contains("1,Negative,negative,Number,-1.25\r\n"),
+        "{csv:?}"
+    );
+
+    let plan = sheet::import(&fields, &csv).unwrap();
+    assert_eq!(plan.invalid, []);
+    assert_eq!(plan.values.len(), 2);
+    assert_eq!(plan.values[0].value, FormValue::Text("@SUM(A1:A2)".into()));
+    assert_eq!(plan.values[1].value, FormValue::Text("-1.25".into()));
+}
+
+#[test]
+fn text_values_round_trip_whitespace_and_crlf() {
+    let value = "  indented\r\nnext\n";
+    let text_field = field(
+        0,
+        1,
+        "notes",
+        "Notes",
+        FieldKind::Text,
+        FormValue::Text(value.into()),
+    );
+    let exported = sheet::export(std::slice::from_ref(&text_field));
+    let csv = format!("\u{feff}\r\n{}", exported.trim_start_matches('\u{feff}'));
+    let plan = sheet::import(&[text_field], &csv).unwrap();
+    assert_eq!(plan.values.len(), 1);
+    assert_eq!(plan.values[0].value, FormValue::Text(value.into()));
 }
 
 #[test]
@@ -269,6 +346,7 @@ fn radio_group_is_one_row_with_one_key() {
         FieldKind::Radio,
         FormValue::Text("Second".into()),
     );
+    second.id.field = first.id.field;
     second.spec.group = "p1_choice".into();
     second.export_value = "Second".into();
     let fields = [first, second];
@@ -281,6 +359,146 @@ fn radio_group_is_one_row_with_one_key() {
     let plan = sheet::import(&fields, "Page,Name,Value\r\n1,p1_choice,Second\r\n").unwrap();
     assert_eq!(plan.values.len(), 1);
     assert_eq!(plan.values[0].id.widget, 1);
+    assert_eq!(plan.values[0].value, FormValue::Text("Second".into()));
+}
+
+#[test]
+fn label_only_radio_rows_match_group_representatives_before_siblings() {
+    let mut first_no = field(
+        0,
+        1,
+        "question_one",
+        "No",
+        FieldKind::Radio,
+        FormValue::Text("Off".into()),
+    );
+    first_no.id.field = 10;
+    first_no.spec.group = "question_one".into();
+    first_no.export_value = "No".into();
+    let mut first_yes = field(
+        0,
+        2,
+        "question_one",
+        "Yes",
+        FieldKind::Radio,
+        FormValue::Text("Off".into()),
+    );
+    first_yes.id.field = 10;
+    first_yes.spec.group = "question_one".into();
+    first_yes.export_value = "Yes".into();
+    let mut second_yes = field(
+        0,
+        3,
+        "question_two",
+        "Yes",
+        FieldKind::Radio,
+        FormValue::Text("Off".into()),
+    );
+    second_yes.id.field = 20;
+    second_yes.spec.group = "question_two".into();
+    second_yes.export_value = "Yes".into();
+    let mut second_no = field(
+        0,
+        4,
+        "question_two",
+        "No",
+        FieldKind::Radio,
+        FormValue::Text("Off".into()),
+    );
+    second_no.id.field = 20;
+    second_no.spec.group = "question_two".into();
+    second_no.export_value = "No".into();
+
+    let fields = [first_no, first_yes, second_yes, second_no];
+    let plan = sheet::import(&fields, "Page,Field,Value\r\n1,Yes,Yes\r\n").unwrap();
+    assert!(plan.invalid.is_empty(), "{:?}", plan.invalid);
+    assert_eq!(plan.values.len(), 1);
+    assert_eq!(plan.values[0].id.field, 20);
+    assert_eq!(plan.values[0].id.widget, 3);
+}
+
+#[test]
+fn label_only_radio_matching_skips_a_locked_group_member() {
+    let mut locked_no = field(
+        0,
+        1,
+        "question",
+        "No",
+        FieldKind::Radio,
+        FormValue::Text("Off".into()),
+    );
+    locked_no.id.field = 10;
+    locked_no.editable = false;
+    locked_no.export_value = "No".into();
+    let mut editable_yes = field(
+        0,
+        2,
+        "question",
+        "Yes",
+        FieldKind::Radio,
+        FormValue::Text("Off".into()),
+    );
+    editable_yes.id.field = 10;
+    editable_yes.export_value = "Yes".into();
+    let same_label_text = field(
+        0,
+        3,
+        "yes_text",
+        "Yes",
+        FieldKind::Text,
+        FormValue::Text(String::new()),
+    );
+
+    let fields = [locked_no, editable_yes, same_label_text];
+    let plan = sheet::import(&fields, "Page,Field,Value\r\n1,Yes,Yes\r\n").unwrap();
+    assert!(plan.invalid.is_empty(), "{:?}", plan.invalid);
+    assert_eq!(plan.values.len(), 1);
+    assert_eq!(plan.values[0].id.field, 10);
+    assert_eq!(plan.values[0].id.widget, 2);
+}
+
+#[test]
+fn radio_export_and_import_keep_members_across_pages() {
+    let mut first = field(
+        0,
+        1,
+        "choice",
+        "First",
+        FieldKind::Radio,
+        FormValue::Text("Second".into()),
+    );
+    first.id.field = 42;
+    first.spec.group = "choice".into();
+    first.export_value = "First".into();
+    let mut second = field(
+        1,
+        2,
+        "choice",
+        "Second",
+        FieldKind::Radio,
+        FormValue::Text("Second".into()),
+    );
+    second.id.field = 42;
+    second.spec.group = "choice".into();
+    second.export_value = "Second".into();
+    let fields = [first, second];
+    let csv = sheet::export(&fields);
+    assert_eq!(sheet::export_rows(&fields), 1);
+    assert!(
+        csv.contains("1,First,choice,Radio button,Second\r\n"),
+        "{csv}"
+    );
+
+    let plan = sheet::import(&fields, &csv).unwrap();
+    assert!(plan.invalid.is_empty(), "{:?}", plan.invalid);
+    assert_eq!(plan.values.len(), 1);
+    assert_eq!(plan.values[0].id.field, 42);
+    assert_eq!(plan.values[0].value, FormValue::Text("Second".into()));
+
+    let label_only = csv.replace("First,choice,", "First,,");
+    let plan = sheet::import(&fields, &label_only).unwrap();
+    assert!(plan.unmatched.is_empty(), "{:?}", plan.unmatched);
+    assert_eq!(plan.values.len(), 1);
     assert_eq!(plan.values[0].value, FormValue::Text("Second".into()));
 }
 
@@ -482,13 +700,145 @@ fn import_reports_duplicate_stable_names() {
                1,p1_name,Ada\r\n\
                1,p1_name,Grace\r\n";
     let plan = sheet::import(&fields, csv).unwrap();
-    assert_eq!(plan.values.len(), 1);
-    assert_eq!(plan.values[0].value, FormValue::Text("Ada".into()));
-    assert_eq!(plan.unmatched.len(), 1);
-    assert_eq!(
-        plan.unmatched[0].detail,
-        "page 1 · p1_name (more than one row)"
+    assert!(plan.values.is_empty());
+    assert!(plan.unmatched.is_empty());
+    assert_eq!(plan.invalid.len(), 2);
+    assert_eq!(plan.invalid[0].line, 2);
+    assert_eq!(plan.invalid[1].line, 3);
+}
+
+#[test]
+fn import_coalesces_identical_rows_for_a_shared_parent_field() {
+    let mut first = field(
+        0,
+        1,
+        "shared_name",
+        "Name",
+        FieldKind::Text,
+        FormValue::Text(String::new()),
     );
+    first.id.field = 42;
+    let mut second = field(
+        1,
+        2,
+        "shared_name",
+        "Name",
+        FieldKind::Text,
+        FormValue::Text(String::new()),
+    );
+    second.id.field = 42;
+
+    let plan = sheet::import(
+        &[first, second],
+        "Page,Name,Value\r\n1,shared_name,Ada\r\n2,shared_name,Ada\r\n",
+    )
+    .unwrap();
+    assert_eq!(plan.values.len(), 1);
+    assert!(plan.invalid.is_empty());
+    assert!(plan.unmatched.is_empty());
+    assert_eq!(plan.values[0].id.field, 42);
+    assert_eq!(plan.values[0].value, FormValue::Text("Ada".into()));
+}
+
+#[test]
+fn import_rejects_conflicting_rows_for_a_shared_parent_field() {
+    let mut first = field(
+        0,
+        1,
+        "shared_name",
+        "Name",
+        FieldKind::Text,
+        FormValue::Text(String::new()),
+    );
+    first.id.field = 42;
+    let mut second = field(
+        1,
+        2,
+        "shared_name",
+        "Name",
+        FieldKind::Text,
+        FormValue::Text(String::new()),
+    );
+    second.id.field = 42;
+
+    let plan = sheet::import(
+        &[first, second],
+        "Page,Name,Value\r\n1,shared_name,Ada\r\n1,shared_name,Ada\r\n2,shared_name,Grace\r\n",
+    )
+    .unwrap();
+    assert!(plan.values.is_empty());
+    assert_eq!(plan.invalid.len(), 3);
+    assert_eq!(plan.invalid[0].line, 2);
+    assert_eq!(plan.invalid[1].line, 3);
+    assert_eq!(plan.invalid[2].line, 4);
+}
+
+#[test]
+fn radio_rows_reject_conflicts_but_keep_legacy_off_rows() {
+    let mut first = field(
+        0,
+        1,
+        "choice",
+        "First",
+        FieldKind::Radio,
+        FormValue::Text("Off".into()),
+    );
+    first.id.field = 42;
+    first.export_value = "First".into();
+    let mut second = field(
+        0,
+        2,
+        "choice",
+        "Second",
+        FieldKind::Radio,
+        FormValue::Text("Off".into()),
+    );
+    second.id.field = 42;
+    second.export_value = "Second".into();
+    let fields = [first, second];
+
+    let named = sheet::import(
+        &fields,
+        "Page,Name,Value\r\n1,choice,First\r\n1,choice,Second\r\n",
+    )
+    .unwrap();
+    assert!(named.values.is_empty());
+    assert_eq!(named.invalid.len(), 2);
+
+    let legacy = sheet::import(
+        &fields,
+        "Page,Field,Value\r\n1,First,Off\r\n1,Second,Second\r\n",
+    )
+    .unwrap();
+    assert!(legacy.invalid.is_empty());
+    assert_eq!(legacy.values.len(), 1);
+    assert_eq!(legacy.values[0].value, FormValue::Text("Second".into()));
+}
+
+#[test]
+fn import_requires_a_value_cell_but_accepts_an_explicit_empty_cell() {
+    let field = field(
+        0,
+        1,
+        "name",
+        "Name",
+        FieldKind::Text,
+        FormValue::Text("Ada".into()),
+    );
+
+    let missing = sheet::import(
+        std::slice::from_ref(&field),
+        "Page,Name,Value\r\n1,name\r\n",
+    )
+    .unwrap();
+    assert!(missing.values.is_empty());
+    assert_eq!(missing.invalid.len(), 1);
+    assert!(missing.invalid[0].detail.contains("missing Value cell"));
+
+    let empty = sheet::import(&[field], "Page,Name,Value\r\n1,name,\r\n").unwrap();
+    assert!(empty.invalid.is_empty());
+    assert_eq!(empty.values.len(), 1);
+    assert_eq!(empty.values[0].value, FormValue::Text(String::new()));
 }
 
 #[test]
@@ -563,6 +913,7 @@ fn import_accepts_button_values_and_normalizes_dates() {
         FieldKind::Radio,
         FormValue::Text("Off".into()),
     );
+    second.id.field = first.id.field;
     second.spec.group = "pick".into();
     second.export_value = "Second".into();
     let when = field(

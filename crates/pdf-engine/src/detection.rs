@@ -1,7 +1,7 @@
 //! Offline field recognition. Only owned pixels/text leave the coordinator.
 use mupdf::{Colorspace, Matrix, TextPageFlags, drawing::DrawingItem, pdf::PdfDocument};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     fs::{self, File, OpenOptions},
     io::Read,
     path::PathBuf,
@@ -20,6 +20,57 @@ type Result<T> = std::result::Result<T, String>;
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
+struct OcrRuntime {
+    executable: PathBuf,
+    tessdata: Option<PathBuf>,
+    code: &'static str,
+}
+
+fn ocr_runtime(language: &str) -> Result<OcrRuntime> {
+    let executable_dir = std::env::current_exe()
+        .map_err(err)?
+        .parent()
+        .ok_or("Missing executable folder")?
+        .join("ocr");
+    let configured_dir = std::env::var_os("PDFREE_OCR_DIR").map(PathBuf::from);
+
+    #[cfg(windows)]
+    {
+        let dir = configured_dir.unwrap_or(executable_dir);
+        let executable = dir.join("tesseract.exe");
+        let tessdata = dir.join("tessdata");
+        let (name, code, model) = ocr_model(&dir, language)?;
+        if !executable.is_file() || !model.is_file() {
+            return Err(format!(
+                "Offline {name} OCR is unavailable. Use the complete portable package, or place fields manually."
+            ));
+        }
+        Ok(OcrRuntime {
+            executable,
+            tessdata: Some(tessdata),
+            code,
+        })
+    }
+
+    #[cfg(not(windows))]
+    {
+        let dir = configured_dir.unwrap_or(executable_dir);
+        let (_, code, model) = ocr_model(&dir, language)?;
+        let tessdata = model.is_file().then(|| dir.join("tessdata"));
+        let packaged_executable = dir.join("tesseract");
+        let executable = if packaged_executable.is_file() {
+            packaged_executable
+        } else {
+            PathBuf::from("tesseract")
+        };
+        Ok(OcrRuntime {
+            executable,
+            tessdata,
+            code,
+        })
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Word {
     text: String,
@@ -40,6 +91,7 @@ struct PageInput {
     circles: Vec<TextRect>,
     blocked: Vec<TextRect>,
     name_prefix: String,
+    supplement_ocr: bool,
 }
 fn language_model(language: &str) -> Option<(&'static str, &'static str)> {
     match language {
@@ -57,8 +109,14 @@ fn ocr_model(
 }
 struct ActiveWorker {
     page: usize,
-    receiver: Receiver<Result<Vec<DetectedField>>>,
+    receiver: Receiver<Result<RecognizedPage>>,
     handle: JoinHandle<()>,
+}
+struct RecognizedPage {
+    fields: Vec<DetectedField>,
+    // False when an optional OCR pass failed and these fields are only the
+    // native-text fallback for this operation.
+    cacheable: bool,
 }
 pub(crate) struct Detection {
     language: String,
@@ -71,6 +129,7 @@ pub(crate) struct Detection {
     active: Vec<ActiveWorker>,
     cancel: Arc<AtomicBool>,
     found: Vec<DetectedField>,
+    uncacheable: HashSet<usize>,
 }
 impl Drop for Detection {
     fn drop(&mut self) {
@@ -103,6 +162,7 @@ impl Detection {
             active: Vec::new(),
             cancel: Arc::new(AtomicBool::new(false)),
             found: vec![],
+            uncacheable: HashSet::new(),
         })
     }
     /// Page results from an earlier unchanged source file. The coordinator
@@ -172,10 +232,13 @@ impl Detection {
                     let worker = self.active.remove(index);
                     let _ = worker.handle.join();
                     match result {
-                        Ok(fields) => {
+                        Ok(page) => {
                             self.processed += 1;
-                            self.fresh.insert(worker.page, fields.clone());
-                            self.found.extend(fields);
+                            if !page.cacheable {
+                                self.uncacheable.insert(worker.page);
+                            }
+                            self.fresh.insert(worker.page, page.fields.clone());
+                            self.found.extend(page.fields);
                             if let Err(error) = self.check_field_limit() {
                                 first_error.get_or_insert(error);
                                 break;
@@ -194,26 +257,33 @@ impl Detection {
                 }
             }
         }
-        // Drain any results that are already ready. Workers still running
-        // stay in the active list for the next advance.
-        let mut index = 0;
-        while index < self.active.len() {
-            match self.active[index].receiver.try_recv() {
-                Ok(Ok(fields)) => {
-                    let worker = self.active.remove(index);
-                    let _ = worker.handle.join();
-                    self.fresh.insert(worker.page, fields);
-                }
-                Ok(Err(error)) => {
-                    let worker = self.active.remove(index);
-                    let _ = worker.handle.join();
-                    first_error.get_or_insert(error);
-                }
-                Err(mpsc::TryRecvError::Empty) => index += 1,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    let worker = self.active.remove(index);
-                    let _ = worker.handle.join();
-                    first_error.get_or_insert_with(|| "OCR worker stopped unexpectedly.".into());
+        // After an error or cancellation, cache any workers that completed in
+        // the meantime. On the success path, leave them active so the next
+        // call collects them through the normal candidate/limit bookkeeping.
+        if first_error.is_some() || self.cancel.load(Ordering::Acquire) {
+            let mut index = 0;
+            while index < self.active.len() {
+                match self.active[index].receiver.try_recv() {
+                    Ok(Ok(page)) => {
+                        let worker = self.active.remove(index);
+                        let _ = worker.handle.join();
+                        if !page.cacheable {
+                            self.uncacheable.insert(worker.page);
+                        }
+                        self.fresh.insert(worker.page, page.fields);
+                    }
+                    Ok(Err(error)) => {
+                        let worker = self.active.remove(index);
+                        let _ = worker.handle.join();
+                        first_error.get_or_insert(error);
+                    }
+                    Err(mpsc::TryRecvError::Empty) => index += 1,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        let worker = self.active.remove(index);
+                        let _ = worker.handle.join();
+                        first_error
+                            .get_or_insert_with(|| "OCR worker stopped unexpectedly.".into());
+                    }
                 }
             }
         }
@@ -245,6 +315,7 @@ pub(crate) struct DetectionRun {
     pub total: usize,
     pub found: Vec<DetectedField>,
     pub fresh: HashMap<usize, Vec<DetectedField>>,
+    uncacheable: HashSet<usize>,
     pub cached_pages: usize,
     pages: Vec<usize>,
     next_page: usize,
@@ -277,6 +348,7 @@ impl DetectionRun {
             total: pages.len(),
             found: vec![],
             fresh: HashMap::new(),
+            uncacheable: HashSet::new(),
             cached_pages: 0,
             pages,
             next_page: 0,
@@ -291,6 +363,22 @@ impl DetectionRun {
     pub fn with_cache(mut self, cache: HashMap<usize, Vec<DetectedField>>) -> Self {
         self.cached = cache;
         self
+    }
+    /// Page results that may be reused by a later scan. Pages whose optional
+    /// OCR pass failed keep their fallback fields for this operation only.
+    pub fn take_cacheable_fresh(&mut self) -> HashMap<usize, Vec<DetectedField>> {
+        let fresh = std::mem::take(&mut self.fresh);
+        fresh
+            .into_iter()
+            .filter(|(page, _)| !self.uncacheable.contains(page))
+            .collect()
+    }
+    pub fn cacheable_fresh(&self) -> HashMap<usize, Vec<DetectedField>> {
+        self.fresh
+            .iter()
+            .filter(|(page, _)| !self.uncacheable.contains(page))
+            .map(|(page, fields)| (*page, fields.clone()))
+            .collect()
     }
     pub fn cancel(&mut self) {
         self.cancelled = true;
@@ -312,6 +400,8 @@ impl DetectionRun {
                 let _ = job.drain();
                 self.processed += job.processed;
                 self.fresh.extend(std::mem::take(&mut job.fresh));
+                self.uncacheable
+                    .extend(std::mem::take(&mut job.uncacheable));
             }
             return Err("Field detection cancelled; no fields were created.".into());
         }
@@ -328,6 +418,8 @@ impl DetectionRun {
                     self.processed += job.processed;
                     self.cached_pages += job.cached_pages;
                     self.fresh.extend(std::mem::take(&mut job.fresh));
+                    self.uncacheable
+                        .extend(std::mem::take(&mut job.uncacheable));
                     self.found.extend(std::mem::take(&mut job.found));
                     if self.found.len() > crate::constants::MAX_DETECTION_FIELDS {
                         return Err(
@@ -339,6 +431,8 @@ impl DetectionRun {
                     let mut job = self.current.take().expect("the chunk is active");
                     self.processed += job.processed;
                     self.fresh.extend(std::mem::take(&mut job.fresh));
+                    self.uncacheable
+                        .extend(std::mem::take(&mut job.uncacheable));
                     return Err(message);
                 }
             }
@@ -351,12 +445,7 @@ impl DetectionRun {
         if self.found.is_empty() {
             return Ok(());
         }
-        let mut used = Vec::new();
-        for page in 0..doc.page_count().map_err(err)? {
-            for field in crate::forms::page(doc, page as usize)? {
-                used.push(field.spec.name);
-            }
-        }
+        let mut used = crate::forms::existing_names(doc)?;
         // Recheck may have improved labels after the candidate pass.
         // Regenerate names from final labels before enforcing uniqueness.
         for field in &mut self.found {
@@ -520,20 +609,22 @@ fn snapshot(doc: &PdfDocument, page: usize, name_prefix: String) -> Result<PageI
     blocked.extend(crate::forms::suppressed(doc, page)?);
     // Raster analysis turns artwork inside embedded images (seal
     // checkerboards, photo edges) into convincing little boxes. Exclude
-    // small images from detection; a full-page image is a scan, whose
-    // fields are exactly what raster detection exists to find.
+    // small images from detection; supplement sparse native text when a scan
+    // image covers nearly the full page.
     let page_area = bounds.width() * bounds.height();
-    // A full-page image is a scan. Native text can be a small overlay or a
-    // stamp, so OCR the page instead of treating that text as its labels.
-    // A digital form can also use a large background image, so only discard
-    // the text layer when it is too sparse to describe a real document.
-    if images
+    let native_chars = words
         .iter()
-        .any(|r| (r.right - r.left).max(0.) * (r.bottom - r.top).max(0.) > 0.5 * page_area)
-        && words.len() < 12
-    {
-        words.clear();
-    }
+        .map(|word| word.text.chars().filter(|ch| ch.is_alphanumeric()).count())
+        .sum::<usize>();
+    let supplement_ocr = images.iter().any(|r| {
+        let area = (r.right - r.left).max(0.) * (r.bottom - r.top).max(0.);
+        area >= 0.75 * page_area
+            && r.left <= 0.05 * bounds.width()
+            && r.top <= 0.05 * bounds.height()
+            && r.right >= 0.95 * bounds.width()
+            && r.bottom >= 0.95 * bounds.height()
+    }) && words.len() <= 5
+        && native_chars <= 24;
     blocked.extend(images.into_iter().filter(|r| {
         let area = (r.right - r.left).max(0.) * (r.bottom - r.top).max(0.);
         area > 0. && area <= 0.20 * page_area
@@ -550,6 +641,7 @@ fn snapshot(doc: &PdfDocument, page: usize, name_prefix: String) -> Result<PageI
         circles,
         blocked,
         name_prefix,
+        supplement_ocr,
     })
 }
 
@@ -628,7 +720,15 @@ impl Scratch {
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |elapsed| elapsed.as_nanos())
             ));
-            match fs::create_dir(&path) {
+            let builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            let builder = {
+                use std::os::unix::fs::DirBuilderExt;
+                let mut builder = builder;
+                builder.mode(0o700);
+                builder
+            };
+            match builder.create(&path) {
                 Ok(()) => return Ok(Self(path)),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(err(e)),
@@ -642,6 +742,16 @@ impl Drop for Scratch {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
+#[cfg(all(test, unix))]
+#[test]
+fn ocr_scratch_directories_are_private_at_creation() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = Scratch::new().unwrap();
+    let mode = fs::metadata(&scratch.0).unwrap().permissions().mode();
+    assert_eq!(mode & 0o077, 0);
+}
+
 fn ocr(
     input: &PageInput,
     factor: u32,
@@ -649,21 +759,7 @@ fn ocr(
     language: &str,
     cancel: &AtomicBool,
 ) -> Result<Vec<Word>> {
-    let exe_dir = std::env::current_exe()
-        .map_err(err)?
-        .parent()
-        .ok_or("Missing executable folder")?
-        .join("ocr");
-    let dir = std::env::var_os("PDFREE_OCR_DIR")
-        .map(PathBuf::from)
-        .unwrap_or(exe_dir);
-    let exe = dir.join("tesseract.exe");
-    let (name, code, model) = ocr_model(&dir, language)?;
-    if !exe.is_file() || !model.is_file() {
-        return Err(format!(
-            "Offline {name} OCR is unavailable. Use the complete portable package, or place fields manually."
-        ));
-    }
+    let runtime = ocr_runtime(language)?;
     let scratch = Scratch::new()?;
     let image = scratch.0.join("page.png");
     let output = scratch.0.join("result");
@@ -692,24 +788,25 @@ fn ocr(
     }
     let stdout = File::create(scratch.0.join("stdout")).map_err(err)?;
     let stderr = File::create(scratch.0.join("stderr")).map_err(err)?;
-    let mut cmd = Command::new(exe);
+    let mut cmd = Command::new(runtime.executable);
     cmd.arg(&image)
         .arg(&output)
         .args([
             "-l",
-            code,
+            runtime.code,
             "--psm",
             psm,
             "--dpi",
             &((input.scale * 72. / factor as f32).round() as u32).to_string(),
-            "--tessdata-dir",
         ])
-        .arg(dir.join("tessdata"))
-        .arg("tsv")
         .env("OMP_THREAD_LIMIT", "1")
         .stdin(Stdio::null())
         .stdout(stdout)
         .stderr(stderr);
+    if let Some(tessdata) = runtime.tessdata {
+        cmd.arg("--tessdata-dir").arg(tessdata);
+    }
+    cmd.arg("tsv");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -787,6 +884,9 @@ fn overlap(a: TextRect, b: TextRect) -> f32 {
     let intersection = (a.right.min(b.right) - a.left.max(b.left)).max(0.)
         * (a.bottom.min(b.bottom) - a.top.max(b.top)).max(0.);
     intersection / ((a.right - a.left) * (a.bottom - a.top)).max(1.)
+}
+fn duplicate_ocr(native: &Word, ocr: &Word) -> bool {
+    overlap(native.rect, ocr.rect) > 0.5 || overlap(ocr.rect, native.rect) > 0.5
 }
 fn rotate_rect(r: TextRect, angle: f32, cx: f32, cy: f32) -> TextRect {
     let (s, c) = angle.sin_cos();
@@ -1524,13 +1624,8 @@ fn table_column_name(
     // A sentence names the column it mentions; do not copy it to every
     // column in the table. With several unnamed columns only the first
     // text column receives it.
-    let first_text_column = words.iter().any(|word| {
-        word.rect.right >= table_left - 2.
-            && word.rect.right <= r.left
-            && (word.rect.top - r.top).abs() < crate::constants::DIRECT_LABEL_VERTICAL_TOLERANCE
-            && word.text.chars().any(char::is_alphabetic)
-    });
-    if first_text_column && !named.eq_ignore_ascii_case("Amount") {
+    let first_text_column = r.left <= table_left + crate::constants::GRID_TOLERANCE;
+    if !first_text_column && !named.eq_ignore_ascii_case("Amount") {
         None
     } else {
         Some(named)
@@ -2005,6 +2100,18 @@ fn option_label_right(words: &[Word], r: TextRect) -> Option<String> {
     let mut near = words
         .iter()
         .filter(|word| {
+            // OCR can mistake a hollow radio circle for the letter "O" and
+            // attach that glyph to the option text. Ignore it only when the
+            // glyph overlaps the control itself; a real option label may be
+            // a single letter too.
+            let spurious_circle_glyph = (word.text.eq_ignore_ascii_case("o") || word.text == "0")
+                && word.rect.left < r.right - 2.
+                && word.rect.right > r.left + 2.
+                && word.rect.top < r.bottom
+                && word.rect.bottom > r.top;
+            if spurious_circle_glyph {
+                return false;
+            }
             let right = word.rect.left - r.right;
             (-2. ..=crate::constants::RADIO_OPTION_LABEL_GAP).contains(&right)
                 && (word.rect.top - r.top).abs() < crate::constants::RADIO_OPTION_LABEL_TOP
@@ -2063,9 +2170,30 @@ fn explicit_radio_group(words: &[Word], r: TextRect, prefix: &str) -> Option<Str
             radio_cue_is_single_choice(words, word)
                 && word.rect.bottom <= r.top + crate::constants::RADIO_GROUP_TOP_DIFF
                 && r.top - word.rect.bottom < crate::constants::RADIO_GROUP_TOP_MAX
+                && radio_cue_right(words, word) > r.left - crate::constants::RADIO_GROUP_LEFT_MAX
+                && word.rect.left < r.right + crate::constants::RADIO_GROUP_LEFT_MAX
         })
         .min_by(|a, b| (r.top - a.rect.bottom).total_cmp(&(r.top - b.rect.bottom)))
-        .map(|word| format!("{}_group_{}", prefix, word.rect.top.round() as i32))
+        .map(|word| {
+            format!(
+                "{}_group_{}_{}",
+                prefix,
+                word.rect.top.round() as i32,
+                word.rect.left.round() as i32
+            )
+        })
+}
+
+/// The right edge of a cue phrase, including a separate "one" word.
+fn radio_cue_right(words: &[Word], word: &Word) -> f32 {
+    let token = radio_cue_token(word);
+    if matches!(token.as_str(), "select" | "choose")
+        && let Some(one) = radio_cue_next(words, word)
+        && radio_cue_token(one) == "one"
+    {
+        return word.rect.right.max(one.rect.right);
+    }
+    word.rect.right
 }
 
 fn radio_cue_token(word: &Word) -> String {
@@ -2108,10 +2236,15 @@ fn radio_cue_is_single_choice(words: &[Word], word: &Word) -> bool {
     let rejects_choice = |next: Option<&Word>| {
         next.is_some_and(|next| matches!(radio_cue_token(next).as_str(), "or" | "more" | "any"))
     };
-    if radio_cue_has_wrapped_more(words, word) {
+    let token = radio_cue_token(word);
+    let is_cue_start = matches!(
+        token.as_str(),
+        "select one" | "choose one" | "select" | "choose"
+    );
+    if !is_cue_start || radio_cue_has_wrapped_more(words, word) {
         return false;
     }
-    match radio_cue_token(word).as_str() {
+    match token.as_str() {
         "select one" | "choose one" => !rejects_choice(radio_cue_next(words, word)),
         "select" | "choose" => {
             let Some(one) = radio_cue_next(words, word) else {
@@ -2146,48 +2279,177 @@ fn inferred_square_option_group(
     aligned_option_group(rects, words, r, prefix, false, true)
 }
 
-/// The nearest word above a control, used as a column heading.
+/// The heading block above a control, used as a column signature. The whole
+/// block is compared, including wrapped lines, so headings such as "Preferred
+/// delivery method" and "Preferred billing method" stay distinct even though
+/// both start with "Preferred" and may wrap at the same word.
 fn heading_above(words: &[Word], r: TextRect) -> Option<String> {
-    words
-        .iter()
-        .filter(|word| {
-            word.rect.bottom <= r.top + crate::constants::RADIO_GROUP_TOP_DIFF
-                && r.top - word.rect.bottom < crate::constants::RADIO_GROUP_TOP_MAX
-                && word.rect.right > r.left - 20.
-                && word.rect.left < r.right + 20.
-        })
-        .min_by(|a, b| (r.top - a.rect.bottom).total_cmp(&(r.top - b.rect.bottom)))
-        .map(|word| word.text.trim().to_ascii_lowercase())
-        .filter(|text| !text.is_empty())
+    const HEADING_WORD_GAP: f32 = 24.;
+    const HEADING_LINE_GAP: f32 = 12.;
+    let band_left = r.left - 20.;
+    let band_right = r.right + 20.;
+    let mut lines: Vec<Vec<&Word>> = vec![];
+    for word in words.iter().filter(|word| {
+        word.rect.bottom <= r.top + crate::constants::RADIO_GROUP_TOP_DIFF
+            && r.top - word.rect.bottom < crate::constants::RADIO_GROUP_TOP_MAX
+    }) {
+        let line = lines.iter_mut().find(|line| {
+            line.iter().any(|other| {
+                word.rect.top < other.rect.bottom + crate::constants::RADIO_GROUP_TOP_DIFF
+                    && word.rect.bottom > other.rect.top - crate::constants::RADIO_GROUP_TOP_DIFF
+            })
+        });
+        match line {
+            Some(line) => line.push(word),
+            None => lines.push(vec![word]),
+        }
+    }
+    lines.sort_by(|a, b| {
+        let bottom = |line: &[&Word]| {
+            line.iter()
+                .map(|word| word.rect.bottom)
+                .fold(f32::NEG_INFINITY, f32::max)
+        };
+        bottom(b).total_cmp(&bottom(a))
+    });
+    let mut block: Vec<Vec<&Word>> = vec![];
+    let mut last_top: Option<f32> = None;
+    for line in lines {
+        if !line
+            .iter()
+            .any(|word| word.rect.right > band_left && word.rect.left < band_right)
+        {
+            // A neighboring column's heading can wrap one line lower. Skip
+            // that line instead of letting it hide this column's heading.
+            continue;
+        }
+        let top = line
+            .iter()
+            .map(|word| word.rect.top)
+            .fold(f32::INFINITY, f32::min);
+        let bottom = line
+            .iter()
+            .map(|word| word.rect.bottom)
+            .fold(f32::NEG_INFINITY, f32::max);
+        if let Some(previous_top) = last_top
+            && previous_top - bottom > HEADING_LINE_GAP
+        {
+            break;
+        }
+        last_top = Some(top);
+        block.push(line);
+    }
+    if block.is_empty() {
+        return None;
+    }
+    let mut parts = vec![];
+    for mut line in block.into_iter().rev() {
+        line.sort_by(|a, b| a.rect.left.total_cmp(&b.rect.left));
+        let mut first = line
+            .iter()
+            .position(|word| word.rect.right > band_left && word.rect.left < band_right)?;
+        let mut last = line
+            .iter()
+            .rposition(|word| word.rect.right > band_left && word.rect.left < band_right)?;
+        // Expand across normal inter-word spacing, but stop at the gap that
+        // separates side-by-side column headings.
+        while first > 0 && line[first].rect.left - line[first - 1].rect.right <= HEADING_WORD_GAP {
+            first -= 1;
+        }
+        while last + 1 < line.len()
+            && line[last + 1].rect.left - line[last].rect.right <= HEADING_WORD_GAP
+        {
+            last += 1;
+        }
+        for word in &line[first..=last] {
+            let text = word.text.trim();
+            if !text.is_empty() {
+                parts.push(text.to_string());
+            }
+        }
+    }
+    let text = parts.join(" ").to_ascii_lowercase();
+    (!text.is_empty()).then_some(text)
 }
 
 /// A row whose columns have different headings spans two questions. In that
-/// case the columns, not the row, are the radio groups.
-fn row_spans_questions(words: &[Word], run: &[(TextRect, String)]) -> bool {
-    let mut columns: Vec<(f32, TextRect)> = vec![];
-    for (rect, _) in run {
-        if let Some((_, top)) = columns
-            .iter_mut()
-            .find(|(left, _)| (rect.left - *left).abs() < crate::constants::RADIO_OPTION_ALIGNMENT)
-        {
-            if rect.top < top.top {
-                *top = *rect;
-            }
-        } else {
-            columns.push((rect.left, *rect));
-        }
-    }
+/// case the columns, not the row, are the radio groups. `columns` must hold
+/// the top control of each column in the current grid, so the nearest words
+/// above a lower row are the previous row's option labels, not headings.
+fn row_spans_questions(words: &[Word], columns: &[TextRect]) -> bool {
     if columns.len() < 2 {
         return false;
     }
     let mut headings = std::collections::BTreeSet::new();
-    for (_, rect) in columns {
-        let Some(heading) = heading_above(words, rect) else {
+    for rect in columns {
+        let Some(heading) = heading_above(words, *rect) else {
             return false;
         };
         headings.insert(heading);
     }
     headings.len() >= 2
+}
+
+/// True when every row in the current grid has the same number of controls.
+/// A complete grid can group each row; a partial L shape cannot.
+fn rows_are_uniform(column_runs: &[Vec<(TextRect, String)>], row_size: usize) -> bool {
+    let mut rows: Vec<(f32, usize)> = vec![];
+    for run in column_runs {
+        for (rect, _) in run {
+            if let Some((_, count)) = rows
+                .iter_mut()
+                .find(|(top, _)| (rect.top - *top).abs() < crate::constants::RADIO_OPTION_ALIGNMENT)
+            {
+                *count += 1;
+            } else {
+                rows.push((rect.top, 1));
+            }
+        }
+    }
+    rows.len() >= 2 && rows.iter().all(|(_, count)| *count == row_size)
+}
+
+/// The controls in the current grid for one column run. A nearby earlier grid
+/// can share the same vertical run; use the run's own row spacing to stop at
+/// the gap between grids.
+fn grid_rows(run: &[(TextRect, String)], row_top: f32) -> Option<Vec<(TextRect, String)>> {
+    let mut tops = run.iter().map(|(rect, _)| rect.top).collect::<Vec<_>>();
+    tops.sort_by(|a, b| a.total_cmp(b));
+    tops.dedup_by(|a, b| (*a - *b).abs() < crate::constants::RADIO_OPTION_ALIGNMENT);
+    let index = tops
+        .iter()
+        .position(|top| (row_top - *top).abs() < crate::constants::RADIO_OPTION_ALIGNMENT)?;
+    let above = (index > 0).then(|| tops[index] - tops[index - 1]);
+    let below = (index + 1 < tops.len()).then(|| tops[index + 1] - tops[index]);
+    let spacing = match (above, below) {
+        (Some(above), Some(below)) => above.min(below),
+        (Some(gap), None) | (None, Some(gap)) => gap,
+        (None, None) => f32::INFINITY,
+    };
+    let mut first = index;
+    while first > 0 {
+        let gap = tops[first] - tops[first - 1];
+        if spacing.is_finite() && gap > spacing * 1.5 + 2. {
+            break;
+        }
+        first -= 1;
+    }
+    let mut last = index;
+    while last + 1 < tops.len() {
+        let gap = tops[last + 1] - tops[last];
+        if spacing.is_finite() && gap > spacing * 1.5 + 2. {
+            break;
+        }
+        last += 1;
+    }
+    let low = tops[first] - crate::constants::RADIO_OPTION_ALIGNMENT;
+    let high = tops[last] + crate::constants::RADIO_OPTION_ALIGNMENT;
+    let rows = run
+        .iter()
+        .filter(|(rect, _)| rect.top >= low && rect.top <= high)
+        .cloned()
+        .collect::<Vec<_>>();
+    (!rows.is_empty()).then_some(rows)
 }
 
 /// Return one shared group name and this control's short option label.
@@ -2229,17 +2491,17 @@ fn aligned_option_group(
     {
         return None;
     }
-    let cluster = |vertical: bool| {
+    let cluster = |vertical: bool, target: TextRect| {
         let mut same = controls
             .iter()
             .filter(|(other, _)| {
                 if vertical {
-                    (other.left - r.left).abs() < crate::constants::RADIO_OPTION_ALIGNMENT
-                        && (other.right - other.left - (r.right - r.left)).abs()
+                    (other.left - target.left).abs() < crate::constants::RADIO_OPTION_ALIGNMENT
+                        && (other.right - other.left - (target.right - target.left)).abs()
                             < crate::constants::RADIO_OPTION_ALIGNMENT
                 } else {
-                    (other.top - r.top).abs() < crate::constants::RADIO_OPTION_ALIGNMENT
-                        && (other.bottom - other.top - (r.bottom - r.top)).abs()
+                    (other.top - target.top).abs() < crate::constants::RADIO_OPTION_ALIGNMENT
+                        && (other.bottom - other.top - (target.bottom - target.top)).abs()
                             < crate::constants::RADIO_OPTION_ALIGNMENT
                 }
             })
@@ -2298,9 +2560,10 @@ fn aligned_option_group(
         if !current.is_empty() {
             segments.push(current);
         }
-        let run = segments
-            .into_iter()
-            .find(|run| run.iter().any(|(other, _)| duplicate_control(*other, r)))?;
+        let run = segments.into_iter().find(|run| {
+            run.iter()
+                .any(|(other, _)| duplicate_control(*other, target))
+        })?;
         // The loop starts a new segment at a repeated label, so each segment
         // already has distinct option labels.
         (run.len() >= 2).then_some(run)
@@ -2309,11 +2572,65 @@ fn aligned_option_group(
     // treating columns as the group joins answers from different questions.
     // If the row has different headings over its columns, the row spans two
     // questions and the columns are the groups.
-    let horizontal = cluster(false);
-    let vertical = cluster(true);
+    let horizontal = cluster(false, r);
+    let vertical = cluster(true, r);
     let (vertical, run) = match (horizontal, vertical) {
-        (Some(row), Some(column)) if row_spans_questions(words, &row) => (true, column),
-        (Some(row), _) => (false, row),
+        (Some(row), Some(_)) => {
+            // Inspect only this grid's rows. An earlier aligned grid can share
+            // the same left coordinates but is not part of this question.
+            let mut column_runs: Vec<Vec<(TextRect, String)>> = vec![];
+            let mut target_column = None;
+            for (member, _) in &row {
+                let column_run = grid_rows(&cluster(true, *member)?, member.top)?;
+                if duplicate_control(*member, r) {
+                    target_column = Some(column_run.clone());
+                }
+                if !column_runs.iter().any(|other| {
+                    other.first().is_some_and(|(rect, _)| {
+                        (rect.left - member.left).abs() < crate::constants::RADIO_OPTION_ALIGNMENT
+                    })
+                }) {
+                    column_runs.push(column_run);
+                }
+            }
+            if column_runs.len() != row.len() {
+                return None;
+            }
+            let tops = column_runs
+                .iter()
+                .map(|column_run| {
+                    column_run
+                        .iter()
+                        .map(|(rect, _)| *rect)
+                        .min_by(|a, b| a.top.total_cmp(&b.top))
+                        .expect("a grid column has controls")
+                })
+                .collect::<Vec<_>>();
+            if row_spans_questions(words, &tops) {
+                (true, target_column?)
+            } else if rows_are_uniform(&column_runs, row.len()) {
+                (false, row)
+            } else {
+                // A partial grid (an L shape) has no consistent grouping, so
+                // leave the controls separate instead of merging questions.
+                return None;
+            }
+        }
+        (Some(row), None)
+            if row
+                .iter()
+                .any(|(member, _)| cluster(true, *member).is_some()) =>
+        {
+            return None;
+        }
+        (Some(row), None) => (false, row),
+        (None, Some(column))
+            if column
+                .iter()
+                .any(|(member, _)| cluster(false, *member).is_some()) =>
+        {
+            return None;
+        }
         (None, Some(column)) => (true, column),
         (None, None) => return None,
     };
@@ -2325,15 +2642,25 @@ fn aligned_option_group(
         .iter()
         .map(|(rect, _)| rect.left)
         .fold(f32::INFINITY, f32::min);
-    if require_heading {
+    let right = run
+        .iter()
+        .map(|(rect, _)| rect.right)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let bottom = run
+        .iter()
+        .map(|(rect, _)| rect.bottom)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let heading_group = if require_heading {
         let anchor = TextRect {
             left,
             top,
-            right: r.right,
-            bottom: r.bottom,
+            right,
+            bottom,
         };
-        explicit_radio_group(words, anchor, prefix)?;
-    }
+        Some(explicit_radio_group(words, anchor, prefix)?)
+    } else {
+        None
+    };
     let (first, second) = if vertical { (top, left) } else { (left, top) };
     let label = run
         .iter()
@@ -2342,16 +2669,114 @@ fn aligned_option_group(
         .clone();
     // Orientation is part of the identity. Without it, a horizontal group at
     // (left, top) and a vertical group at (top, left) can share a key.
-    Some((
-        format!(
-            "{}_radio_{}_{}_{}",
-            prefix,
-            if vertical { 'v' } else { 'h' },
-            first.round() as i32,
-            second.round() as i32
-        ),
-        label,
-    ))
+    let geometry = format!(
+        "{}_radio_{}_{}_{}",
+        prefix,
+        if vertical { 'v' } else { 'h' },
+        first.round() as i32,
+        second.round() as i32
+    );
+    let group = heading_group.unwrap_or(geometry);
+    Some((group, label))
+}
+
+fn ambiguous_radio_control(rects: &[Shape], words: &[Word], r: TextRect) -> bool {
+    let mut controls: Vec<(TextRect, String)> = Vec::new();
+    for shape in rects.iter().filter(|shape| {
+        shape.closed
+            && shape.round
+            && shape.blank.is_none()
+            && scan_control_size(
+                shape.rect.right - shape.rect.left,
+                shape.rect.bottom - shape.rect.top,
+            )
+            && (shape.rect.right - shape.rect.left - (shape.rect.bottom - shape.rect.top)).abs()
+                < crate::constants::CHECKBOX_SQUARE_TOLERANCE
+    }) {
+        let Some(label) = option_label(words, shape.rect) else {
+            continue;
+        };
+        if controls
+            .iter()
+            .any(|(other, _)| duplicate_control(*other, shape.rect))
+        {
+            continue;
+        }
+        controls.push((shape.rect, label));
+    }
+    if !controls
+        .iter()
+        .any(|(other, _)| duplicate_control(*other, r))
+    {
+        return false;
+    }
+    let cluster = |vertical: bool, target: TextRect| {
+        let mut same = controls
+            .iter()
+            .filter(|(other, _)| {
+                if vertical {
+                    (other.left - target.left).abs() < crate::constants::RADIO_OPTION_ALIGNMENT
+                        && (other.right - other.left - (target.right - target.left)).abs()
+                            < crate::constants::RADIO_OPTION_ALIGNMENT
+                } else {
+                    (other.top - target.top).abs() < crate::constants::RADIO_OPTION_ALIGNMENT
+                        && (other.bottom - other.top - (target.bottom - target.top)).abs()
+                            < crate::constants::RADIO_OPTION_ALIGNMENT
+                }
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        same.sort_by(|a, b| {
+            if vertical {
+                a.0.top.total_cmp(&b.0.top)
+            } else {
+                a.0.left.total_cmp(&b.0.left)
+            }
+        });
+        let gap = |a: &(TextRect, String), b: &(TextRect, String)| {
+            if vertical {
+                b.0.top - a.0.bottom
+            } else {
+                b.0.left - a.0.right
+            }
+        };
+        let in_gap = |value: f32| {
+            (crate::constants::RADIO_OPTION_MIN_GAP..=crate::constants::RADIO_OPTION_MAX_GAP)
+                .contains(&value)
+        };
+        let mut segments: Vec<Vec<(TextRect, String)>> = vec![];
+        let mut current: Vec<(TextRect, String)> = vec![];
+        let mut labels = std::collections::HashSet::new();
+        for control in same {
+            let label = control.1.to_ascii_lowercase();
+            let split = !current.is_empty()
+                && (!in_gap(gap(current.last().unwrap(), &control)) || labels.contains(&label));
+            if split {
+                segments.push(std::mem::take(&mut current));
+                labels.clear();
+            }
+            labels.insert(label);
+            current.push(control);
+        }
+        if !current.is_empty() {
+            segments.push(current);
+        }
+        segments.into_iter().find(|run| {
+            run.len() >= 2
+                && run
+                    .iter()
+                    .any(|(other, _)| duplicate_control(*other, target))
+        })
+    };
+    let horizontal = cluster(false, r);
+    let vertical = cluster(true, r);
+    horizontal.as_ref().is_some_and(|run| {
+        run.iter()
+            .any(|(member, _)| cluster(true, *member).is_some())
+    }) || vertical.as_ref().is_some_and(|run| {
+        run.iter()
+            .any(|(member, _)| cluster(false, *member).is_some())
+    })
 }
 
 fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
@@ -2516,7 +2941,19 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
             None
         };
 
-        let nearby = label(words, r, check, !shape.closed && shape.blank.is_none());
+        let nearby = if check && shape.round {
+            // Use the same short, right-side option caption for the radio's
+            // visible label and its inferred group. General checkbox caption
+            // matching can include an OCR "O" substituted for the circle.
+            let confidence = label(words, r, check, !shape.closed && shape.blank.is_none())
+                .map(|(_, confidence)| confidence)
+                .unwrap_or(1.);
+            option_label(words, r)
+                .map(|text| (text, confidence))
+                .or_else(|| label(words, r, check, !shape.closed && shape.blank.is_none()))
+        } else {
+            label(words, r, check, !shape.closed && shape.blank.is_none())
+        };
         // A repeated column of printed blanks can take a name from the
         // sentence that introduces the table, such as "The description ...
         // is as follows:". This keeps its rows distinct from the section.
@@ -2611,6 +3048,7 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
             || right.is_some()
             || column.is_some()
             || nearby.is_some();
+        let signature_label = date_part.is_none() && table.is_none() && signature.is_some();
         let (label, ocr_conf) = date_part
             .map(|label| (label.to_string(), 1.))
             .or_else(|| table.clone().map(|label| (label, 1.)))
@@ -2651,7 +3089,8 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
         // also lets a bare section marker such as "EXHIBIT 1" name an amount.
         let currency =
             currency_before(words, r) || ['$', '€', '£'].iter().any(|mark| label.contains(*mark));
-        let heading = if weak {
+        let radio_option = check && shape.round;
+        let heading = if weak && !radio_option {
             nearest_heading(words, r, page_height, currency)
         } else {
             None
@@ -2726,9 +3165,13 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
         {
             continue;
         }
+        let ambiguous_radio =
+            check && shape.round && group.is_none() && ambiguous_radio_control(&rects, words, r);
         // An isolated round outline is not enough evidence for a form control.
         // In particular, letters in short words must not become checkboxes.
-        if shape.round && group.is_none() {
+        // A control in an ambiguous L/grid stays a checkbox consistently
+        // with every other control in that ambiguous set.
+        if shape.round && group.is_none() && !ambiguous_radio {
             continue;
         }
         // A caption never chooses a type. Shapes set checkbox, radio, and
@@ -2796,7 +3239,7 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
         } else {
             kind
         };
-        if !shape.closed && signature.is_some() {
+        if !shape.closed && signature_label {
             kind = FieldKind::VisualSignature;
         }
         let mut score = if labeled {
@@ -3135,6 +3578,24 @@ fn clear_names(found: &mut [DetectedField], used: &mut Vec<String>) {
     }
 }
 
+fn refine_review_field(field: &mut DetectedField, rechecked: &DetectedField) {
+    if field.spec.label == "Field" && rechecked.spec.label != "Field" {
+        field.spec.label = rechecked.spec.label.clone();
+    }
+    match (field.spec.kind, rechecked.spec.kind) {
+        (FieldKind::Radio, _) | (_, FieldKind::Radio) => {
+            // Radio membership belongs to the whole group. A per-field
+            // recheck cannot safely change its kind or move it to another group.
+        }
+        (_, kind) => {
+            field.spec.kind = kind;
+            field.spec.group.clear();
+        }
+    }
+    field.confidence.score = rechecked.confidence.score;
+    field.spec.review = field.spec.review || rechecked.spec.review;
+}
+
 fn recheck_crop(input: &PageInput, found: &[DetectedField]) -> (PageInput, (f32, f32)) {
     let uncertain = found
         .iter()
@@ -3173,27 +3634,36 @@ fn recheck_crop(input: &PageInput, found: &[DetectedField]) -> (PageInput, (f32,
             circles: vec![],
             blocked: vec![],
             name_prefix: input.name_prefix.clone(),
+            supplement_ocr: false,
         },
         (left as f32 / input.scale, top as f32 / input.scale),
     )
 }
-fn recognize(
-    mut input: PageInput,
-    cancel: &AtomicBool,
-    language: &str,
-) -> Result<Vec<DetectedField>> {
+fn recognize(mut input: PageInput, cancel: &AtomicBool, language: &str) -> Result<RecognizedPage> {
     let angle = deskew(&mut input, cancel)?;
-    let words = if input.words.is_empty() {
-        ocr(
+    let mut words = input.words.clone();
+    let mut cacheable = true;
+    if input.words.is_empty() || input.supplement_ocr {
+        match ocr(
             &input,
             crate::constants::OCR_FACTOR_PRIMARY,
             crate::constants::OCR_PSM_PRIMARY,
             language,
             cancel,
-        )?
-    } else {
-        input.words.clone()
-    };
+        ) {
+            Ok(ocr_words) => {
+                for word in ocr_words {
+                    if !words.iter().any(|native| duplicate_ocr(native, &word)) {
+                        words.push(word);
+                    }
+                }
+            }
+            Err(error) if input.words.is_empty() || cancel.load(Ordering::Acquire) => {
+                return Err(error);
+            }
+            Err(_) => cacheable = false,
+        }
+    }
     let mut found = candidates(&input, &words);
     // The OCR recheck only refines uncertain fields. When the page already
     // has digital text, unavailable OCR must not discard first-pass fields.
@@ -3207,8 +3677,13 @@ fn recognize(
             cancel,
         ) {
             Ok(second) => Some((second, offset)),
-            Err(error) if input.words.is_empty() => return Err(error),
-            Err(_) => None,
+            Err(error) if input.words.is_empty() || cancel.load(Ordering::Acquire) => {
+                return Err(error);
+            }
+            Err(_) => {
+                cacheable = false;
+                None
+            }
         }
     } else {
         None
@@ -3245,14 +3720,7 @@ fn recognize(
                 // Preserve the pre-recheck label: the second OCR pass is
                 // only a confidence check, not a source for naming. Keep a
                 // better name only when the original was a bare fallback.
-                if field.spec.label == "Field" && rechecked.spec.label != "Field" {
-                    field.spec.label = rechecked.spec.label.clone();
-                }
-                field.spec.kind = rechecked.spec.kind;
-                field.confidence.score = rechecked.confidence.score;
-                // A field that needed a check keeps that mark; only the review
-                // flow clears it. A better OCR pass may add a review, not remove one.
-                field.spec.review = field.spec.review || rechecked.spec.review;
+                refine_review_field(field, rechecked);
             }
         }
     }
@@ -3274,7 +3742,10 @@ fn recognize(
     if cancel.load(Ordering::Acquire) {
         return Err("Field detection cancelled; no fields were created.".into());
     }
-    Ok(found)
+    Ok(RecognizedPage {
+        fields: found,
+        cacheable,
+    })
 }
 
 #[cfg(test)]
@@ -3307,8 +3778,110 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "test".into(),
+            supplement_ocr: false,
         }
     }
+
+    #[test]
+    fn recheck_preserves_radio_membership() {
+        let detected = |kind, group: &str, score| DetectedField {
+            spec: FieldSpec {
+                page: 0,
+                name: "answer".into(),
+                label: "Answer".into(),
+                kind,
+                rect: TextRect {
+                    left: 10.,
+                    top: 10.,
+                    right: 22.,
+                    bottom: 22.,
+                },
+                required: false,
+                read_only: false,
+                options: vec![],
+                group: group.into(),
+                review: true,
+                date_format: crate::constants::DEFAULT_DATE_FORMAT.into(),
+                number_format: "1,234.56".into(),
+                currency: String::new(),
+                decimals: crate::constants::DEFAULT_DECIMALS,
+            },
+            confidence: DetectionConfidence {
+                score,
+                origin: TextRect {
+                    left: 10.,
+                    top: 10.,
+                    right: 22.,
+                    bottom: 22.,
+                },
+            },
+        };
+
+        let mut checkbox = detected(FieldKind::Checkbox, "", 0.5);
+        refine_review_field(&mut checkbox, &detected(FieldKind::Radio, "choices", 0.95));
+        assert_eq!(checkbox.spec.kind, FieldKind::Checkbox);
+        assert!(checkbox.spec.group.is_empty());
+        assert!(checkbox.spec.validate().is_ok());
+
+        let mut radio = detected(FieldKind::Radio, "original", 0.5);
+        refine_review_field(&mut radio, &detected(FieldKind::Radio, "other", 0.95));
+        assert_eq!(radio.spec.kind, FieldKind::Radio);
+        assert_eq!(radio.spec.group, "original");
+        refine_review_field(&mut radio, &detected(FieldKind::Checkbox, "", 0.99));
+        assert_eq!(radio.spec.kind, FieldKind::Radio);
+        assert_eq!(radio.spec.group, "original");
+    }
+
+    #[test]
+    fn final_name_pass_does_not_preview_unselected_page_widgets() {
+        let mut doc = PdfDocument::new();
+        doc.new_page((400., 360.)).unwrap();
+        doc.new_page((400., 360.)).unwrap();
+        let specs = (0..513)
+            .map(|index| FieldSpec {
+                page: 1,
+                name: format!("existing_{index}"),
+                label: format!("Existing {index}"),
+                kind: FieldKind::Text,
+                rect: TextRect {
+                    left: 10.,
+                    top: 10.,
+                    right: 100.,
+                    bottom: 30.,
+                },
+                required: false,
+                read_only: false,
+                options: vec![],
+                group: String::new(),
+                review: false,
+                date_format: crate::constants::DEFAULT_DATE_FORMAT.into(),
+                number_format: "1,234.56".into(),
+                currency: String::new(),
+                decimals: crate::constants::DEFAULT_DECIMALS,
+            })
+            .collect();
+        crate::forms::apply(&mut doc, &viewer_core::FormEdit::Create(specs)).unwrap();
+
+        // The selected page is known empty. Naming must inspect the form tree
+        // without trying to preview the 513 widgets on page 2.
+        let mut detection = DetectionRun::new(1, 0, 1, 1, vec![0], "eng".into())
+            .unwrap()
+            .with_cache(HashMap::from([(0, vec![])]));
+        assert!(detection.advance(&doc).unwrap());
+        assert!(detection.found.is_empty());
+    }
+
+    #[test]
+    fn failed_optional_ocr_pages_are_not_reused() {
+        let mut run = DetectionRun::new(1, 0, 1, 1, vec![0, 1], "eng".into()).unwrap();
+        run.fresh.insert(0, vec![]);
+        run.fresh.insert(1, vec![]);
+        run.uncacheable.insert(0);
+        let fresh = run.take_cacheable_fresh();
+        assert!(!fresh.contains_key(&0), "fallback page must not be cached");
+        assert!(fresh.contains_key(&1));
+    }
+
     #[test]
     fn ocr_model_selects_the_spanish_model() {
         let dir = std::path::Path::new("ocr-root");
@@ -3317,6 +3890,19 @@ mod tests {
         assert_eq!(code, "spa");
         assert_eq!(model, dir.join("tessdata/spa.traineddata"));
         assert!(ocr_model(dir, "deu").is_err());
+    }
+
+    #[test]
+    fn supplementary_ocr_is_suppressed_by_overlapping_native_geometry() {
+        let native = test_word("Name:", 10., 10., 50., 20.);
+        let name = test_word("Name", 10., 10., 44., 20.);
+        let colon = test_word(":", 45., 10., 50., 20.);
+        assert!(duplicate_ocr(&native, &name));
+        assert!(duplicate_ocr(&native, &colon));
+        assert!(!duplicate_ocr(
+            &native,
+            &test_word("Other", 60., 10., 90., 20.)
+        ));
     }
     #[test]
     fn detection_starts_a_bounded_batch_of_page_workers() {
@@ -3658,8 +4244,19 @@ mod tests {
             word("follows:", 54., 86.),
         ];
         assert_eq!(
-            table_column_name(&lead_in, 104., r, 20., 280.),
+            table_column_name(&lead_in, 104., r, 40., 300.),
             Some("Description".into())
+        );
+        let second_column = TextRect {
+            left: 320.,
+            top: 104.,
+            right: 400.,
+            bottom: 122.,
+        };
+        assert_eq!(
+            table_column_name(&lead_in, 104., second_column, 40., 400.),
+            None,
+            "a single-column lead-in must not label its sibling column"
         );
         let generic = vec![
             word("The", 40., 70.),
@@ -3669,13 +4266,13 @@ mod tests {
             word("as", 40., 86.),
             word("follows:", 54., 86.),
         ];
-        assert_eq!(table_column_name(&generic, 104., r, 20., 280.), None);
+        assert_eq!(table_column_name(&generic, 104., r, 40., 300.), None);
         let mid_sentence = vec![
             word("as", 40., 86.),
             word("follows.", 54., 86.),
             word("The", 120., 86.),
         ];
-        assert_eq!(table_column_name(&mid_sentence, 104., r, 20., 280.), None);
+        assert_eq!(table_column_name(&mid_sentence, 104., r, 40., 300.), None);
         let amount = vec![word("$____", 30., 100.)];
         assert_eq!(
             table_column_name(&amount, 104., r, 20., 280.),
@@ -3750,6 +4347,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "signature-pair".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 2, "{found:?}");
@@ -3810,6 +4408,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "test".into(),
+            supplement_ocr: false,
         };
         let result = candidates(&input, &input.words);
         assert_eq!(result.len(), 1);
@@ -3852,6 +4451,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "test".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:#?}");
@@ -3896,6 +4496,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "test".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:#?}");
@@ -3935,6 +4536,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "test".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:#?}");
@@ -3978,6 +4580,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "test".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:#?}");
@@ -4064,6 +4667,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "test".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 2, "{found:#?}");
@@ -4111,6 +4715,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "table".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 6, "{found:#?}");
@@ -4171,6 +4776,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "two-row".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 4, "{found:#?}");
@@ -4240,6 +4846,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "large-box".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -4347,6 +4954,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "large-scan".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -4532,6 +5140,38 @@ mod tests {
         // A three-blank row with no date words keeps its normal caption.
         assert_eq!(certification_date_label(&[], r, baseline, &blanks), None);
     }
+
+    #[test]
+    fn signature_caption_below_a_date_part_keeps_it_text() {
+        let baseline = 100.;
+        let blank = |left: f32, right: f32| TextRect {
+            left,
+            top: baseline,
+            right,
+            bottom: baseline,
+        };
+        let mut input = test_input(
+            vec![
+                test_word("day", 133., 88., 150., 100.),
+                test_word("of", 150., 88., 157., 100.),
+                test_word("20", 270., 88., 280., 100.),
+                test_word("Signature", 100., baseline + 2., 160., baseline + 14.),
+            ],
+            vec![],
+        );
+        input.blanks = vec![blank(100., 130.), blank(160., 270.), blank(280., 300.)];
+        let found = candidates(&input, &input.words);
+        let day = found
+            .iter()
+            .find(|field| field.spec.label == "Date (day)")
+            .expect("the first date part must be detected");
+        assert_eq!(
+            day.spec.kind,
+            FieldKind::Text,
+            "a signature caption below the blank must not turn a date part into a signature"
+        );
+    }
+
     #[test]
     fn scan_checkbox_limits_extend_only_with_label_evidence() {
         let shape = |w: f32, h: f32, native| Shape {
@@ -4721,6 +5361,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "flat".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &words);
         assert_eq!(found.len(), 2, "{found:?}");
@@ -4799,6 +5440,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "sig".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -4906,6 +5548,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "squares".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 2, "{found:?}");
@@ -5094,6 +5737,89 @@ mod tests {
             "a multi-select cue must keep a side-by-side row independent"
         );
     }
+
+    #[test]
+    fn cue_in_another_column_does_not_group_square_checkboxes() {
+        let rect = |x, y, w, h| TextRect {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        let input = PageInput {
+            page: 0,
+            width: 800,
+            height: 500,
+            gray: vec![255; 800 * 500],
+            scale: 2.,
+            words: vec![
+                test_word("Select one", 30., 20., 90., 32.),
+                test_word("Email", 250., 60., 285., 72.),
+                test_word("Phone", 250., 95., 288., 107.),
+            ],
+            vectors: vec![rect(230., 60., 12., 12.), rect(230., 95., 12., 12.)],
+            blanks: vec![],
+            circles: vec![],
+            blocked: vec![],
+            name_prefix: "left-column-cue".into(),
+            supplement_ocr: false,
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(
+            found.iter().all(|f| f.spec.kind == FieldKind::Checkbox),
+            "a cue over another column must not make this checklist exclusive"
+        );
+        assert!(found.iter().all(|f| f.spec.group.is_empty()));
+    }
+
+    #[test]
+    fn shifted_square_row_shares_one_radio_group() {
+        let rect = |x, y, w, h| TextRect {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        let input = PageInput {
+            page: 0,
+            width: 800,
+            height: 500,
+            gray: vec![255; 800 * 500],
+            scale: 2.,
+            words: vec![
+                test_word("Select one", 90., 20., 390., 32.),
+                test_word("One", 120., 60., 150., 72.),
+                test_word("Two", 220., 64., 250., 76.),
+                test_word("Three", 320., 68., 360., 80.),
+            ],
+            vectors: vec![
+                rect(100., 60., 12., 12.),
+                rect(200., 64., 12., 12.),
+                rect(300., 68., 12., 12.),
+            ],
+            blanks: vec![],
+            circles: vec![],
+            blocked: vec![],
+            name_prefix: "shifted-row".into(),
+            supplement_ocr: false,
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 3, "{found:?}");
+        assert!(found.iter().all(|f| f.spec.kind == FieldKind::Radio));
+        let group = |label: &str| {
+            found
+                .iter()
+                .find(|field| field.spec.label == label)
+                .unwrap()
+                .spec
+                .group
+                .clone()
+        };
+        assert_eq!(group("One"), group("Two"));
+        assert_eq!(group("Two"), group("Three"));
+    }
+
     #[test]
     fn open_line_label_ignores_a_table_header_above_it() {
         let rect = |left, top, right, bottom| TextRect {
@@ -5124,6 +5850,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "line".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -5169,6 +5896,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "currency".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -5209,6 +5937,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "notes".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:#?}");
@@ -5242,6 +5971,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "priority".into(),
+            supplement_ocr: false,
         };
         // The box alone is a real field, so a pass cannot come from it
         // being rejected for another reason.
@@ -5291,6 +6021,7 @@ mod tests {
             circles: vec![rect(100., 60., 12., 12.), rect(100., 95., 12., 12.)],
             blocked: vec![],
             name_prefix: "choices".into(),
+            supplement_ocr: false,
         };
         assert_eq!(
             option_label(&input.words, rect(100., 60., 12., 12.)),
@@ -5318,6 +6049,35 @@ mod tests {
         assert_eq!(found[0].spec.group, found[1].spec.group);
         assert_eq!(found[0].spec.label, "Yes");
         assert_eq!(found[1].spec.label, "No");
+    }
+
+    #[test]
+    fn ambiguous_l_shaped_radio_controls_stay_consistent() {
+        let rect = |x, y, w, h| TextRect {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        let words = vec![
+            test_word("Yes", 120., 60., 140., 72.),
+            test_word("No", 195., 60., 210., 72.),
+            test_word("Maybe", 120., 95., 160., 107.),
+        ];
+        let mut input = test_input(words, vec![]);
+        input.circles = vec![
+            rect(100., 60., 12., 12.),
+            rect(175., 60., 12., 12.),
+            rect(100., 95., 12., 12.),
+        ];
+
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 3, "{found:?}");
+        assert!(
+            found
+                .iter()
+                .all(|field| field.spec.kind == FieldKind::Checkbox)
+        );
     }
 
     #[test]
@@ -5351,6 +6111,7 @@ mod tests {
             circles: vec![rect(100., 60., 12., 12.), rect(100., 95., 12., 12.)],
             blocked: vec![],
             name_prefix: "left-labels".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 2, "{found:?}");
@@ -5392,6 +6153,7 @@ mod tests {
             circles,
             blocked: vec![],
             name_prefix: "two-questions".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 4, "{found:?}");
@@ -5435,6 +6197,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "two-square-questions".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 4, "{found:?}");
@@ -5444,6 +6207,70 @@ mod tests {
         assert_ne!(
             found[0].spec.group, found[2].spec.group,
             "a second select-one heading must start a new radio group"
+        );
+    }
+
+    #[test]
+    fn side_by_side_square_questions_with_same_height_cues_stay_separate() {
+        let rect = |x, y, w, h| TextRect {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        let word = |text: &str, x, y, w| Word {
+            text: text.into(),
+            rect: rect(x, y, w, 12.),
+            confidence: 1.,
+        };
+        let input = PageInput {
+            page: 0,
+            width: 800,
+            height: 500,
+            gray: vec![255; 800 * 500],
+            scale: 2.,
+            words: vec![
+                word("Select one", 30., 20., 70.),
+                word("Select one", 230., 20., 70.),
+                word("Email", 120., 60., 35.),
+                word("Monthly", 320., 60., 47.),
+                word("Mail", 120., 95., 26.),
+                word("Annual", 320., 95., 41.),
+            ],
+            vectors: vec![
+                rect(100., 60., 12., 12.),
+                rect(300., 60., 12., 12.),
+                rect(100., 95., 12., 12.),
+                rect(300., 95., 12., 12.),
+            ],
+            blanks: vec![],
+            circles: vec![],
+            blocked: vec![],
+            name_prefix: "same-height-cues".into(),
+            supplement_ocr: false,
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 4, "{found:?}");
+        assert!(
+            found
+                .iter()
+                .all(|field| field.spec.kind == FieldKind::Radio)
+        );
+        let group = |label: &str| {
+            found
+                .iter()
+                .find(|field| field.spec.label == label)
+                .unwrap()
+                .spec
+                .group
+                .clone()
+        };
+        assert_eq!(group("Email"), group("Mail"));
+        assert_eq!(group("Monthly"), group("Annual"));
+        assert_ne!(
+            group("Email"),
+            group("Monthly"),
+            "same-height cues in separate columns must not merge their radio groups"
         );
     }
 
@@ -5482,6 +6309,7 @@ mod tests {
             ],
             blocked: vec![],
             name_prefix: "transposed".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 4, "{found:?}");
@@ -5524,6 +6352,7 @@ mod tests {
             circles: vec![rect(100., 60., 12., 12.), rect(230., 60., 12., 12.)],
             blocked: vec![],
             name_prefix: "horizontal".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 2, "{found:?}");
@@ -5568,6 +6397,7 @@ mod tests {
             ],
             blocked: vec![],
             name_prefix: "two-columns".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 4, "{found:?}");
@@ -5586,6 +6416,370 @@ mod tests {
             group("Email"),
             group("Monthly"),
             "side-by-side questions must not share one answer"
+        );
+    }
+
+    #[test]
+    fn stacked_horizontal_radio_questions_keep_their_rows() {
+        let rect = |x, y, w, h| TextRect {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        let input = PageInput {
+            page: 0,
+            width: 800,
+            height: 500,
+            gray: vec![255; 800 * 500],
+            scale: 2.,
+            words: vec![
+                test_word("Yes", 120., 60., 140., 72.),
+                test_word("No", 250., 60., 266., 72.),
+                test_word("Email", 120., 95., 155., 107.),
+                test_word("Phone", 250., 95., 288., 107.),
+            ],
+            vectors: vec![],
+            blanks: vec![],
+            circles: vec![
+                rect(100., 60., 12., 12.),
+                rect(230., 60., 12., 12.),
+                rect(100., 95., 12., 12.),
+                rect(230., 95., 12., 12.),
+            ],
+            blocked: vec![],
+            name_prefix: "stacked-horizontal".into(),
+            supplement_ocr: false,
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 4, "{found:?}");
+        assert!(
+            found
+                .iter()
+                .all(|field| field.spec.kind == FieldKind::Radio)
+        );
+        let group = |label: &str| {
+            found
+                .iter()
+                .find(|field| field.spec.label == label)
+                .unwrap()
+                .spec
+                .group
+                .clone()
+        };
+        assert_eq!(group("Yes"), group("No"));
+        assert_eq!(group("Email"), group("Phone"));
+        assert_ne!(
+            group("Yes"),
+            group("Email"),
+            "a lower row must not treat the previous row's labels as headings"
+        );
+    }
+
+    #[test]
+    fn multi_word_column_headings_keep_side_by_side_questions_separate() {
+        let rect = |x, y, w, h| TextRect {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        let input = PageInput {
+            page: 0,
+            width: 800,
+            height: 500,
+            gray: vec![255; 800 * 500],
+            scale: 2.,
+            words: vec![
+                test_word("Preferred", 100., 20., 160., 32.),
+                test_word("delivery", 164., 20., 210., 32.),
+                test_word("method", 214., 20., 255., 32.),
+                test_word("Preferred", 330., 20., 390., 32.),
+                test_word("billing", 394., 20., 432., 32.),
+                test_word("method", 436., 20., 477., 32.),
+                test_word("Email", 120., 60., 155., 72.),
+                test_word("Monthly", 350., 60., 397., 72.),
+                test_word("Mail", 120., 95., 146., 107.),
+                test_word("Annual", 350., 95., 391., 107.),
+            ],
+            vectors: vec![],
+            blanks: vec![],
+            circles: vec![
+                rect(100., 60., 12., 12.),
+                rect(330., 60., 12., 12.),
+                rect(100., 95., 12., 12.),
+                rect(330., 95., 12., 12.),
+            ],
+            blocked: vec![],
+            name_prefix: "multi-word-headings".into(),
+            supplement_ocr: false,
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 4, "{found:?}");
+        assert!(
+            found
+                .iter()
+                .all(|field| field.spec.kind == FieldKind::Radio)
+        );
+        let group = |label: &str| {
+            found
+                .iter()
+                .find(|field| field.spec.label == label)
+                .unwrap()
+                .spec
+                .group
+                .clone()
+        };
+        assert_eq!(group("Email"), group("Mail"));
+        assert_eq!(group("Monthly"), group("Annual"));
+        assert_ne!(
+            group("Email"),
+            group("Monthly"),
+            "headings that share their first word must still separate the questions"
+        );
+    }
+
+    #[test]
+    fn wrapped_column_headings_keep_side_by_side_questions_separate() {
+        let rect = |x, y, w, h| TextRect {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        let input = PageInput {
+            page: 0,
+            width: 800,
+            height: 500,
+            gray: vec![255; 800 * 500],
+            scale: 2.,
+            words: vec![
+                test_word("Preferred", 100., 20., 140., 32.),
+                test_word("delivery", 144., 20., 170., 32.),
+                test_word("method", 100., 36., 140., 48.),
+                test_word("Preferred", 200., 20., 240., 32.),
+                test_word("billing", 244., 20., 270., 32.),
+                test_word("method", 200., 36., 240., 48.),
+                test_word("Email", 120., 80., 155., 92.),
+                test_word("Monthly", 220., 80., 267., 92.),
+                test_word("Mail", 120., 115., 146., 127.),
+                test_word("Annual", 220., 115., 261., 127.),
+            ],
+            vectors: vec![],
+            blanks: vec![],
+            circles: vec![
+                rect(100., 80., 12., 12.),
+                rect(200., 80., 12., 12.),
+                rect(100., 115., 12., 12.),
+                rect(200., 115., 12., 12.),
+            ],
+            blocked: vec![],
+            name_prefix: "wrapped-headings".into(),
+            supplement_ocr: false,
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 4, "{found:?}");
+        assert!(
+            found
+                .iter()
+                .all(|field| field.spec.kind == FieldKind::Radio)
+        );
+        let group = |label: &str| {
+            found
+                .iter()
+                .find(|field| field.spec.label == label)
+                .unwrap()
+                .spec
+                .group
+                .clone()
+        };
+        assert_eq!(group("Email"), group("Mail"));
+        assert_eq!(group("Monthly"), group("Annual"));
+        assert_ne!(
+            group("Email"),
+            group("Monthly"),
+            "a wrapped heading block must still separate the questions"
+        );
+    }
+
+    #[test]
+    fn neighboring_wrapped_heading_does_not_hide_a_shorter_heading() {
+        let rect = |x, y, w, h| TextRect {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        let input = PageInput {
+            page: 0,
+            width: 800,
+            height: 500,
+            gray: vec![255; 800 * 500],
+            scale: 2.,
+            words: vec![
+                test_word("Delivery", 100., 20., 140., 32.),
+                test_word("method", 144., 20., 180., 32.),
+                test_word("Billing", 210., 10., 270., 22.),
+                test_word("method", 210., 34., 270., 46.),
+                test_word("Email", 120., 80., 155., 92.),
+                test_word("Monthly", 230., 80., 277., 92.),
+                test_word("Mail", 120., 115., 146., 127.),
+                test_word("Annual", 230., 115., 271., 127.),
+            ],
+            vectors: vec![],
+            blanks: vec![],
+            circles: vec![
+                rect(100., 80., 12., 12.),
+                rect(210., 80., 12., 12.),
+                rect(100., 115., 12., 12.),
+                rect(210., 115., 12., 12.),
+            ],
+            blocked: vec![],
+            name_prefix: "neighbor-wrapped".into(),
+            supplement_ocr: false,
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 4, "{found:?}");
+        assert!(
+            found
+                .iter()
+                .all(|field| field.spec.kind == FieldKind::Radio)
+        );
+        let group = |label: &str| {
+            found
+                .iter()
+                .find(|field| field.spec.label == label)
+                .unwrap()
+                .spec
+                .group
+                .clone()
+        };
+        assert_eq!(group("Email"), group("Mail"));
+        assert_eq!(group("Monthly"), group("Annual"));
+        assert_ne!(
+            group("Email"),
+            group("Monthly"),
+            "a neighboring wrapped line must not hide this column's heading"
+        );
+    }
+
+    #[test]
+    fn earlier_aligned_grid_does_not_supply_headings_for_a_later_grid() {
+        let rect = |x, y, w, h| TextRect {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        let input = PageInput {
+            page: 0,
+            width: 800,
+            height: 500,
+            gray: vec![255; 800 * 500],
+            scale: 2.,
+            words: vec![
+                test_word("A", 120., 40., 130., 52.),
+                test_word("B", 250., 40., 260., 52.),
+                test_word("C", 120., 60., 130., 72.),
+                test_word("D", 250., 60., 260., 72.),
+                test_word("Delivery", 100., 120., 160., 132.),
+                test_word("Billing", 230., 120., 290., 132.),
+                test_word("Email", 120., 150., 155., 162.),
+                test_word("Monthly", 250., 150., 297., 162.),
+                test_word("Mail", 120., 180., 146., 192.),
+                test_word("Annual", 250., 180., 291., 192.),
+            ],
+            vectors: vec![],
+            blanks: vec![],
+            circles: vec![
+                rect(100., 40., 12., 12.),
+                rect(230., 40., 12., 12.),
+                rect(100., 60., 12., 12.),
+                rect(230., 60., 12., 12.),
+                rect(100., 150., 12., 12.),
+                rect(230., 150., 12., 12.),
+                rect(100., 180., 12., 12.),
+                rect(230., 180., 12., 12.),
+            ],
+            blocked: vec![],
+            name_prefix: "two-grids".into(),
+            supplement_ocr: false,
+        };
+        let found = candidates(&input, &input.words);
+        let group = |label: &str| {
+            found
+                .iter()
+                .find(|field| field.spec.label == label)
+                .unwrap()
+                .spec
+                .group
+                .clone()
+        };
+        assert_eq!(group("Email"), group("Mail"));
+        assert_eq!(group("Monthly"), group("Annual"));
+        assert_ne!(
+            group("Email"),
+            group("Monthly"),
+            "a later grid must use its own headings, not an earlier grid's top row"
+        );
+    }
+
+    #[test]
+    fn distant_control_does_not_disable_a_valid_radio_grid() {
+        let rect = |x, y, w, h| TextRect {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        let input = PageInput {
+            page: 0,
+            width: 800,
+            height: 500,
+            gray: vec![255; 800 * 500],
+            scale: 2.,
+            words: vec![
+                test_word("Yes", 120., 60., 140., 72.),
+                test_word("No", 250., 60., 266., 72.),
+                test_word("Email", 120., 95., 155., 107.),
+                test_word("Phone", 250., 95., 288., 107.),
+                test_word("Stray", 120., 400., 160., 412.),
+            ],
+            vectors: vec![],
+            blanks: vec![],
+            circles: vec![
+                rect(100., 60., 12., 12.),
+                rect(230., 60., 12., 12.),
+                rect(100., 95., 12., 12.),
+                rect(230., 95., 12., 12.),
+                rect(100., 400., 12., 12.),
+            ],
+            blocked: vec![],
+            name_prefix: "distant-control".into(),
+            supplement_ocr: false,
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 4, "{found:?}");
+        assert!(
+            found
+                .iter()
+                .all(|field| field.spec.kind == FieldKind::Radio)
+        );
+        let group = |label: &str| {
+            found
+                .iter()
+                .find(|field| field.spec.label == label)
+                .unwrap()
+                .spec
+                .group
+                .clone()
+        };
+        assert_eq!(group("Yes"), group("No"));
+        assert_eq!(group("Email"), group("Phone"));
+        assert_ne!(
+            group("Yes"),
+            group("Email"),
+            "a distant control must not turn a valid grid into checkboxes"
         );
     }
 
@@ -5620,6 +6814,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "sizes".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 2, "{found:?}");
@@ -5646,6 +6841,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "unlabelled".into(),
+            supplement_ocr: false,
         };
         assert!(candidates(&input, &input.words).is_empty());
     }
@@ -5675,6 +6871,7 @@ mod tests {
             circles: vec![rect(100., 60., 12., 12.), rect(100., 95., 12., 12.)],
             blocked: vec![],
             name_prefix: "duplicate-labels".into(),
+            supplement_ocr: false,
         };
         assert!(candidates(&input, &input.words).is_empty());
     }
@@ -5710,6 +6907,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "filled".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -5750,6 +6948,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "small-scan".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -5790,6 +6989,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "high-res-scan".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -5833,6 +7033,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "marked-scan".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -5873,6 +7074,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "weak-scan".into(),
+            supplement_ocr: false,
         };
         assert!(candidates(&input, &input.words).is_empty());
     }
@@ -5910,6 +7112,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "consent".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -5947,6 +7150,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "tiny-filled".into(),
+            supplement_ocr: false,
         };
         assert!(candidates(&input, &input.words).is_empty());
     }
@@ -5988,6 +7192,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "hand-drawn".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -6031,6 +7236,7 @@ mod tests {
             circles: vec![],
             blocked: vec![],
             name_prefix: "duplicate".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -6073,6 +7279,7 @@ mod tests {
             circles: vec![rect(100., 60., 12., 12.), rect(100., 95., 12., 12.)],
             blocked: vec![],
             name_prefix: "radios".into(),
+            supplement_ocr: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 2);

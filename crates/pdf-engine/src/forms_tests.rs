@@ -68,6 +68,47 @@ fn a_broken_acroform_still_counts_as_a_form() {
 }
 
 #[test]
+fn existing_names_include_page_widgets_unlinked_from_the_form_tree() {
+    let mut doc = blank();
+    apply(
+        &mut doc,
+        &FormEdit::Create(vec![spec(FieldKind::Text, "orphan_name", 40.)]),
+    )
+    .unwrap();
+    let mut form = root(&doc).unwrap().get_dict("AcroForm").unwrap().unwrap();
+    form.dict_put("Fields", doc.new_array().unwrap()).unwrap();
+    assert!(objects(&doc).unwrap().is_empty());
+    assert!(
+        existing_names(&doc)
+            .unwrap()
+            .contains(&"orphan_name".into())
+    );
+}
+
+#[test]
+fn existing_names_isolates_page_limits_and_unreadable_names() {
+    let mut doc = blank();
+    doc.new_page((500., 500.)).unwrap();
+    doc.new_page((500., 500.)).unwrap();
+    let first = spec(FieldKind::Text, "first", 40.);
+    let mut second = spec(FieldKind::Text, "second", 40.);
+    second.page = 1;
+    let mut broken = spec(FieldKind::Text, "broken", 40.);
+    broken.page = 2;
+    apply(&mut doc, &FormEdit::Create(vec![first, second, broken])).unwrap();
+    let broken_id = page(&doc, 2).unwrap().remove(0).id;
+    let mut broken = doc.new_indirect(broken_id.field, 0).unwrap();
+    broken.dict_put("T", doc.new_int(123).unwrap()).unwrap();
+    let mut form = root(&doc).unwrap().get_dict("AcroForm").unwrap().unwrap();
+    form.dict_put("Fields", doc.new_array().unwrap()).unwrap();
+
+    // Each page gets its own budget even when names must come from widgets.
+    let names = existing_names_with_limit(&doc, 1).unwrap();
+    assert!(names.contains(&"first".into()));
+    assert!(names.contains(&"second".into()));
+}
+
+#[test]
 fn multiline_fields_keep_their_flag_and_line_breaks() {
     let mut d = blank();
     let mut notes = spec(FieldKind::Multiline, "notes", 40.);
