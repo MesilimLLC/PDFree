@@ -41,7 +41,7 @@ Section: graphics
 Priority: optional
 Architecture: amd64
 Maintainer: Mesilim LLC
-Depends: libc6, libssl3t64 | libssl3, libfontconfig1, libfreetype6, libx11-6, libx11-xcb1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libwayland-egl1, libegl1, libgl1, libxcursor1, libxi6, libxrandr2, libxext6, libxrender1, libxcb-render0, libxcb-shape0, libxcb-xfixes0, libdbus-1-3, xdg-utils, xdg-desktop-portal, cups-client, tesseract-ocr, tesseract-ocr-eng
+Depends: libc6, libssl3t64 | libssl3, libfontconfig1, libfreetype6, libx11-6, libx11-xcb1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libwayland-egl1, libegl1, libgl1, libxcursor1, libxi6, libxrandr2, libxext6, libxrender1, libxcb-render0, libxcb-shape0, libxcb-xfixes0, libdbus-1-3, xdg-utils, xdg-desktop-portal, cups-client, tesseract-ocr, tesseract-ocr-eng, tesseract-ocr-spa
 Recommends: xdg-desktop-portal-gtk
 Description: PDF reader, editor, forms and offline OCR
  PDFree is a desktop application for reading and editing PDF documents.

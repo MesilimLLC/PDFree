@@ -55,6 +55,10 @@ PY
     while IFS=$'\t' read -r model_name model_code model_url model_sha; do
         [[ "$model_url" == https://* && "$model_sha" =~ ^[0-9a-f]{64}$ ]] || exit 1
         model="$ocr_dir/tessdata/$model_code.traineddata"
+        if [[ -e "$model" && ! -f "$model" ]]; then
+            echo "$model_name model destination is not a regular file: $model" >&2
+            exit 1
+        fi
         have=
         if [[ -f "$model" ]]; then
             have=$(hash_file "$model")
@@ -65,6 +69,7 @@ PY
             [[ $(hash_file "$temporary") == "$model_sha" ]] || { echo "$model_name model checksum mismatch." >&2; exit 1; }
             mv -f -- "$temporary" "$model"
             temporary=
+            [[ -f "$model" ]] || { echo "$model_name model destination is not a regular file: $model" >&2; exit 1; }
         fi
         model_count=$((model_count + 1))
     done < "$model_rows_file"
@@ -128,8 +133,8 @@ if [[ ! -x "$ocr_dir/env/bin/tesseract" ]]; then
 fi
 
 mkdir -p "$ocr_dir/tessdata"
-if [[ -L "$ocr_dir/tesseract.exe" || ! -e "$ocr_dir/tesseract.exe" ]]; then
-    ln -sfn "$ocr_dir/env/bin/tesseract" "$ocr_dir/tesseract.exe"
+if [[ -L "$ocr_dir/tesseract" || ! -e "$ocr_dir/tesseract" ]]; then
+    ln -sfn "$ocr_dir/env/bin/tesseract" "$ocr_dir/tesseract"
 fi
 if [[ -L "$ocr_dir/tessdata/configs" ]]; then
     ln -sfn "$ocr_dir/env/share/tessdata/configs" "$ocr_dir/tessdata/configs"
@@ -175,6 +180,10 @@ while IFS=$'\t' read -r model_name model_code model_url model_sha; do
         exit 1
     fi
     model="$ocr_dir/tessdata/$model_code.traineddata"
+    if [[ -e "$model" && ! -f "$model" ]]; then
+        echo "$model_name model destination is not a regular file: $model" >&2
+        exit 1
+    fi
     have=
     if [[ -f "$model" ]]; then
         have=$(hash_file "$model")
@@ -190,6 +199,10 @@ while IFS=$'\t' read -r model_name model_code model_url model_sha; do
         fi
         mv -f -- "$temporary" "$model"
         temporary=
+        if [[ ! -f "$model" ]]; then
+            echo "$model_name model destination is not a regular file: $model" >&2
+            exit 1
+        fi
     fi
     model_count=$((model_count + 1))
 done <<< "$model_rows"
@@ -205,7 +218,7 @@ if [[ "$(hash_file "$ocr_dir/tessdata/configs/tsv")" != "$tsv_sha" ]]; then
     echo "tsv config checksum mismatch: $ocr_dir/tessdata/configs/tsv" >&2
     exit 1
 fi
-"$ocr_dir/tesseract.exe" --version
+"$ocr_dir/tesseract" --version
 echo "OCR worker: $ocr_dir"
 cd "$root"
 PDFREE_OCR_DIR="$ocr_dir" cargo test -p pdf-engine --test detection --test detection_quality -- --test-threads=1

@@ -2519,6 +2519,27 @@ fn grid_rows(run: &[(TextRect, String)], row_top: f32) -> Option<Vec<(TextRect, 
     (!rows.is_empty()).then_some(rows)
 }
 
+fn option_run_bounds(run: &[(TextRect, String)]) -> TextRect {
+    TextRect {
+        left: run
+            .iter()
+            .map(|(rect, _)| rect.left)
+            .fold(f32::INFINITY, f32::min),
+        top: run
+            .iter()
+            .map(|(rect, _)| rect.top)
+            .fold(f32::INFINITY, f32::min),
+        right: run
+            .iter()
+            .map(|(rect, _)| rect.right)
+            .fold(f32::NEG_INFINITY, f32::max),
+        bottom: run
+            .iter()
+            .map(|(rect, _)| rect.bottom)
+            .fold(f32::NEG_INFINITY, f32::max),
+    }
+}
+
 /// Return one shared group name and this control's short option label.
 fn aligned_option_group(
     rects: &[Shape],
@@ -2667,6 +2688,18 @@ fn aligned_option_group(
     // questions and the columns are the groups.
     let horizontal = cluster(false, r);
     let vertical = cluster(true, r);
+    // A square control is a checkbox unless a select-one cue belongs to its
+    // whole row or column. Check that inexpensive rejection before expanding
+    // every column of a grid; an ordinary checklist must not pay for radio
+    // grid analysis once per box.
+    if require_heading
+        && [&horizontal, &vertical]
+            .into_iter()
+            .flatten()
+            .all(|run| explicit_radio_group(words, option_run_bounds(run), prefix).is_none())
+    {
+        return None;
+    }
     let (vertical, run) = match (horizontal, vertical) {
         (Some(row), Some(_)) => {
             // Inspect only this grid's rows. An earlier aligned grid can share
@@ -2727,33 +2760,12 @@ fn aligned_option_group(
         (None, Some(column)) => (true, column),
         (None, None) => return None,
     };
-    let top = run
-        .iter()
-        .map(|(rect, _)| rect.top)
-        .fold(f32::INFINITY, f32::min);
-    let left = run
-        .iter()
-        .map(|(rect, _)| rect.left)
-        .fold(f32::INFINITY, f32::min);
-    let right = run
-        .iter()
-        .map(|(rect, _)| rect.right)
-        .fold(f32::NEG_INFINITY, f32::max);
-    let bottom = run
-        .iter()
-        .map(|(rect, _)| rect.bottom)
-        .fold(f32::NEG_INFINITY, f32::max);
-    let heading_group = if require_heading {
-        let anchor = TextRect {
-            left,
-            top,
-            right,
-            bottom,
-        };
-        Some(explicit_radio_group(words, anchor, prefix)?)
-    } else {
-        None
-    };
+    let anchor = option_run_bounds(&run);
+    let (left, top, right, bottom) = (anchor.left, anchor.top, anchor.right, anchor.bottom);
+    let heading_group = explicit_radio_group(words, anchor, prefix);
+    if require_heading && heading_group.is_none() {
+        return None;
+    }
     let label = run
         .iter()
         .find(|(other, _)| duplicate_control(*other, r))?
@@ -3175,8 +3187,10 @@ fn candidates(input: &PageInput, words: &[Word]) -> Vec<DetectedField> {
             None
         };
         let group = if check && shape.round {
-            explicit_radio_group(words, r, &input.name_prefix)
-                .or_else(|| aligned_option.as_ref().map(|(group, _)| group.clone()))
+            aligned_option
+                .as_ref()
+                .map(|(group, _)| group.clone())
+                .or_else(|| explicit_radio_group(words, r, &input.name_prefix))
         } else {
             aligned_option.as_ref().map(|(group, _)| group.clone())
         };
@@ -5626,6 +5640,42 @@ mod tests {
         assert_eq!(found.len(), 2, "{found:?}");
         assert!(found.iter().all(|f| f.spec.kind == FieldKind::Radio));
         assert_eq!(found[0].spec.group, found[1].spec.group);
+    }
+
+    #[test]
+    fn horizontal_radio_row_uses_one_cue_scoped_group() {
+        let rect = |x, y, w, h| TextRect {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        let input = PageInput {
+            page: 0,
+            width: 800,
+            height: 500,
+            gray: vec![255; 800 * 500],
+            scale: 2.,
+            words: vec![
+                test_word("Select one", 50., 20., 115., 32.),
+                test_word("Yes", 120., 60., 150., 72.),
+                test_word("No", 240., 60., 264., 72.),
+            ],
+            vectors: vec![],
+            blanks: vec![],
+            circles: vec![rect(100., 60., 12., 12.), rect(220., 60., 12., 12.)],
+            blocked: vec![],
+            name_prefix: "horizontal-cue".into(),
+            supplement_ocr: false,
+        };
+        let found = candidates(&input, &input.words);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found.iter().all(|f| f.spec.kind == FieldKind::Radio));
+        assert!(!found[0].spec.group.is_empty());
+        assert_eq!(
+            found[0].spec.group, found[1].spec.group,
+            "the row must resolve its select-one cue once for every member"
+        );
     }
 
     #[test]

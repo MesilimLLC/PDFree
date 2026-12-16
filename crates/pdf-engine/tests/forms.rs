@@ -611,21 +611,31 @@ fn confirm_all_clears_review_on_selected_fields_in_one_undo_step() {
     assert!(e.edit(1, rev, 2, 3, EditCommand::Form(FormEdit::ConfirmAll(ids))));
     let rev = changed(&e);
     let confirmed = fields(&e, rev);
+    let reviewed = confirmed
+        .iter()
+        .filter(|f| f.spec.name.ends_with("review"))
+        .collect::<Vec<_>>();
+    assert_eq!(reviewed.len(), 2, "both reviewed fields must exist");
+    assert!(
+        reviewed.iter().all(|f| !f.spec.review),
+        "both reviewed fields must be confirmed"
+    );
     assert!(
         confirmed
             .iter()
-            .filter(|f| f.spec.name.ends_with("review"))
-            .all(|f| !f.spec.review),
-        "both reviewed fields must be confirmed"
+            .any(|f| f.spec.name == "plain" && !f.spec.review),
+        "the unreviewed field must survive unchanged"
     );
     assert!(e.edit(1, rev, 3, 4, EditCommand::Undo));
     let rev = changed(&e);
     let restored = fields(&e, rev);
+    let reviewed = restored
+        .iter()
+        .filter(|f| f.spec.name.ends_with("review"))
+        .collect::<Vec<_>>();
+    assert_eq!(reviewed.len(), 2, "undo must restore both reviewed fields");
     assert!(
-        restored
-            .iter()
-            .filter(|f| f.spec.name.ends_with("review"))
-            .all(|f| f.spec.review),
+        reviewed.iter().all(|f| f.spec.review),
         "one undo must restore both review marks"
     );
 }

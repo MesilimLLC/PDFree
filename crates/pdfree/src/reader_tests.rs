@@ -1925,6 +1925,20 @@ fn clear_cache_action_works_without_a_document_or_form_panel() {
         );
     };
     open_more();
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_more_menu_visible() && u.get_more_index() == 1
+    });
+    for _ in 0..15 {
+        if ui.get_more_index() == 10 {
+            break;
+        }
+        press_key(&ui, Key::DownArrow.into());
+    }
+    assert_eq!(
+        ui.get_more_index(),
+        10,
+        "keyboard focus must reach the detection-cache item"
+    );
     press_key(&ui, Key::Return.into());
     wait(&mut state.borrow_mut(), &ui, |_, u| {
         u.get_file_message().starts_with("Detection cache is empty")
@@ -2031,7 +2045,7 @@ fn more_menu_keyboard_keeps_items_visible_at_minimum_size() {
         (6, "Keyboard shortcuts"),
         (7, "About PDFree"),
         (8, "Remember recent files"),
-        (10, "Clear cache"),
+        (10, "Clear detection cache"),
         (11, "Manage pages"),
         (12, "Annotations"),
         (13, "Motion settings…"),
@@ -2159,7 +2173,7 @@ fn more_menu_focus_keeps_items_visible_at_minimum_size() {
         (7, "About PDFree"),
         (8, "Turn off recent files"),
         (9, "Clear recent files"),
-        (10, "Clear cache"),
+        (10, "Clear detection cache"),
         (11, "Manage pages"),
         (12, "Annotations"),
         (13, "Motion settings…"),
@@ -2265,8 +2279,8 @@ fn spanish_panel_starts_detection_with_the_spanish_ocr_model() {
     );
     assert_eq!(
         ui.get_detection_status(),
-        "Scanning page 1 locally…",
-        "a one-page selected range should use the singular scope"
+        "Reconociendo campos localmente… (página 1)",
+        "a one-page selected range should use the singular localized scope"
     );
     ui.invoke_action("form-cancel-detection".into());
     wait(&mut state.borrow_mut(), &ui, |_, u| {
@@ -6014,13 +6028,41 @@ fn values_file_round_trip_reports_unmatched_fields() {
                 .any(|f| f.spec.name == "p1_customer_name" && f.spec.label == "Customer full name")
     });
 
+    // Change the stored value before reimporting. The final assertion must
+    // prove that the stable-name match restored the exported value, rather
+    // than passing because the value was already correct.
+    let customer = state
+        .borrow()
+        .forms
+        .records
+        .values()
+        .flatten()
+        .position(|f| f.spec.name == "p1_customer_name")
+        .unwrap();
+    state.borrow_mut().form_select(&ui, customer as i32);
+    ui.set_form_value("Changed before import".into());
+    ui.invoke_action("form-commit".into());
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy()
+            && s.forms.records.values().flatten().any(|f| {
+                f.spec.name == "p1_customer_name" && f.value.text() == "Changed before import"
+            })
+    });
+    let revision_before_import = state.borrow().editor.revision;
+
     // An unchanged export must import again by Name, even after the label
     // changed: the exported button state is a value the field accepts.
     state
         .borrow_mut()
         .values_dialog_result(&ui, 1, ValuesDialog::Import, Some(export.clone()));
-    wait(&mut state.borrow_mut(), &ui, |_, u| {
-        u.get_form_status().contains("Importing") && !u.get_form_status().contains("did not match")
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy()
+            && s.editor.revision != revision_before_import
+            && s.forms
+                .records
+                .values()
+                .flatten()
+                .any(|f| f.spec.name == "p1_customer_name" && f.value.text() == "Ada Lovelace")
     });
     let status = ui.get_form_status().to_string();
     assert!(!status.contains("cannot be used"), "{status}");
@@ -6583,6 +6625,44 @@ fn field_browser_rows_follow_rename_delete_undo_and_redo() {
         browser_field_row(&deleted, "member_phone").title,
         "Member 1 · Phone"
     );
+}
+
+#[test]
+fn rebuilding_browser_rows_drops_a_stale_deferred_reveal() {
+    let (_, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    ui.set_form_browser_reveal_target(1);
+    state.borrow_mut().action(&ui, "form-browser-refresh");
+    assert_eq!(
+        ui.get_form_browser_reveal_target(),
+        -1,
+        "a rebuilt row order must not reveal the wrong field"
+    );
+}
+
+#[test]
+fn field_browser_select_all_respects_the_current_filter() {
+    let (_, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+
+    state.borrow_mut().action(&ui, "form-browser-select-all");
+    assert_eq!(ui.get_form_browser_checked(), 3);
+    assert_eq!(ui.get_form_browser_delete_label(), "Delete selected (3)");
+    assert_eq!(
+        ui.get_form_browser_select_all_count(),
+        0,
+        "the select-all row hides once every shown field is checked"
+    );
+
+    state
+        .borrow_mut()
+        .action(&ui, "form-browser-clear-selection");
+    ui.set_form_browser_query("account".into());
+    state.borrow_mut().action(&ui, "form-browser-refresh");
+    wait_browser_rows(&state, &ui, "1 / 3 fields", 1, |_, _| true);
+    state.borrow_mut().action(&ui, "form-browser-select-all");
+    assert_eq!(ui.get_form_browser_checked(), 1);
+    assert!(browser_field_row(&browser_field_rows(&ui), "account_email").checked);
 }
 
 #[test]
@@ -7384,8 +7464,15 @@ fn a_confirm_that_does_not_start_keeps_the_review_state() {
     });
     // A busy file cannot start the edit. The field must stay selected and
     // marked for review until the engine accepts a confirm.
+    let operation = state.borrow().editor.operation;
     ui.set_file_busy(true);
     ui.invoke_action("form-confirm".into());
+    assert_eq!(
+        state.borrow().editor.operation,
+        operation,
+        "a busy confirm must not submit an edit operation"
+    );
+    assert_eq!(state.borrow().forms.test_pending_action(), None);
     assert!(
         state
             .borrow()
@@ -8991,7 +9078,8 @@ fn file_done_does_not_replay_navigation_before_the_page_loads() {
             .forms
             .test_navigation()
             .map(|(_, page, _, _)| page),
-        Some(1)
+        Some(2),
+        "ordinary navigation must skip the page that just failed"
     );
     ui.set_form_mode(0);
     assert!(!state.borrow_mut().form_event(&ui, &done));
@@ -9683,6 +9771,41 @@ fn form_refresh_clears_a_navigation_target_past_the_last_page() {
 }
 
 #[test]
+fn review_queue_drops_a_page_past_the_end_of_the_document() {
+    let (_window, ui, state) = browser_review_form_on_three_pages();
+    let last_valid = ui.get_page_count().max(1) as usize - 1;
+    ui.set_page_count(last_valid as i32);
+    {
+        let mut state = state.borrow_mut();
+        state.forms.records.remove(&last_valid);
+        state.forms.test_set_review_pages(&[last_valid]);
+        state.forms.test_set_pending_action("form-review");
+    }
+    ui.invoke_action("form-review".into());
+    assert!(
+        !state
+            .borrow()
+            .forms
+            .test_review_pages()
+            .contains(&last_valid),
+        "an out-of-range page must leave the review queue"
+    );
+    assert!(
+        !state.borrow().forms.test_wanted().contains(&last_valid),
+        "the out-of-range page must not be requested"
+    );
+    assert_ne!(
+        state
+            .borrow()
+            .forms
+            .test_navigation()
+            .map(|(_, page, _, _)| page),
+        Some(last_valid),
+        "review navigation must not wait for the deleted page"
+    );
+}
+
+#[test]
 fn partial_review_scan_blocks_the_high_confidence_batch() {
     let (_window, ui, state) = browser_review_form_on_three_pages();
     {
@@ -10116,6 +10239,40 @@ fn selecting_a_browser_row_cancels_waiting_review_next() {
     });
     assert_eq!(state.borrow().forms.test_pending_action(), None);
     assert_eq!(state.borrow().forms.test_navigation(), None);
+}
+
+#[test]
+fn ordinary_next_field_skips_a_failed_form_page() {
+    let (_window, ui, state) = browser_review_form_on_three_pages();
+    state.borrow_mut().form_refresh(&ui, &[0, 2]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        s.forms.records.contains_key(&0)
+            && !s.forms.records.contains_key(&1)
+            && s.forms.records.contains_key(&2)
+    });
+    let document = state.borrow().document.document;
+    assert!(state.borrow_mut().form_event(
+        &ui,
+        &Event::ReaderError {
+            document,
+            operation: "forms",
+            page: Some(1),
+            message: "Could not read the page.".into(),
+        }
+    ));
+    select_browser_row(&state, &ui, "account_email");
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_form_name() == "account_email"
+    });
+    ui.invoke_action("form-next".into());
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_form_name() == "third_page_field"
+    });
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        None,
+        "the failed page must not leave navigation waiting for records"
+    );
 }
 
 #[test]
