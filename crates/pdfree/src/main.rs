@@ -271,39 +271,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let Some(ui) = action_ui.upgrade() else {
             return;
         };
-        if ui.get_motion_settings_visible() {
-            return;
-        }
-        if action == "certificate-select" {
-            if action_state.borrow().dialog_open
-                || !action_state.borrow().certificate_can_import(&ui)
-            {
-                return;
-            }
-            let document = action_state.borrow().document.document;
-            action_state.borrow_mut().dialog_open = true;
-            let send = dialog_send.clone();
-            std::thread::spawn(move || {
-                let certificate = rfd::FileDialog::new()
-                    .set_title("Choose signing certificate")
-                    .add_filter("PKCS#12 certificate", &["pfx", "p12"])
-                    .pick_file();
-                let target = if certificate.is_some() {
-                    rfd::FileDialog::new()
-                        .set_title("Save signed PDF as a new file")
-                        .add_filter("PDF document", &["pdf"])
-                        .set_file_name("signed.pdf")
-                        .save_file()
-                } else {
-                    None
-                };
-                let _ = send.send(DialogResult::Certificate {
-                    document,
-                    certificate,
-                    target,
-                });
-            });
-        } else if action == "signature-import" {
+        if action == "signature-import" {
             if action_state.borrow().dialog_open
                 || ui.get_file_busy()
                 || !action_state.borrow().signature_can_import()

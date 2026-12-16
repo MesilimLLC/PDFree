@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Install a private Tesseract with the pinned English model and run the OCR
-# tests. Supported on Linux x86_64/aarch64 and macOS x86_64/arm64.
+# Install a private Tesseract with the pinned English and Spanish models and
+# run the OCR tests. Supported on Linux x86_64/aarch64 and macOS x86_64/arm64.
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -140,9 +140,7 @@ if [[ ! "$model_url" =~ ^https:// ]] || [[ ! "$model_sha" =~ ^[0-9a-f]{64}$ ]] |
 fi
 model="$ocr_dir/tessdata/eng.traineddata"
 have=
-if [[ -f "$model" ]]; then
-    have=$(hash_file "$model")
-fi
+if [[ -f "$model" ]]; then have=$(hash_file "$model"); fi
 if [[ "$have" != "$model_sha" ]]; then
     echo "Downloading the pinned English OCR model..."
     command -v curl >/dev/null || { echo 'curl is required.' >&2; exit 1; }
@@ -150,20 +148,34 @@ if [[ "$have" != "$model_sha" ]]; then
     trap 'rm -f -- "$temporary"' EXIT
     curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 "$model_url" -o "$temporary"
     have=$(hash_file "$temporary")
-    if [[ "$have" != "$model_sha" ]]; then
-        echo "English model checksum mismatch: $temporary" >&2
-        exit 1
-    fi
+    if [[ "$have" != "$model_sha" ]]; then echo "English model checksum mismatch: $temporary" >&2; exit 1; fi
     mv -f -- "$temporary" "$model"
 fi
-if [[ ! -f "$ocr_dir/tessdata/configs/tsv" ]]; then
-    echo "Missing the tsv config in $ocr_dir/tessdata/configs." >&2
+read -r spanish_url spanish_sha < <(python3 - "$lock" <<'PY'
+import json, sys
+lock = json.load(open(sys.argv[1]))
+print(lock["spanish"]["url"], lock["spanish"]["sha256"].lower())
+PY
+)
+if [[ ! "$spanish_url" =~ ^https:// ]] || [[ ! "$spanish_sha" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "The Spanish OCR resource lock is invalid." >&2
     exit 1
 fi
-if [[ "$(hash_file "$ocr_dir/tessdata/configs/tsv")" != "$tsv_sha" ]]; then
-    echo "tsv config checksum mismatch: $ocr_dir/tessdata/configs/tsv" >&2
-    exit 1
+spanish_model="$ocr_dir/tessdata/spa.traineddata"
+have=
+if [[ -f "$spanish_model" ]]; then have=$(hash_file "$spanish_model"); fi
+if [[ "$have" != "$spanish_sha" ]]; then
+    echo "Downloading the pinned Spanish OCR model..."
+    command -v curl >/dev/null || { echo 'curl is required.' >&2; exit 1; }
+    temporary=$(mktemp "$ocr_dir/tessdata/.spa.traineddata.XXXXXX")
+    trap 'rm -f -- "$temporary"' EXIT
+    curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 "$spanish_url" -o "$temporary"
+    have=$(hash_file "$temporary")
+    if [[ "$have" != "$spanish_sha" ]]; then echo "Spanish model checksum mismatch: $temporary" >&2; exit 1; fi
+    mv -f -- "$temporary" "$spanish_model"
 fi
+if [[ ! -f "$ocr_dir/tessdata/configs/tsv" ]]; then echo "Missing the tsv config in $ocr_dir/tessdata/configs." >&2; exit 1; fi
+if [[ "$(hash_file "$ocr_dir/tessdata/configs/tsv")" != "$tsv_sha" ]]; then echo "tsv config checksum mismatch: $ocr_dir/tessdata/configs/tsv" >&2; exit 1; fi
 
 "$ocr_dir/tesseract.exe" --version
 echo "OCR worker: $ocr_dir"
