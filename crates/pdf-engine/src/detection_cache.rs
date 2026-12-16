@@ -614,7 +614,7 @@ fn system_tesseract_runtime(private_dir: &Path) -> Option<(PathBuf, String)> {
 /// persistent reuse.
 #[cfg(not(windows))]
 fn probe_output(
-    mut command: std::process::Command,
+    command: &mut std::process::Command,
     timeout: Duration,
 ) -> Option<std::process::Output> {
     use std::process::Stdio;
