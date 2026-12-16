@@ -33,8 +33,12 @@ type DetectionCacheKey = ([u8; 32], &'static str);
 type DetectionCache = HashMap<DetectionCacheKey, PageResults>;
 type PendingDetectionCache = Option<(u64, DetectionCacheKey, PageResults)>;
 
-fn cache_language(language: &str) -> &'static str {
-    if language == "spa" { "spa" } else { "eng" }
+fn cache_language(language: &str) -> Option<&'static str> {
+    match language {
+        "eng" => Some("eng"),
+        "spa" => Some("spa"),
+        _ => None,
+    }
 }
 
 fn emit(shared: &Shared, events: &Sender<Event>, mut event: Event) -> bool {
@@ -697,9 +701,9 @@ pub(super) fn run(
                     // Cached results describe the source bytes. An edited
                     // in-memory revision must always be scanned again.
                     let cached = if *revision == 0 {
-                        let key = revision_zero_stamp
-                            .as_ref()
-                            .map(|stamp| (stamp.digest(), cache_language(language)));
+                        let key = revision_zero_stamp.as_ref().and_then(|stamp| {
+                            cache_language(language).map(|language| (stamp.digest(), language))
+                        });
                         match key {
                             Some(key) => {
                                 if let Some(cached) = detection_cache.get(&key) {
@@ -1246,11 +1250,10 @@ pub(super) fn run(
                     let count = job.found.len();
                     let cached_pages = job.cached_pages;
                     let cache_pages = if job.revision == 0 {
-                        revision_zero_stamp.as_ref().map(|stamp| {
-                            (
-                                (stamp.digest(), cache_language(&job.language)),
-                                job.take_cacheable_fresh(),
-                            )
+                        revision_zero_stamp.as_ref().and_then(|stamp| {
+                            cache_language(&job.language).map(|language| {
+                                ((stamp.digest(), language), job.take_cacheable_fresh())
+                            })
                         })
                     } else {
                         None
@@ -1317,12 +1320,13 @@ pub(super) fn run(
                     // the user cancels. They are still only for revision 0.
                     if job.revision == 0
                         && let Some(stamp) = revision_zero_stamp.as_ref()
+                        && let Some(language) = cache_language(&job.language)
                     {
                         remember_and_store(
                             &mut detection_cache,
                             &mut detection_cache_order,
                             disk_cache.as_ref(),
-                            (stamp.digest(), cache_language(&job.language)),
+                            (stamp.digest(), language),
                             &job.cacheable_fresh(),
                         );
                     }
