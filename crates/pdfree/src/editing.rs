@@ -956,7 +956,7 @@ impl State {
                 if ui.get_page_tools_visible() {
                     ui.invoke_focus_page_tools();
                 } else {
-                    ui.invoke_focus_document();
+                    ui.invoke_focus_document_programmatic();
                 }
                 true
             }
@@ -1021,7 +1021,7 @@ impl State {
                 if ui.get_page_tools_visible() {
                     ui.invoke_focus_page_tools();
                 } else {
-                    ui.invoke_focus_document();
+                    ui.invoke_focus_document_programmatic();
                 }
                 true
             }

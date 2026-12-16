@@ -31,6 +31,16 @@ use viewer_core::{Annotation, PageSize, PageText, PixelTile, RenderRequest, Sear
 
 pub const NATIVE_STORE_LIMIT_MIB: usize = 256;
 
+/// Maximum fields accepted by one ConfirmAll or DeleteMany edit.
+pub const MAX_FORM_BATCH_FIELDS: usize = constants::MAX_SHEET_FIELDS;
+
+/// Maximum active form pages in the reader layout.
+pub const MAX_ACTIVE_FORM_PAGES: usize = constants::MAX_ACTIVE_FORM_PAGES;
+
+/// Maximum form pages accepted by one page request. This leaves room for a
+/// pending browser target and the review page beside the active layout.
+pub const MAX_FORM_PAGES: usize = constants::MAX_FORM_PAGES;
+
 #[derive(Clone, Debug)]
 pub struct DocumentInfo {
     pub can_form: bool,

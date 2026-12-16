@@ -120,6 +120,33 @@ fn linux_config_home(
         })
 }
 
+/// Folder for cached detection page results. It is separate from settings so
+/// the app can remove the whole cache without touching preferences. No page
+/// pixels or full-page OCR text are stored; field names, labels, options and
+/// boxes are.
+fn detection_cache_dir_from(
+    local_app_data: Option<PathBuf>,
+    xdg_cache_home: Option<PathBuf>,
+    home: Option<PathBuf>,
+) -> Option<PathBuf> {
+    local_app_data
+        .filter(|path| path.is_absolute())
+        .or_else(|| xdg_cache_home.filter(|path| path.is_absolute()))
+        .or_else(|| {
+            home.map(|path| path.join(".cache"))
+                .filter(|path| path.is_absolute())
+        })
+        .map(|base| base.join("PDFree").join("detection-cache"))
+}
+
+pub fn detection_cache_dir() -> Option<PathBuf> {
+    detection_cache_dir_from(
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
+        std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from),
+        std::env::var_os("HOME").map(PathBuf::from),
+    )
+}
+
 pub fn load() -> UiSettings {
     let defaults = UiSettings::default();
     let Some(path) = settings_path() else {
@@ -414,6 +441,22 @@ mod tests {
     #[test]
     fn invalid_json_uses_defaults() {
         assert_eq!(decode("not json"), UiSettings::default());
+    }
+
+    #[test]
+    fn detection_cache_requires_a_private_root() {
+        let root = std::env::current_dir().unwrap();
+        let xdg = root.join("xdg-cache");
+        let home = root.join("home");
+        assert_eq!(detection_cache_dir_from(None, None, None), None);
+        assert_eq!(
+            detection_cache_dir_from(None, Some(xdg.clone()), Some(home.clone()),),
+            Some(xdg.join("PDFree").join("detection-cache"))
+        );
+        assert_eq!(
+            detection_cache_dir_from(None, None, Some(home.clone())),
+            Some(home.join(".cache").join("PDFree").join("detection-cache"))
+        );
     }
 
     #[test]
