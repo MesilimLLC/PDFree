@@ -3015,7 +3015,6 @@ impl State {
                         }
                     } else {
                         self.forms.auto_detect_page = None;
-                        self.forms.review_only = false;
                         self.forms.pending_action = None;
                         self.forms.navigation = Some((false, 0, self.viewport.sizes.len(), false));
                         self.form_error(ui, "");
@@ -4902,6 +4901,13 @@ impl State {
                 }
                 if self.forms.detection_scope.take().is_some() {
                     ui.set_detection_status(message.as_str().into());
+                    ui.set_form_status(
+                        crate::i18n::status(
+                            crate::i18n::locale_for_index(ui.get_form_locale()),
+                            message,
+                        )
+                        .into(),
+                    );
                 } else if !ui.get_page_tools_visible() && ui.get_form_mode() > 0 {
                     self.form_error(ui, message.clone());
                 }
@@ -5104,7 +5110,8 @@ impl State {
     }
     fn start_form_detection(&mut self, ui: &AppWindow) {
         let count = self.viewport.sizes.len();
-        let pages = match ui.get_form_scan_scope() {
+        let scan_scope = ui.get_form_scan_scope();
+        let pages = match scan_scope {
             0 => Ok(vec![
                 self.viewport.current_page.min(count.saturating_sub(1)),
             ]),
@@ -5112,7 +5119,7 @@ impl State {
             _ => Ok((0..count).collect()),
         };
         let pages = match pages {
-            Ok(p) if p.len() <= 100 => p,
+            Ok(p) if scan_scope != 1 || p.len() <= 100 => p,
             Ok(_) => {
                 ui.set_detection_status(
                     "Choose a range of at most 100 pages per detection run.".into(),
@@ -5124,7 +5131,7 @@ impl State {
                 return;
             }
         };
-        let scope = match ui.get_form_scan_scope() {
+        let scope = match scan_scope {
             0 => format!("page {}", pages[0] + 1),
             1 => format!("pages {}", super::editing::page_ranges(&pages)),
             _ => "whole document".into(),
@@ -5132,7 +5139,7 @@ impl State {
         self.start_detection_pages(ui, pages, scope);
     }
     fn start_detection_pages(&mut self, ui: &AppWindow, pages: Vec<usize>, scope: String) {
-        if pages.is_empty() || pages.len() > 100 {
+        if pages.is_empty() {
             return;
         }
         // Remember the scope and the fields we already know about. Detection
@@ -5176,7 +5183,15 @@ impl State {
             self.forms.detection_language = language.to_string();
             ui.set_file_busy(true);
             ui.set_form_detecting(true);
-            ui.set_detection_status(format!("Scanning {scope} locally…").into());
+            let message = format!("Scanning {scope} locally…");
+            ui.set_detection_status(message.clone().into());
+            ui.set_form_status(
+                crate::i18n::status(
+                    crate::i18n::locale_for_index(ui.get_form_locale()),
+                    &message,
+                )
+                .into(),
+            );
             self.forms.detection_scope = Some(scope);
         } else {
             ui.set_detection_status("Another operation is running. Try again.".into());

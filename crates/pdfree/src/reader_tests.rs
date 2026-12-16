@@ -1741,7 +1741,15 @@ fn clear_cache_action_works_without_a_document_or_form_panel() {
     });
     assert!(!ui.get_ready());
     assert_eq!(ui.get_form_mode(), 0);
-    let more = slint::LogicalPosition::new(1162., 22.);
+    let more = ElementHandle::find_by_accessible_label(&ui, "More actions")
+        .next()
+        .expect("the More button must exist");
+    let more_position = more.absolute_position();
+    let more_size = more.size();
+    let more = slint::LogicalPosition::new(
+        more_position.x + more_size.width / 2.,
+        more_position.y + more_size.height / 2.,
+    );
     let open_more = || {
         ui.window().dispatch_event(WindowEvent::PointerPressed {
             position: more,

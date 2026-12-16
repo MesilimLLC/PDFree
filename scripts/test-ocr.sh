@@ -26,24 +26,31 @@ hash_file() {
 if [[ "$(uname -s)-$(uname -m)" == Linux-x86_64 ]] && command -v tesseract >/dev/null; then
     command -v python3 >/dev/null || { echo 'python3 is required.' >&2; exit 1; }
     command -v curl >/dev/null || { echo 'curl is required.' >&2; exit 1; }
-    read -r model_url model_sha < <(python3 - "$lock" <<'PY'
+    mkdir -p "$ocr_dir/tessdata/configs"
+    while IFS=$'\t' read -r model_name model_code model_url model_sha; do
+        [[ "$model_url" == https://* && "$model_sha" =~ ^[0-9a-f]{64}$ ]] || exit 1
+        model="$ocr_dir/tessdata/$model_code.traineddata"
+        have=
+        if [[ -f "$model" ]]; then
+            have=$(hash_file "$model")
+        fi
+        if [[ "$have" != "$model_sha" ]]; then
+            temporary=$(mktemp "$ocr_dir/tessdata/.$model_code.XXXXXX")
+            trap 'rm -f -- "$temporary"' EXIT
+            curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 "$model_url" -o "$temporary"
+            [[ $(hash_file "$temporary") == "$model_sha" ]] || { echo "$model_name model checksum mismatch." >&2; exit 1; }
+            mv -f -- "$temporary" "$model"
+            trap - EXIT
+        fi
+    done < <(python3 - "$lock" <<'PY'
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as source:
-    resource = json.load(source)["english"]
-print(resource["url"], resource["sha256"].lower())
+    lock = json.load(source)
+for name, code in (("english", "eng"), ("spanish", "spa")):
+    resource = lock[name]
+    print(name.title(), code, resource["url"], resource["sha256"].lower(), sep="\t")
 PY
 )
-    [[ "$model_url" == https://* && "$model_sha" =~ ^[0-9a-f]{64}$ ]] || exit 1
-    mkdir -p "$ocr_dir/tessdata/configs"
-    model="$ocr_dir/tessdata/eng.traineddata"
-    if [[ ! -f "$model" ]] || [[ $(hash_file "$model") != "$model_sha" ]]; then
-        temporary=$(mktemp "$ocr_dir/tessdata/.eng.XXXXXX")
-        trap 'rm -f -- "$temporary"' EXIT
-        curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 "$model_url" -o "$temporary"
-        [[ $(hash_file "$temporary") == "$model_sha" ]] || { echo 'English model checksum mismatch.' >&2; exit 1; }
-        mv -f -- "$temporary" "$model"
-        trap - EXIT
-    fi
     printf 'tessedit_create_tsv 1\n' > "$ocr_dir/tessdata/configs/tsv"
     ln -sfn "$(command -v tesseract)" "$ocr_dir/tesseract"
     cd "$root"
