@@ -76,7 +76,10 @@ PY
     model_rows_file=
 
     printf 'tessedit_create_tsv 1\n' > "$ocr_dir/tessdata/configs/tsv"
-    ln -sfn "$(command -v tesseract)" "$ocr_dir/tesseract"
+    worker=$(command -v tesseract)
+    ln -sfn "$worker" "$ocr_dir/tesseract"
+    "$worker" --version
+    echo "OCR worker: $worker"
     cd "$root"
     PDFREE_OCR_DIR="$ocr_dir" cargo test -p pdf-engine --test detection --test detection_quality -- --test-threads=1
     exit
