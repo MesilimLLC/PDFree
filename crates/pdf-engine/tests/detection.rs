@@ -717,6 +717,23 @@ fn detect_all_for_disk_cache(
     }
 }
 
+/// Field-description files left in a disk cache directory. The generation
+/// marker is not a cache entry: it must survive Clear cache so scans that
+/// started before the clear cannot repopulate removed pages.
+fn disk_cache_files_remaining(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| {
+            name.starts_with("pdfree-detection-tmp-")
+                || name
+                    .strip_prefix("pdfree-detection-")
+                    .is_some_and(|rest| rest.starts_with('v') && rest.ends_with(".bin"))
+        })
+        .collect()
+}
+
 #[test]
 fn disk_cache_reuses_every_page_in_same_and_new_sessions() {
     // The detection-cache unit tests cover the 1,000-page payload and the
@@ -804,9 +821,8 @@ fn disk_cache_reuses_pages_across_sessions_and_clear_removes_them() {
             _ => {}
         }
     }
-    assert_eq!(
-        std::fs::read_dir(&dir).unwrap().count(),
-        0,
+    assert!(
+        disk_cache_files_remaining(&dir).is_empty(),
         "clear must remove the disk entry"
     );
     // Reopening in the same engine must not reuse its private memory copy.
@@ -824,7 +840,7 @@ fn disk_cache_reuses_pages_across_sessions_and_clear_removes_them() {
             break;
         }
     }
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    assert!(disk_cache_files_remaining(&dir).is_empty());
     drop(second);
 
     let third = Engine::spawn_with_detection_cache(1, Some(dir.clone()));
