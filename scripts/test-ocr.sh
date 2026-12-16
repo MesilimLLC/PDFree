@@ -76,7 +76,10 @@ PY
     model_rows_file=
 
     printf 'tessedit_create_tsv 1\n' > "$ocr_dir/tessdata/configs/tsv"
-    ln -sfn "$(command -v tesseract)" "$ocr_dir/tesseract"
+    worker=$(command -v tesseract)
+    ln -sfn "$worker" "$ocr_dir/tesseract"
+    "$worker" --version
+    echo "OCR worker: $worker"
     cd "$root"
     PDFREE_OCR_DIR="$ocr_dir" cargo test -p pdf-engine --test detection --test detection_quality -- --test-threads=1
     exit
@@ -128,8 +131,8 @@ if [[ ! -x "$ocr_dir/env/bin/tesseract" ]]; then
 fi
 
 mkdir -p "$ocr_dir/tessdata"
-if [[ -L "$ocr_dir/tesseract.exe" || ! -e "$ocr_dir/tesseract.exe" ]]; then
-    ln -sfn "$ocr_dir/env/bin/tesseract" "$ocr_dir/tesseract.exe"
+if [[ -L "$ocr_dir/tesseract" || ! -e "$ocr_dir/tesseract" ]]; then
+    ln -sfn "$ocr_dir/env/bin/tesseract" "$ocr_dir/tesseract"
 fi
 if [[ -L "$ocr_dir/tessdata/configs" ]]; then
     ln -sfn "$ocr_dir/env/share/tessdata/configs" "$ocr_dir/tessdata/configs"
@@ -205,7 +208,8 @@ if [[ "$(hash_file "$ocr_dir/tessdata/configs/tsv")" != "$tsv_sha" ]]; then
     echo "tsv config checksum mismatch: $ocr_dir/tessdata/configs/tsv" >&2
     exit 1
 fi
-"$ocr_dir/tesseract.exe" --version
-echo "OCR worker: $ocr_dir"
+
+"$ocr_dir/tesseract" --version
+echo "OCR worker: $ocr_dir/tesseract"
 cd "$root"
 PDFREE_OCR_DIR="$ocr_dir" cargo test -p pdf-engine --test detection --test detection_quality -- --test-threads=1

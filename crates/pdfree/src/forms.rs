@@ -28,6 +28,17 @@ const MAX_BATCH_FIELDS: usize = pdf_engine::MAX_FORM_BATCH_FIELDS;
 // review page in one batch. The engine budget has room for all three.
 const MAX_ACTIVE_FORM_PAGES: usize = pdf_engine::MAX_ACTIVE_FORM_PAGES;
 
+pub(crate) fn requestable_form_pages(
+    wanted: &[usize],
+    failed_pages: &BTreeSet<usize>,
+) -> Vec<usize> {
+    wanted
+        .iter()
+        .copied()
+        .filter(|page| !failed_pages.contains(page))
+        .collect()
+}
+
 /// Actions that continue review navigation. They must wait for the target
 /// page records, or they can skip the page and advance the queue.
 fn waits_for_navigation_page(action: &str) -> bool {
@@ -37,11 +48,16 @@ fn waits_for_navigation_page(action: &str) -> bool {
     )
 }
 
+/// Actions that read the navigation target page: the continuations above and
+/// ordinary next/previous, which must not step past an unloaded target.
+fn holds_navigation_target(action: &str) -> bool {
+    waits_for_navigation_page(action) || matches!(action, "form-next" | "form-previous")
+}
 /// Actions that hold a form navigation continuation. A newer navigation
 /// action replaces any of these, including the main Review action waiting on
 /// an unloaded queue front.
 fn is_navigation_continuation(action: &str) -> bool {
-    action == "form-review" || waits_for_navigation_page(action)
+    action == "form-review" || holds_navigation_target(action)
 }
 
 /// Pick the next or previous review page. When the current page is not in the
@@ -741,8 +757,8 @@ fn kind_matches_filter(kind: FieldKind, filter: i32) -> bool {
         || kind_index(kind) + 1 == filter
 }
 
-/// Lowercase and remove accents for search. Both the field text and the query
-/// use this form, so "numero" finds "Número" and "número" finds "Numero".
+/// Lowercase and fold supported accents and letter mappings for search.
+/// The field text and query both use this form.
 fn fold_text(value: &str) -> String {
     let mut folded = String::with_capacity(value.len());
     for original in value.chars() {
@@ -861,7 +877,15 @@ enum Confirmation {
 #[derive(Default)]
 pub(crate) struct Forms {
     pub(super) records: BTreeMap<usize, Vec<FormField>>,
-    wanted: Vec<usize>,
+    // Pages still desired by the viewport or a continuation, including
+    // failed pages that are temporarily suppressed from rereads.
+    pub(super) wanted: Vec<usize>,
+    // Failed pages remain in `wanted` until an explicit retry or revision
+    // change, but are not sent to the engine while present here.
+    pub(super) failed_pages: BTreeSet<usize>,
+    // Document and revision whose read failures are suppressed. A new
+    // revision is a fresh read and must not inherit those failures.
+    failed_pages_epoch: Option<(u64, u64)>,
     selected: Option<FieldRef>,
     // Fields checked for one batch delete. This is separate from the row
     // that is open in the editor, so reviewing can continue while the
@@ -952,8 +976,6 @@ pub(crate) struct Forms {
     browser_partial: bool,
     browser_truncated: bool,
     browser_unreadable: bool,
-    failed_pages: BTreeSet<usize>,
-    failed_pages_epoch: Option<(u64, u64)>,
     // The first complete review scan after a revision change supplies fresh
     // values; a partial scan leaves the flag set for the pages it missed.
     // A browser target chosen while a draft was being saved. The exact id
@@ -1032,18 +1054,6 @@ impl Forms {
         self.deleting = Some(ids.into_iter().collect());
     }
     #[cfg(test)]
-    pub(super) fn test_set_pending_selection(&mut self, page: usize, name: &str) {
-        self.pending = Some(PendingSelection {
-            page,
-            name: name.into(),
-            widget: None,
-            id: None,
-            reveal: false,
-            focus: false,
-            handle_focus: None,
-        });
-    }
-    #[cfg(test)]
     pub(super) fn test_set_pending_focus(
         &mut self,
         page: usize,
@@ -1081,8 +1091,28 @@ impl Forms {
     pub(super) fn test_confirmation_is_chosen(&self) -> bool {
         matches!(self.confirmation.as_ref(), Some(Confirmation::Chosen(_)))
     }
+    #[cfg(test)]
+    pub(super) fn test_set_pending_selection(&mut self, page: usize, name: &str) {
+        self.pending = Some(PendingSelection {
+            page,
+            name: name.into(),
+            widget: None,
+            id: None,
+            reveal: false,
+            focus: false,
+            handle_focus: None,
+        });
+    }
 }
 impl State {
+    fn retry_form_page(&mut self, page: usize) {
+        if self.forms.failed_pages.remove(&page) {
+            // Force form_refresh to send a new request for this explicitly
+            // retried page; unchanged viewport refreshes keep it suppressed.
+            self.forms.wanted.retain(|wanted| *wanted != page);
+        }
+    }
+
     pub(super) fn reset_forms(&mut self, ui: &AppWindow) {
         self.forms = Default::default();
         ui.set_form_draw(false);
@@ -1777,10 +1807,13 @@ impl State {
         }
     }
 
-    /// A user moved focus to another control. Drop a delayed browser focus
-    /// request so a later page event cannot take focus back.
+    /// A user moved focus away from the browser. Drop delayed browser and
+    /// pending-selection focus requests so a later event cannot take it back.
     pub fn form_browser_focus_left(&mut self) {
         self.forms.browser_focus_pending = None;
+        if let Some(pending) = &mut self.forms.pending {
+            pending.focus = false;
+        }
     }
     /// A user moved focus out of a form editor, value control, or page handle.
     /// Drop the delayed focus restore so FileDone cannot take focus back.
@@ -1860,6 +1893,9 @@ impl State {
         let Some(next) = next else {
             return;
         };
+        // A delayed restore for the previously requested row must not take
+        // focus back after the user moves to another row.
+        self.forms.browser_focus_pending = None;
         scroll_browser_row_into_view(ui, next, ui.get_form_browser_visible_height());
         update_browser_window(ui);
         ui.invoke_focus_browser_row(next as i32);
@@ -1883,7 +1919,6 @@ impl State {
             self.forms.pending_action = None;
             self.forms.navigation = None;
         }
-        self.forms.failed_pages.remove(&(page as usize));
         ui.set_form_handle_focus_kind(0);
         let id = FieldRef {
             field,
@@ -1909,10 +1944,15 @@ impl State {
             .enumerate()
             .find(|(_, f)| f.id == id);
         if let Some((record_index, _)) = loaded {
+            // A duplicate page read can fail after the records are already
+            // loaded. Selecting the row clears the failure so the loaded page
+            // stays in review.
+            self.forms.failed_pages.remove(&spec.page);
             // The browser row keeps keyboard focus, so the panel does not
             // scroll to the editor and the list stays in view.
             self.form_select_inner(ui, record_index as i32, true, false);
         } else {
+            self.retry_form_page(spec.page);
             if self.form_commit(ui) {
                 if ui.get_file_busy() {
                     self.forms.browser_pending = Some((id, spec.rect));
@@ -2064,6 +2104,7 @@ impl State {
             self.form_select(ui, index as i32);
             return;
         }
+        self.retry_form_page(issue.id.page);
         // The page is not loaded yet. Keep the exact field as the next
         // selection and go to its page; radio members share a name.
         self.forms.pending = Some(PendingSelection {
@@ -2418,7 +2459,7 @@ impl State {
             .forms
             .pending_action
             .as_deref()
-            .is_some_and(waits_for_navigation_page)
+            .is_some_and(holds_navigation_target)
         {
             return None;
         }
@@ -2455,7 +2496,7 @@ impl State {
             .forms
             .pending_action
             .as_deref()
-            .is_some_and(waits_for_navigation_page)
+            .is_some_and(holds_navigation_target)
         {
             self.forms.pending_action = None;
         }
@@ -2492,8 +2533,7 @@ impl State {
         };
         // A navigation action needs the target page records. Another page
         // event must not make it skip the target and advance the queue.
-        if waits_for_navigation_page(&action) && self.waiting_navigation_page(page_count).is_some()
-        {
+        if holds_navigation_target(&action) && self.waiting_navigation_page(page_count).is_some() {
             return;
         }
         self.forms.pending_action = None;
@@ -2957,6 +2997,9 @@ impl State {
                 // legacy "form-prepare" entry only arms field drawing.
                 let opening = ui.get_form_mode() == 0;
                 if opening {
+                    // Reopening the panel is an explicit retry after a
+                    // failed page read.
+                    self.forms.failed_pages.clear();
                     // Opening the panel must not restore a field from an
                     // earlier session or page. A restored selection would
                     // recreate its editor and pull the view back to it.
@@ -3098,6 +3141,7 @@ impl State {
                         if self.forms.records.contains_key(&0) {
                             self.form_navigate(ui, false, true, false);
                         } else {
+                            self.retry_form_page(0);
                             self.forms.wanted.clear();
                             self.forms.pending_action = Some("form-enter-next".into());
                         }
@@ -3149,7 +3193,7 @@ impl State {
                         .forms
                         .pending_action
                         .as_deref()
-                        .is_some_and(waits_for_navigation_page)
+                        .is_some_and(holds_navigation_target)
                 {
                     self.forms.pending_action = None;
                 }
@@ -3176,6 +3220,7 @@ impl State {
                             }
                             self.forms.review_pages.pop_front();
                         } else {
+                            self.retry_form_page(page);
                             self.navigate(ui, page);
                             // Request the queue front again. Its response may
                             // have been dropped. form_refresh puts this page
@@ -3854,6 +3899,7 @@ impl State {
         if self.forms.records.contains_key(&next) {
             self.form_navigate(ui, previous, true, review);
         } else {
+            self.retry_form_page(next);
             self.navigate(ui, next);
             self.forms.wanted.clear();
             // The page load is asynchronous even when the file is not busy.
@@ -4427,6 +4473,7 @@ impl State {
                     .into(),
                 );
                 if let Some(page) = review_pages.first() {
+                    self.retry_form_page(*page);
                     self.navigate(ui, *page);
                     self.forms.wanted.clear();
                     // A review continuation that arrived during the scan
@@ -4465,8 +4512,8 @@ impl State {
                 // remaining fields, and a stale page cannot return to review.
                 if let Some(deleted) = self.forms.deleting.take() {
                     // A pending selection can target a deleted field by id or
-                    // by its shared name. Clear it before the page reloads, so
-                    // a surviving radio sibling cannot take the selection. A
+                    // by its shared name. Clear it before the page reloads, so a
+                    // surviving radio sibling cannot take the selection. A
                     // new field can still be missing from the catalog, so also
                     // look in the loaded page records.
                     let pending_deleted = self.forms.pending.as_ref().is_some_and(|pending| {
@@ -4520,6 +4567,7 @@ impl State {
                 }
                 self.forms.records.clear();
                 self.forms.wanted.clear();
+                self.forms.failed_pages.clear();
                 self.forms.selected = None;
                 ui.set_form_selected(false);
                 ui.set_form_value_preview("".into());
@@ -4895,6 +4943,8 @@ impl State {
                 && *revision == self.editor.revision
                 && self.forms.wanted.contains(page) =>
             {
+                // A successful response may still be in flight when an
+                // earlier request for this page reports an error.
                 self.forms.failed_pages.remove(page);
                 self.forms.records.insert(*page, fields.clone());
                 self.remember_values();
@@ -4939,13 +4989,10 @@ impl State {
                     self.request_open(ui, path);
                 }
                 self.apply_browser_focus_pending(ui);
-                let navigation_ready = self.forms.navigation.is_none_or(|(_, p, _, _)| p == *page);
                 // A review action can run after an edit on any page. The
                 // action itself moves to the queue front, so waiting for the
                 // front page here would leave the queue stuck.
-                if navigation_ready {
-                    self.resume_pending_action(ui);
-                }
+                self.resume_pending_action(ui);
                 true
             }
             Event::FileDone { document, .. } if *document == self.document.document => {
@@ -5022,34 +5069,16 @@ impl State {
                 message,
             } if *document == self.document.document && *operation == "forms" => {
                 // A failed form page read is a ReaderError, not a FileError.
-                // Drop it from the request and clear a queue-front continuation.
+                // Drop only continuations whose own target was this page.
+                let review_failed = self.forms.pending_action.as_deref() == Some("form-review")
+                    && page.is_some()
+                    && self.forms.review_pages.front().copied() == *page;
                 if let Some(failed_page) = *page {
-                    self.forms.failed_pages_epoch =
-                        Some((self.document.document, self.editor.revision));
-                    self.forms.failed_pages.insert(failed_page);
-                    self.forms.wanted.retain(|wanted| *wanted != failed_page);
-                    // A continuation cannot resume when its page failed to load.
-                    if self
-                        .forms
-                        .navigation
-                        .is_some_and(|(_, target, _, _)| target == failed_page)
-                    {
-                        self.forms.navigation = None;
-                        if self
-                            .forms
-                            .pending_action
-                            .as_deref()
-                            .is_some_and(is_navigation_continuation)
-                            || self.forms.pending_action.as_deref() == Some("form-review")
-                        {
-                            self.forms.pending_action = None;
-                        }
-                    }
                     if self.forms.review_pages.front() == Some(&failed_page) {
                         self.forms.review_pages.pop_front();
-                        if self.forms.pending_action.as_deref() == Some("form-review") {
-                            self.forms.pending_action = None;
-                        }
+                    }
+                    if review_failed {
+                        self.forms.wanted.retain(|wanted| *wanted != failed_page);
                     }
                 }
                 let focus = self
@@ -5059,11 +5088,48 @@ impl State {
                 if focus.is_some() {
                     self.forms.browser_focus_pending = None;
                 }
-                if self.forms.pending.as_ref().map(|pending| pending.page) == *page {
+                let pending_failed =
+                    self.forms.pending.as_ref().map(|pending| pending.page) == *page;
+                if pending_failed {
                     self.forms.pending = None;
+                }
+                if self
+                    .forms
+                    .browser_pending
+                    .as_ref()
+                    .is_some_and(|(id, _)| Some(id.page) == *page)
+                {
                     self.forms.browser_pending = None;
+                }
+                if self
+                    .forms
+                    .pending_properties
+                    .as_ref()
+                    .is_some_and(|spec| Some(spec.page) == *page)
+                {
                     self.forms.pending_properties = None;
-                    // Let the next click request the failed page again.
+                }
+                let navigation_failed = self
+                    .forms
+                    .navigation
+                    .is_some_and(|(_, target, _, _)| Some(target) == *page);
+                if navigation_failed {
+                    self.forms.navigation = None;
+                }
+                let page_action_failed = (navigation_failed
+                    && self
+                        .forms
+                        .pending_action
+                        .as_deref()
+                        .is_some_and(holds_navigation_target))
+                    || review_failed;
+                if page_action_failed {
+                    self.forms.pending_action = None;
+                }
+                if let Some(failed_page) = *page {
+                    self.forms.failed_pages_epoch =
+                        Some((self.document.document, self.editor.revision));
+                    self.forms.failed_pages.insert(failed_page);
                 }
                 if ui.get_file_busy() {
                     if focus.is_some() {
@@ -5072,8 +5138,9 @@ impl State {
                 } else {
                     self.restore_browser_focus_after_failure(ui, focus);
                 }
+                self.set_review_controls(ui);
                 self.form_error(ui, message.clone());
-                true
+                review_failed
             }
             _ => false,
         }
@@ -5118,8 +5185,7 @@ impl State {
                 .forms
                 .pending_action
                 .as_deref()
-                .is_some_and(is_navigation_continuation)
-                || self.forms.pending_action.as_deref() == Some("form-review")
+                .is_some_and(|action| holds_navigation_target(action) || action == "form-review")
             {
                 self.forms.pending_action = None;
             }
@@ -5141,7 +5207,6 @@ impl State {
         let mut wanted = pages
             .iter()
             .copied()
-            .filter(|page| !self.forms.failed_pages.contains(page))
             .take(MAX_ACTIVE_FORM_PAGES)
             .collect::<Vec<_>>();
         // The active layout, a pending browser target, the review page, and a
@@ -5178,8 +5243,13 @@ impl State {
                 .records
                 .retain(|p, _| wanted.contains(p) || Some(*p) == selected_page);
             self.forms.wanted = wanted.clone();
+            // `wanted` tracks intent, while persistent read failures are
+            // retried only after retry_form_page clears their marker. Send an
+            // empty request too so it cancels queued reads for pages that are
+            // no longer wanted.
+            let request = requestable_form_pages(&wanted, &self.forms.failed_pages);
             self.engine
-                .form_pages(self.document.document, self.editor.revision, wanted);
+                .form_pages(self.document.document, self.editor.revision, request);
         }
         // Truncated catalogs derive batch controls from loaded page records.
         // Refresh them after records are evicted as well as after they arrive.
@@ -5436,6 +5506,8 @@ mod field_map_tests {
         assert_eq!(fold_text("Número de teléfono"), "numero de telefono");
         assert_eq!(fold_text("NÚMERO"), "numero");
         assert_eq!(fold_text("Numero\u{0301}"), "numero");
+        assert_eq!(fold_text("\u{0218}tefan"), "\u{0219}tefan");
+        assert_ne!(fold_text("stefan"), fold_text("\u{0218}tefan"));
         assert_eq!(fold_text("Ærø Ø"), "aero o");
         assert_eq!(fold_text("Straße"), "strasse");
     }
@@ -5523,6 +5595,13 @@ mod field_map_tests {
             suggested_kind(
                 &review_spec("Lugar de nacimiento", FieldKind::Text),
                 viewer_core::Locale::EsEs
+            ),
+            None
+        );
+        assert_eq!(
+            suggested_kind(
+                &review_spec("Fecha de nacimiento", FieldKind::Text),
+                viewer_core::Locale::EnUs
             ),
             None
         );
