@@ -10820,35 +10820,6 @@ fn failed_review_step_cancels_only_its_matching_page_continuation() {
 }
 
 #[test]
-fn selecting_a_loaded_browser_row_clears_its_failed_page_state() {
-    let (_, ui, state) = browser_three_field_form(false);
-    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
-    wait(&mut state.borrow_mut(), &ui, |s, _| {
-        s.forms.records.contains_key(&0)
-    });
-
-    let page_error = Event::ReaderError {
-        document: state.borrow().document.document,
-        operation: "forms",
-        page: Some(0),
-        message: "A duplicate read failed.".into(),
-    };
-    assert!(!state.borrow_mut().form_event(&ui, &page_error));
-    assert!(state.borrow().forms.failed_pages.contains(&0));
-
-    let row = browser_field_row(&browser_field_rows(&ui), "full_name").clone();
-    ui.invoke_form_browser_select(row.page, row.field, row.widget);
-    assert!(
-        !state.borrow().forms.failed_pages.contains(&0),
-        "selecting the loaded row must clear its stale failure marker"
-    );
-    assert!(
-        state.borrow().forms.records.contains_key(&0),
-        "the loaded records remain usable"
-    );
-}
-
-#[test]
 fn reopening_and_form_first_retry_failed_pages() {
     let (_, ui, state) = browser_three_field_form(false);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
@@ -10982,6 +10953,35 @@ fn failed_browser_page_restores_review_hint_and_can_be_retried() {
     );
     wait(&mut state.borrow_mut(), &ui, |_, u| {
         u.get_form_selected() && u.get_form_name() == "member_phone"
+    });
+}
+
+#[test]
+fn selecting_loaded_browser_row_clears_failed_page_marker() {
+    let (_, ui, state) = browser_three_field_form(true);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    let row = browser_field_row(&browser_field_rows(&ui), "full_name").clone();
+    select_browser_row(&state, &ui, "full_name");
+    let page = row.page as usize;
+    assert!(state.borrow().forms.records.contains_key(&page));
+
+    let page_error = Event::ReaderError {
+        document: state.borrow().document.document,
+        operation: "forms",
+        page: Some(page),
+        message: "Could not read the page.".into(),
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &page_error));
+    assert!(state.borrow().forms.failed_pages.contains(&page));
+
+    ui.invoke_form_browser_select(row.page, row.field, row.widget);
+    assert!(
+        !state.borrow().forms.failed_pages.contains(&page),
+        "selecting a loaded row must clear its failed-page marker"
+    );
+    state.borrow_mut().action(&ui, "form-review");
+    wait(&mut state.borrow_mut(), &ui, |_, ui| {
+        ui.get_form_selected() && ui.get_form_name() == "account_email"
     });
 }
 

@@ -1944,6 +1944,9 @@ impl State {
             .enumerate()
             .find(|(_, f)| f.id == id);
         if let Some((record_index, _)) = loaded {
+            // A duplicate page read can fail after the records are already
+            // loaded. Selecting the row clears the failure so the loaded page
+            // stays in review.
             self.forms.failed_pages.remove(&spec.page);
             // The browser row keeps keyboard focus, so the panel does not
             // scroll to the editor and the list stays in view.
@@ -5241,7 +5244,9 @@ impl State {
                 .retain(|p, _| wanted.contains(p) || Some(*p) == selected_page);
             self.forms.wanted = wanted.clone();
             // `wanted` tracks intent, while persistent read failures are
-            // retried only after retry_form_page clears their marker.
+            // retried only after retry_form_page clears their marker. Send an
+            // empty request too so it cancels queued reads for pages that are
+            // no longer wanted.
             let request = requestable_form_pages(&wanted, &self.forms.failed_pages);
             self.engine
                 .form_pages(self.document.document, self.editor.revision, request);
