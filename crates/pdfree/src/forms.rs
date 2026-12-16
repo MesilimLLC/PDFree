@@ -1258,16 +1258,20 @@ impl State {
             // A loaded page with no reviewed fields is finished. Drop it so
             // a stale catalog cannot add it back on the next review step.
             .filter(|page| {
-                self.forms
-                    .records
-                    .get(page)
-                    .is_none_or(|fields| fields.iter().any(|f| f.spec.review))
+                !self.forms.failed_pages.contains(page)
+                    && self
+                        .forms
+                        .records
+                        .get(page)
+                        .is_none_or(|fields| fields.iter().any(|f| f.spec.review))
             })
             .collect::<std::collections::BTreeSet<_>>();
         pages.extend(
             self.review_fields()
                 .into_values()
-                .filter(|field| field.spec.review)
+                .filter(|field| {
+                    field.spec.review && !self.forms.failed_pages.contains(&field.spec.page)
+                })
                 .map(|field| field.spec.page),
         );
         self.forms.review_pages = pages.into_iter().collect();
@@ -1866,7 +1870,7 @@ impl State {
             .forms
             .pending_action
             .as_deref()
-            .is_some_and(waits_for_navigation_page)
+            .is_some_and(is_navigation_continuation)
         {
             self.forms.pending_action = None;
             self.forms.navigation = None;
@@ -4380,28 +4384,30 @@ impl State {
                             format!("at least {existing}")
                         };
                         format!(
-                            "No new fields found. {amount} existing {} kept on the checked {}. Draw one manually if needed.",
+                            "No new fields found on {scope}. {amount} existing {} kept. Draw one manually if needed.",
                             if existing == 1 {
                                 "field is"
                             } else {
                                 "fields are"
-                            },
-                            if scanned == 1 { "page" } else { "pages" }
+                            }
                         )
                     } else if scanned == 1 {
-                        format!("No new fields found · {scope}.")
+                        format!(
+                            "No new fields found on {scope}. Draw one manually, or try a broader scope."
+                        )
                     } else {
                         format!(
-                            "No new fields found on {scanned} pages. Existing fields are kept; draw one manually if needed."
+                            "No new fields found on {scope}. Existing fields are kept; draw one manually if needed."
                         )
                     }
-                } else if review_pages.is_empty() {
-                    format!("Created {count} fields. Click a field on the page to type in it.")
                 } else {
-                    format!(
-                        "Created {count} fields. {} page(s) need review.",
-                        review_pages.len()
-                    )
+                    let fields = if *count == 1 { "field" } else { "fields" };
+                    let review = match review_pages.len() {
+                        0 => String::new(),
+                        1 => " 1 page needs review.".into(),
+                        n => format!(" {n} pages need review."),
+                    };
+                    format!("Created {count} {fields} · {scope}.{review}")
                 };
                 let status = format!("{message}{cache_note}");
                 ui.set_detection_status(status.clone().into());
@@ -4901,6 +4907,9 @@ impl State {
                     }
                 }
                 self.apply_pending_selection(ui, Some(*page));
+                if self.forms.browser_truncated {
+                    self.set_review_controls(ui);
+                }
                 self.form_overlays(ui);
                 if self.forms.pending.is_none()
                     && let Some(spec) = self.forms.pending_properties.take()
@@ -5011,6 +5020,23 @@ impl State {
                         Some((self.document.document, self.editor.revision));
                     self.forms.failed_pages.insert(failed_page);
                     self.forms.wanted.retain(|wanted| *wanted != failed_page);
+                    // A continuation cannot resume when its page failed to load.
+                    if self
+                        .forms
+                        .navigation
+                        .is_some_and(|(_, target, _, _)| target == failed_page)
+                    {
+                        self.forms.navigation = None;
+                        if self
+                            .forms
+                            .pending_action
+                            .as_deref()
+                            .is_some_and(is_navigation_continuation)
+                            || self.forms.pending_action.as_deref() == Some("form-review")
+                        {
+                            self.forms.pending_action = None;
+                        }
+                    }
                     if self.forms.review_pages.front() == Some(&failed_page) {
                         self.forms.review_pages.pop_front();
                         if self.forms.pending_action.as_deref() == Some("form-review") {
@@ -5030,22 +5056,6 @@ impl State {
                     self.forms.browser_pending = None;
                     self.forms.pending_properties = None;
                     // Let the next click request the failed page again.
-                }
-                // A navigation continuation for this page cannot resume.
-                if self
-                    .forms
-                    .navigation
-                    .is_some_and(|(_, target, _, _)| Some(target) == *page)
-                {
-                    self.forms.navigation = None;
-                    if self
-                        .forms
-                        .pending_action
-                        .as_deref()
-                        .is_some_and(waits_for_navigation_page)
-                    {
-                        self.forms.pending_action = None;
-                    }
                 }
                 if ui.get_file_busy() {
                     if focus.is_some() {
@@ -5092,6 +5102,32 @@ impl State {
             self.forms.review_requested = Some(request);
             self.engine.review_count(request.0, request.1);
         }
+        if let Some((_, target, _, _)) = self.forms.navigation
+            && self.forms.failed_pages.contains(&target)
+        {
+            self.forms.navigation = None;
+            if self
+                .forms
+                .pending_action
+                .as_deref()
+                .is_some_and(is_navigation_continuation)
+                || self.forms.pending_action.as_deref() == Some("form-review")
+            {
+                self.forms.pending_action = None;
+            }
+        }
+        while self
+            .forms
+            .review_pages
+            .front()
+            .is_some_and(|page| self.forms.failed_pages.contains(page))
+        {
+            self.forms.review_pages.pop_front();
+            if self.forms.pending_action.as_deref() == Some("form-review") {
+                self.forms.pending_action = None;
+                self.forms.navigation = None;
+            }
+        }
         let pending_page = self.forms.pending.as_ref().map(|pending| pending.page);
         let selected_page = self.forms.selected.map(|id| id.page);
         let mut wanted = pages
@@ -5137,6 +5173,9 @@ impl State {
             self.engine
                 .form_pages(self.document.document, self.editor.revision, wanted);
         }
+        // Truncated catalogs derive batch controls from loaded page records.
+        // Refresh them after records are evicted as well as after they arrive.
+        self.set_review_controls(ui);
         self.form_overlays(ui);
     }
     fn form_overlays(&self, ui: &AppWindow) {

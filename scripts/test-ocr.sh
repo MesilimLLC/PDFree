@@ -150,8 +150,30 @@ PY
     echo 'Could not read the pinned OCR model lock.' >&2
     exit 1
 fi
+tsv_sha=$(python3 - "$lock" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as source:
+    print(json.load(source)["runtime_files"]["tessdata/configs/tsv"].lower())
+PY
+)
+if [[ ! "$tsv_sha" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "The OCR resource lock is invalid." >&2
+    exit 1
+fi
+temporary=
+cleanup_ocr_temp() {
+    if [[ -n "$temporary" ]]; then
+        rm -f -- "$temporary"
+    fi
+    return 0
+}
+trap cleanup_ocr_temp EXIT
 model_count=0
 while IFS=$'\t' read -r model_name model_code model_url model_sha; do
+    if [[ ! "$model_url" =~ ^https:// ]] || [[ ! "$model_sha" =~ ^[0-9a-f]{64}$ ]] || [[ ! "$model_code" =~ ^(eng|spa)$ ]]; then
+        echo "The $model_name OCR resource lock is invalid." >&2
+        exit 1
+    fi
     model="$ocr_dir/tessdata/$model_code.traineddata"
     have=
     if [[ -f "$model" ]]; then
@@ -160,12 +182,14 @@ while IFS=$'\t' read -r model_name model_code model_url model_sha; do
     if [[ "$have" != "$model_sha" ]]; then
         echo "Downloading the pinned $model_name OCR model..."
         command -v curl >/dev/null || { echo 'curl is required.' >&2; exit 1; }
-        curl -LfsS "$model_url" -o "$model"
-        have=$(hash_file "$model")
-    fi
-    if [[ "$have" != "$model_sha" ]]; then
-        echo "$model_name model checksum mismatch: $model" >&2
-        exit 1
+        temporary=$(mktemp "$ocr_dir/tessdata/.$model_code.XXXXXX")
+        curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 "$model_url" -o "$temporary"
+        if [[ "$(hash_file "$temporary")" != "$model_sha" ]]; then
+            echo "$model_name model checksum mismatch: $temporary" >&2
+            exit 1
+        fi
+        mv -f -- "$temporary" "$model"
+        temporary=
     fi
     model_count=$((model_count + 1))
 done <<< "$model_rows"
@@ -173,11 +197,6 @@ if [[ "$model_count" -ne 2 ]]; then
     echo "Expected two OCR models, found $model_count." >&2
     exit 1
 fi
-tsv_sha=$(python3 - "$lock" <<'PY'
-import json, sys
-print(json.load(open(sys.argv[1]))["runtime_files"]["tessdata/configs/tsv"].lower())
-PY
-)
 if [[ ! -f "$ocr_dir/tessdata/configs/tsv" ]]; then
     echo "Missing the tsv config in $ocr_dir/tessdata/configs." >&2
     exit 1
@@ -186,7 +205,6 @@ if [[ "$(hash_file "$ocr_dir/tessdata/configs/tsv")" != "$tsv_sha" ]]; then
     echo "tsv config checksum mismatch: $ocr_dir/tessdata/configs/tsv" >&2
     exit 1
 fi
-
 "$ocr_dir/tesseract.exe" --version
 echo "OCR worker: $ocr_dir"
 cd "$root"

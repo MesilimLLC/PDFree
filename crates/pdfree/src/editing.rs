@@ -2,8 +2,11 @@ use super::State;
 use crate::{AnnotationItem, AnnotationSurface, AppWindow};
 use pdf_engine::{EditCommand, Event, FileAction, NativeAnnotation};
 use slint::{ComponentHandle, ModelRc, VecModel};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
+};
 use viewer_core::{Annotation, Layout, parse_pages, validate_pdf_name};
 
 #[cfg(not(target_os = "linux"))]
@@ -316,14 +319,18 @@ impl State {
                 ui.set_file_message("Could not prepare a print copy in the temp folder.".into());
                 return;
             }
-            loop {
+            // Print copies remain on disk for the asynchronous spooler. Use a
+            // process-wide sequence so concurrent documents cannot choose the
+            // same path, even when their operation counters match.
+            let target = loop {
                 let id = PRINT_COPY_ID.fetch_add(1, Ordering::Relaxed);
                 let candidate =
                     directory.join(format!("{stem}-print-{}-{id}.pdf", std::process::id()));
                 if std::fs::symlink_metadata(&candidate).is_err() {
                     break candidate;
                 }
-            }
+            };
+            target
         };
         let started = self.engine.print_copy(
             self.document.document,
@@ -1026,8 +1033,14 @@ impl State {
             } if *document == self.document.document && *operation == self.editor.operation => {
                 ui.set_file_busy(false);
                 self.editor.continue_after_save = false;
+                if self.editor.page_tool_operation.take() == Some(*operation) {
+                    self.page_tool_message(ui, message.as_str());
+                } else if self.forms.detection_scope.is_none() {
+                    ui.set_file_message(message.as_str().into());
+                }
                 self.editor.pending_rename = None;
-                ui.set_file_message(message.as_str().into());
+                #[cfg(target_os = "linux")]
+                cleanup_print_directory(self.editor.print_directory.take().as_deref());
                 true
             }
             _ => false,
