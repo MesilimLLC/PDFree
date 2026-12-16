@@ -19,8 +19,7 @@ foreach ($resource in $formsLock.runtime_files.PSObject.Properties) {
     $null = New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target)
     Copy-Item -LiteralPath $source -Destination $target
 }
-Copy-Item -LiteralPath (Join-Path $OcrSource 'tessdata/eng.traineddata') -Destination (Join-Path $ocrDestination 'tessdata')
-Copy-Item -LiteralPath (Join-Path $OcrSource 'tessdata/spa.traineddata') -Destination (Join-Path $ocrDestination 'tessdata')
+foreach ($model in @('eng', 'spa')) { Copy-Item -LiteralPath (Join-Path $OcrSource "tessdata/$model.traineddata") -Destination (Join-Path $ocrDestination 'tessdata') }
 Copy-Item -LiteralPath (Join-Path $OcrSource 'doc') -Destination (Join-Path $ocrDestination 'licenses') -Recurse -Force
 Copy-Item -LiteralPath (Join-Path $root 'assets/forms-tools.lock.json') -Destination $ocrDestination
 $fontLicenses = Join-Path $destinationPath 'licenses/Caveat'

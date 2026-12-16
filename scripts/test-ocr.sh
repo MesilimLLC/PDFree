@@ -138,52 +138,46 @@ elif [[ ! -d "$ocr_dir/tessdata/configs" ]]; then
 fi
 
 command -v python3 >/dev/null || { echo 'python3 is required.' >&2; exit 1; }
-read -r model_url model_sha tsv_sha < <(python3 - "$lock" <<'PY'
+if ! model_rows=$(python3 - "$lock" <<'PY'
 import json, sys
-lock = json.load(open(sys.argv[1]))
-print(
-    lock["english"]["url"],
-    lock["english"]["sha256"].lower(),
-    lock["runtime_files"]["tessdata/configs/tsv"].lower(),
-)
+with open(sys.argv[1], encoding="utf-8") as source:
+    lock = json.load(source)
+for key, code in (("english", "eng"), ("spanish", "spa")):
+    resource = lock[key]
+    print(key.title(), code, resource["url"], resource["sha256"].lower(), sep="\t")
 PY
-)
-model="$ocr_dir/tessdata/eng.traineddata"
-have=
-if [[ -f "$model" ]]; then
-    have=$(hash_file "$model")
-fi
-if [[ "$have" != "$model_sha" ]]; then
-    echo "Downloading the pinned English OCR model..."
-    command -v curl >/dev/null || { echo 'curl is required.' >&2; exit 1; }
-    curl -LfsS "$model_url" -o "$model"
-    have=$(hash_file "$model")
-fi
-if [[ "$have" != "$model_sha" ]]; then
-    echo "English model checksum mismatch: $model" >&2
+); then
+    echo 'Could not read the pinned OCR model lock.' >&2
     exit 1
 fi
-read -r spanish_url spanish_sha < <(python3 - "$lock" <<'PY'
-import json, sys
-lock = json.load(open(sys.argv[1]))
-print(lock["spanish"]["url"], lock["spanish"]["sha256"].lower())
-PY
-)
-spanish_model="$ocr_dir/tessdata/spa.traineddata"
-have=
-if [[ -f "$spanish_model" ]]; then
-    have=$(hash_file "$spanish_model")
-fi
-if [[ "$have" != "$spanish_sha" ]]; then
-    echo "Downloading the pinned Spanish OCR model..."
-    command -v curl >/dev/null || { echo 'curl is required.' >&2; exit 1; }
-    curl -LfsS "$spanish_url" -o "$spanish_model"
-    have=$(hash_file "$spanish_model")
-fi
-if [[ "$have" != "$spanish_sha" ]]; then
-    echo "Spanish model checksum mismatch: $spanish_model" >&2
+model_count=0
+while IFS=$'\t' read -r model_name model_code model_url model_sha; do
+    model="$ocr_dir/tessdata/$model_code.traineddata"
+    have=
+    if [[ -f "$model" ]]; then
+        have=$(hash_file "$model")
+    fi
+    if [[ "$have" != "$model_sha" ]]; then
+        echo "Downloading the pinned $model_name OCR model..."
+        command -v curl >/dev/null || { echo 'curl is required.' >&2; exit 1; }
+        curl -LfsS "$model_url" -o "$model"
+        have=$(hash_file "$model")
+    fi
+    if [[ "$have" != "$model_sha" ]]; then
+        echo "$model_name model checksum mismatch: $model" >&2
+        exit 1
+    fi
+    model_count=$((model_count + 1))
+done <<< "$model_rows"
+if [[ "$model_count" -ne 2 ]]; then
+    echo "Expected two OCR models, found $model_count." >&2
     exit 1
 fi
+tsv_sha=$(python3 - "$lock" <<'PY'
+import json, sys
+print(json.load(open(sys.argv[1]))["runtime_files"]["tessdata/configs/tsv"].lower())
+PY
+)
 if [[ ! -f "$ocr_dir/tessdata/configs/tsv" ]]; then
     echo "Missing the tsv config in $ocr_dir/tessdata/configs." >&2
     exit 1
