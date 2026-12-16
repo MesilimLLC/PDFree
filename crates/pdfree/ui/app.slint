@@ -68,7 +68,9 @@ export struct FormText {
     review_suggested: string,
     use_suggested: string,
     review_suggestion_note: string,
+    review_signature_requires_empty: string,
     confirm_high: string,
+    confirm_high_loaded: string,
     cancel_detection: string,
     clear_cache: string,
     values_file: string,
@@ -874,6 +876,7 @@ export component AppWindow inherits Window {
     // the caption; empty means no suggestion.
     in-out property <string> form-review-suggestion;
     in-out property <string> form-review-suggestion-action;
+    in-out property <bool> form-review-signature-empty-required: false;
     // Number of reviewed fields whose detection score is high.
     in-out property <int> form-review-high-count: 0;
     // "Confirm high confidence" with that count, built by Rust.
@@ -1472,8 +1475,15 @@ export component AppWindow inherits Window {
                             }
                             if root.form-selected && root.form-review-suggestion != "": VerticalLayout {
                                 spacing: 4px;
-                                Text { text: root.form-review-suggestion; wrap: word-wrap; color: Theme.text-primary; font-size: Theme.font-s; font-weight: 600; }
-                                ToolButton {
+                                Text {
+                                    text: root.form-review-suggestion
+                                        + (root.form-review-signature-empty-required
+                                            && (root.form-value != "" || root.form-review-suggestion-action == "")
+                                            ? " " + root.form-text.review_signature_requires_empty : "");
+                                    wrap: word-wrap; color: Theme.text-primary; font-size: Theme.font-s; font-weight: 600;
+                                }
+                                if root.form-review-suggestion-action != ""
+                                    && (!root.form-review-signature-empty-required || root.form-value == ""): ToolButton {
                                     text: root.form-review-suggestion-action;
                                     accessible-label: root.form-review-suggestion-action + ". " + root.form-text.review_suggestion_note;
                                     horizontal-stretch: 1;

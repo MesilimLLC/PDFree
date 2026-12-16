@@ -36,6 +36,15 @@ fn deck_shortcut_returns_to_find_input() {
     ui.invoke_action("find".into());
     press_key(&ui, "a".into());
     assert_eq!(ui.get_search_query(), "a");
+    let pending_browser_focus = viewer_core::FieldRef {
+        field: 77,
+        widget: 77,
+        page: 1,
+    };
+    state
+        .borrow_mut()
+        .forms
+        .test_set_browser_focus_pending(pending_browser_focus);
     ui.window().dispatch_event(WindowEvent::KeyPressed {
         text: Key::Control.into(),
     });
@@ -44,6 +53,11 @@ fn deck_shortcut_returns_to_find_input() {
         text: Key::Control.into(),
     });
     assert!(ui.get_deck_visible());
+    assert_eq!(
+        state.borrow().forms.test_browser_focus_pending(),
+        None,
+        "opening the deck must cancel a delayed browser-row focus request"
+    );
     press_key(&ui, Key::Escape.into());
     assert!(!ui.get_deck_visible());
     assert!(ui.get_search_visible());
@@ -6248,6 +6262,44 @@ fn field_browser_deletes_checked_fields_in_one_undo_and_advances_review() {
     );
 }
 
+#[test]
+fn failed_single_field_delete_keeps_its_browser_check() {
+    let (_window, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    let row = browser_field_row(&browser_field_rows(&ui), "account_email").clone();
+    let id = viewer_core::FieldRef {
+        field: row.field,
+        widget: row.widget,
+        page: row.page as usize,
+    };
+    ui.invoke_form_browser_toggle(row.page, row.field, row.widget);
+    ui.invoke_form_browser_select(row.page, row.field, row.widget);
+    wait(&mut state.borrow_mut(), &ui, |_, ui| {
+        ui.get_form_selected() && ui.get_form_name() == "account_email"
+    });
+
+    ui.invoke_action("form-delete".into());
+    assert!(ui.get_file_busy());
+    assert_eq!(ui.get_form_browser_checked(), 1);
+    let (document, operation) = {
+        let state = state.borrow();
+        (state.document.document, state.editor.operation)
+    };
+    let failed = Event::FileError {
+        document,
+        operation,
+        message: "The edit exceeded the undo limit.".into(),
+    };
+    assert!(!state.borrow_mut().form_event(&ui, &failed));
+    ui.set_file_busy(false);
+    assert_eq!(
+        state.borrow().forms.test_browser_checked(),
+        vec![id],
+        "a rejected deletion must keep the field selected for retry"
+    );
+    assert_eq!(ui.get_form_browser_checked(), 1);
+}
+
 fn test_form_field(page: usize, review: bool) -> viewer_core::FormField {
     let id = viewer_core::FieldRef {
         field: 1000 + page as i32,
@@ -6582,6 +6634,82 @@ fn review_queue_suggests_types_and_confirms_high_confidence_fields() {
     assert_eq!(
         ui.get_form_review_suggestion(),
         "Suggested type: Visual signature"
+    );
+    assert_eq!(
+        ui.get_form_review_suggestion_action(),
+        "Use Visual signature"
+    );
+    ui.set_form_value("Existing signature text".into());
+    assert!(ui.get_form_review_signature_empty_required());
+    assert_eq!(
+        ui.get_form_review_suggestion(),
+        "Suggested type: Visual signature"
+    );
+    assert_eq!(
+        ui.get_form_review_suggestion_action(),
+        "Use Visual signature",
+        "the Slint visibility condition hides the action while the draft has text"
+    );
+    ui.invoke_action("form-use-suggested".into());
+    assert!(!ui.get_file_busy());
+    assert_eq!(
+        ui.get_form_value(),
+        "Existing signature text",
+        "the conversion guard must preserve the draft"
+    );
+    ui.set_form_value("".into());
+    let signature_id = state
+        .borrow()
+        .forms
+        .records
+        .values()
+        .flatten()
+        .find(|field| field.spec.name == "member_signature")
+        .map(|field| field.id)
+        .expect("the signature field remains selected");
+    {
+        let mut state = state.borrow_mut();
+        if let Some(field) = state
+            .forms
+            .records
+            .values_mut()
+            .flatten()
+            .find(|field| field.id == signature_id)
+        {
+            field.value = viewer_core::FormValue::Text("Stored signature text".into());
+        }
+        if let Some(field) = state.forms.browser.get_mut(&signature_id) {
+            field.value = viewer_core::FormValue::Text("Stored signature text".into());
+        }
+    }
+    state.borrow_mut().action(&ui, "form-browser-refresh");
+    assert_eq!(
+        ui.get_form_review_suggestion_action(),
+        "",
+        "stored nonempty text must also block conversion"
+    );
+    ui.invoke_action("form-use-suggested".into());
+    assert!(!ui.get_file_busy());
+    {
+        let mut state = state.borrow_mut();
+        if let Some(field) = state
+            .forms
+            .records
+            .values_mut()
+            .flatten()
+            .find(|field| field.id == signature_id)
+        {
+            field.value = viewer_core::FormValue::Text(String::new());
+        }
+        if let Some(field) = state.forms.browser.get_mut(&signature_id) {
+            field.value = viewer_core::FormValue::Text(String::new());
+        }
+    }
+    state.borrow_mut().action(&ui, "form-browser-refresh");
+    assert_eq!(
+        ui.get_form_review_suggestion_action(),
+        "Use Visual signature",
+        "one-step conversion is available after clearing the draft"
     );
     ui.invoke_form_select(index("total_amount"));
     assert_eq!(ui.get_form_review_suggestion(), "Suggested type: Number");
@@ -8485,6 +8613,15 @@ fn browser_review_form_on_three_pages() -> (Rc<MinimalSoftwareWindow>, AppWindow
     (window, ui, state)
 }
 
+fn load_three_review_pages(ui: &AppWindow, state: &Rc<RefCell<State>>) {
+    state.borrow_mut().form_refresh(ui, &[0, 1, 2]);
+    wait(&mut state.borrow_mut(), ui, |s, _| {
+        [0, 1, 2]
+            .into_iter()
+            .all(|page| s.forms.records.contains_key(&page))
+    });
+}
+
 #[test]
 fn file_done_does_not_replay_review_next_before_the_page_loads() {
     let (_window, ui, state) = browser_review_form_on_three_pages();
@@ -9137,6 +9274,70 @@ fn partial_review_scan_blocks_the_high_confidence_batch() {
 }
 
 #[test]
+fn truncated_review_catalog_confirms_only_current_page_records() {
+    let (_window, ui, state) = browser_review_form_on_three_pages();
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.values().flatten().next().is_none()
+    });
+    let (document, revision, mut verified) = {
+        let state = state.borrow();
+        let field = state
+            .forms
+            .browser
+            .values()
+            .find(|field| field.spec.name == "account_email")
+            .expect("the reviewed field")
+            .clone();
+        (state.document.document, state.editor.revision, field)
+    };
+    verified.spec.review = true;
+    verified.detection = Some(viewer_core::DetectionConfidence {
+        score: 0.95,
+        origin: verified.spec.rect,
+    });
+    let mut omitted = test_form_field(8, true);
+    omitted.detection = Some(viewer_core::DetectionConfidence {
+        score: 0.99,
+        origin: omitted.spec.rect,
+    });
+    let verified_id = verified.id;
+    {
+        let mut state = state.borrow_mut();
+        state.forms.records.clear();
+        state
+            .forms
+            .records
+            .insert(verified.spec.page, vec![verified.clone()]);
+        state.forms.browser.clear();
+        state.forms.browser.insert(omitted.id, omitted);
+    }
+
+    let truncated = Event::ReviewCount {
+        document,
+        revision,
+        count: 2_001,
+        catalog: vec![verified],
+        complete: true,
+        truncated: true,
+        pages: vec![0],
+    };
+    assert!(state.borrow_mut().form_event(&ui, &truncated));
+    assert_eq!(ui.get_form_review_high_count(), 1);
+    assert!(
+        ui.get_form_review_confirm_label()
+            .starts_with("Confirm high confidence on loaded pages"),
+        "the batch button must state its scope"
+    );
+
+    ui.invoke_action("form-confirm-high".into());
+    assert_eq!(
+        state.borrow().forms.test_confirmation_ids(),
+        Some(vec![verified_id]),
+        "omitted catalog rows must not enter the confirmation batch"
+    );
+}
+
+#[test]
 fn detection_done_resumes_a_pending_review_step() {
     let (_window, ui, state) = browser_review_form_on_three_pages();
     select_browser_row(&state, &ui, "account_email");
@@ -9172,6 +9373,7 @@ fn detection_done_resumes_a_pending_review_step() {
 #[test]
 fn form_issues_done_resumes_a_pending_review_step() {
     let (_window, ui, state) = browser_review_form_on_three_pages();
+    load_three_review_pages(&ui, &state);
     select_browser_row(&state, &ui, "account_email");
     let (document, revision) = {
         let state = state.borrow();
@@ -9197,6 +9399,7 @@ fn form_issues_done_resumes_a_pending_review_step() {
         None,
         "check completion must resume the pending review step"
     );
+    assert_eq!(ui.get_form_name(), "member_phone");
 }
 
 #[test]
@@ -9284,6 +9487,7 @@ fn delete_clears_an_idless_pending_selection() {
 #[test]
 fn check_cancel_resumes_a_pending_review_step() {
     let (_window, ui, state) = browser_review_form_on_three_pages();
+    load_three_review_pages(&ui, &state);
     select_browser_row(&state, &ui, "account_email");
     state
         .borrow_mut()
@@ -9301,11 +9505,13 @@ fn check_cancel_resumes_a_pending_review_step() {
         None,
         "cancel must resume the pending review step"
     );
+    assert_eq!(ui.get_form_name(), "member_phone");
 }
 
 #[test]
 fn incomplete_check_resumes_a_pending_review_step() {
     let (_window, ui, state) = browser_review_form_on_three_pages();
+    load_three_review_pages(&ui, &state);
     select_browser_row(&state, &ui, "account_email");
     let (document, revision) = {
         let state = state.borrow();
@@ -9331,11 +9537,13 @@ fn incomplete_check_resumes_a_pending_review_step() {
         None,
         "the incomplete hold must resume the pending review step"
     );
+    assert_eq!(ui.get_form_name(), "member_phone");
 }
 
 #[test]
 fn check_problems_resume_a_pending_review_step() {
     let (_window, ui, state) = browser_review_form_on_three_pages();
+    load_three_review_pages(&ui, &state);
     select_browser_row(&state, &ui, "account_email");
     let (document, revision) = {
         let state = state.borrow();
@@ -9371,6 +9579,7 @@ fn check_problems_resume_a_pending_review_step() {
         None,
         "the check result must resume the pending review step"
     );
+    assert_eq!(ui.get_form_name(), "member_phone");
 }
 
 #[test]
@@ -9413,6 +9622,44 @@ fn review_next_is_not_dropped_during_an_ordinary_page_load() {
 }
 
 #[test]
+fn selecting_a_browser_row_cancels_waiting_review_next() {
+    let (_window, ui, state) = browser_review_form_on_three_pages();
+    select_browser_row(&state, &ui, "account_email");
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        !s.forms.records.contains_key(&1) && !s.forms.records.contains_key(&2)
+    });
+
+    ui.invoke_action("form-review-next".into());
+    assert_eq!(
+        state
+            .borrow()
+            .forms
+            .test_navigation()
+            .map(|(_, page, _, _)| page),
+        Some(1)
+    );
+    assert_eq!(
+        state.borrow().forms.test_pending_action(),
+        Some("form-enter-next")
+    );
+
+    let target = browser_field_row(&browser_field_rows(&ui), "third_page_field").clone();
+    ui.invoke_form_browser_select(target.page, target.field, target.widget);
+    assert_eq!(state.borrow().forms.test_navigation(), None);
+    assert_eq!(state.borrow().forms.test_pending_action(), None);
+
+    // The review page may still arrive after the newer browser selection.
+    // It must not replay the old Next action when the selected page arrives.
+    state.borrow_mut().form_refresh(&ui, &[0, 1, 2]);
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_form_selected() && u.get_form_name() == "third_page_field"
+    });
+    assert_eq!(state.borrow().forms.test_pending_action(), None);
+    assert_eq!(state.borrow().forms.test_navigation(), None);
+}
+
+#[test]
 fn failed_page_read_is_removed_from_wanted_for_retry() {
     let (_window, ui, state) = browser_three_field_form(false);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
@@ -9444,8 +9691,14 @@ fn failed_page_read_is_removed_from_wanted_for_retry() {
         !state.borrow().forms.test_wanted().contains(&1),
         "the failed page must leave wanted so a retry sends a new request"
     );
+    assert_eq!(state.borrow().forms.test_failed_pages(), vec![1]);
     assert!(!state.borrow().forms.test_has_pending());
 
+    state.borrow_mut().form_refresh(&ui, &[0]);
+    assert!(
+        !state.borrow().forms.test_wanted().contains(&1),
+        "an automatic refresh must not retry the failed active page"
+    );
     ui.invoke_form_browser_select(row.page, row.field, row.widget);
     state.borrow_mut().form_refresh(&ui, &[0]);
     assert!(

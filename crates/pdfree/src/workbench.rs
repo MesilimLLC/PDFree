@@ -147,6 +147,7 @@ impl State {
                 if !self.workbench_blocked(ui) && ui.get_help_title().is_empty() {
                     // The deck takes focus. A delayed form focus restore must
                     // not pull it back when an in-flight edit finishes.
+                    self.form_browser_focus_left();
                     self.form_focus_left();
                     ui.invoke_remember_deck_focus();
                     ui.set_more_menu_visible(false);
