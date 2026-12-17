@@ -596,20 +596,23 @@ impl AutomationSession {
             // Some filesystems cannot hard-link. Claim the destination with an
             // exclusive create (atomic, never replaces), then copy the bytes
             // in; remove the claim again if the copy fails.
-            Err(_) => std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(output)
-                .and_then(|mut claimed| {
-                    let mut source = std::fs::File::open(&temp)?;
-                    std::io::copy(&mut source, &mut claimed)?;
-                    claimed.sync_all()
-                })
-                .inspect_err(|error| {
-                    if error.kind() != std::io::ErrorKind::AlreadyExists {
-                        let _ = std::fs::remove_file(output);
-                    }
-                }),
+            Err(_) => {
+                match std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(output)
+                {
+                    // Creation failed, so this operation never owned `output`:
+                    // never unlink it.
+                    Err(error) => Err(error),
+                    Ok(mut claimed) => std::fs::File::open(&temp)
+                        .and_then(|mut source| std::io::copy(&mut source, &mut claimed))
+                        .and_then(|_| claimed.sync_all())
+                        .inspect_err(|_| {
+                            let _ = std::fs::remove_file(output);
+                        }),
+                }
+            }
         };
         let _ = std::fs::remove_file(&temp);
         published.map_err(|error| {

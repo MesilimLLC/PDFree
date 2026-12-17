@@ -283,7 +283,7 @@ git commit -m "feat: make batch PDF edits transactional"
   - `Event::PageRaster { document: u64, operation: u64, revision: u64, page: usize, scale_milli: u32, rotation: u16, pixels: Arc<PixelTile> }`
   - `Event::Annotations` gains `unsupported: usize`
   - link extraction returns successful pages and reports bounded per-page `ReaderError` instead of failing the entire request
-  - `pub fn detect_fields_with_mode(&self, document: u64, revision: u64, operation: u64, generation: u64, pages: Vec<usize>, install: bool) -> bool`; existing `detect_fields` delegates with `install=true` so the GUI call is unchanged
+  - `pub fn detect_fields_with_mode(&self, document: u64, revision: u64, operation: u64, generation: u64, pages: Vec<usize>, install: bool, language: &str) -> bool`; existing `detect_fields` delegates with `install=true` so the GUI call is unchanged
   - `Event::DetectionCandidates { document: u64, operation: u64, revision: u64, generation: u64, candidates: Arc<Vec<DetectedField>> }` emitted once detection scanning completes and before any install edit
 
 When `install=false`, detection completion must emit `DetectionCandidates` followed by `DetectionDone` and must not enqueue `FormEdit::CreateDetected`. When `install=true`, preserve the existing GUI atomic path: emit candidates first, enqueue `CreateDetected`, emit `Changed`, then emit `DetectionDone`. Use `Arc` or clone-once ownership so the bounded candidate list (already capped by detection limits) is not duplicated repeatedly. Update GUI event pattern matches only enough to ignore the new event/fields.
@@ -634,7 +634,7 @@ git commit -m "feat: add transactional automation mutations"
 **Interfaces:**
 - Consumes: `AutomationSession` from Tasks 4-5, `pdf_engine::{SigningRequest, SecretPassword, verify_signature}`.
 - Produces:
-  - `pub fn detect_forms(&self, pages: DetectScope, confirm: bool, output: &Path) -> Result<DetectFormsResult, AutoError>`
+  - `pub fn detect_forms(&self, pages: DetectScope, confirm: bool, language: &str, output: &Path) -> Result<DetectFormsResult, AutoError>`
   - `pub enum DetectScope { Pages(Vec<usize>), Document }` (external pages are 1-based)
   - `pub fn sign(&self, field_id: &str, certificate: &Path, certificate_password: SecretPassword, output: &Path) -> Result<SignResult, AutoError>`
   - `pub fn verify(&self) -> Result<VerifyResult, AutoError>`
@@ -710,7 +710,7 @@ Expected: FAIL because the methods do not exist.
 
 - [ ] **Step 3: Implement detection/signing/printing/cancellation**
 
-Detection drives `Engine::detect_fields_with_mode(..., install=confirm)` and consumes `DetectionCandidates` plus progress events until `DetectionDone`/error. For `confirm=false`, fail the operation if any `Changed` event arrives for the detection operation; this catches a mode-dispatch regression. For `confirm=true`, require the atomic `Changed` before `DetectionDone` ordering guaranteed in Task 3. Cancellation uses the existing cancel flag where available plus session poisoning. Do not expose progress callbacks yet; CLI/MCP can report final counts in this plan.
+Detection drives `Engine::detect_fields_with_mode(..., install=confirm)` with an OCR `language` carried through from the start (default `eng`, validated against the packaged `eng`/`spa` set before any document work; `detect_fields_with_mode` currently hardcodes `eng`, so Task 3 must add the language parameter to it, with `detect_fields` still delegating as `eng`) and consumes `DetectionCandidates` plus progress events until `DetectionDone`/error. For `confirm=false`, fail the operation if any `Changed` event arrives for the detection operation; this catches a mode-dispatch regression. For `confirm=true`, require the atomic `Changed` before `DetectionDone` ordering guaranteed in Task 3. Cancellation uses the existing cancel flag where available plus session poisoning. Do not expose progress callbacks yet; CLI/MCP can report final counts in this plan.
 
 Signing parses the stable field ID, converts it to `viewer_core::FieldRef`, validates the certificate path and collision-free absolute output before starting, and calls `Engine::sign` with current revision. Await `Event::Signed` or `FileError`. Use `verify_signature` on output to populate `VerifyResult` where possible. Never include certificate path contents or password in diagnostics.
 
