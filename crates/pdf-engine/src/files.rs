@@ -8,7 +8,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use viewer_core::{Annotation, validate_pdf_name};
 
@@ -170,6 +170,7 @@ pub(crate) fn prepare_rename(
     name: &str,
     annotations: &[Annotation],
     current: impl Fn() -> bool,
+    cancel: &AtomicBool,
 ) -> Result<PreparedRename, String> {
     crate::forms::ensure_writable(doc)?;
     if !fs::symlink_metadata(source)
@@ -217,6 +218,7 @@ pub(crate) fn prepare_rename(
         &staged_path,
         annotations,
         current,
+        cancel,
     )?);
     Ok(PreparedRename {
         baseline,
@@ -584,6 +586,7 @@ pub(crate) fn save(
     target: &Path,
     annotations: &[Annotation],
     current: impl Fn() -> bool,
+    cancel: &AtomicBool,
 ) -> Result<PathBuf, String> {
     crate::forms::ensure_writable(doc)?;
     if annotations.len() > crate::constants::MAX_CREATE_FIELDS {
@@ -607,7 +610,7 @@ pub(crate) fn save(
         return Err("Could not authenticate PDF copy".into());
     }
     apply(&copy, annotations)?;
-    publish(doc, &mut copy, source, password, target, current)
+    publish(doc, &mut copy, source, password, target, current, cancel)
 }
 
 /// Publish an already-built copy to `target`. Printing and exporting reuse
@@ -620,8 +623,20 @@ pub(crate) fn publish(
     password: Option<&str>,
     target: &Path,
     current: impl Fn() -> bool,
+    cancel: &AtomicBool,
 ) -> Result<PathBuf, String> {
-    publish_with_options(doc, copy, source, password, target, current, options())
+    publish_with_options(
+        doc,
+        copy,
+        source,
+        password,
+        target,
+        PublishGuards {
+            current: &current,
+            cancel,
+        },
+        options(),
+    )
 }
 
 /// Publish an unencrypted print-only copy after the caller has checked print
@@ -633,10 +648,31 @@ pub(crate) fn publish_unencrypted(
     source: &Path,
     target: &Path,
     current: impl Fn() -> bool,
+    cancel: &AtomicBool,
 ) -> Result<PathBuf, String> {
     let mut write_options = PdfWriteOptions::default();
     write_options.set_encryption(Encryption::None);
-    publish_with_options(doc, copy, source, None, target, current, write_options)
+    publish_with_options(
+        doc,
+        copy,
+        source,
+        None,
+        target,
+        PublishGuards {
+            current: &current,
+            cancel,
+        },
+        write_options,
+    )
+}
+
+/// Validity guards consulted while output is staged and again at the
+/// publication gate. The current predicate confirms the in-memory document is
+/// still the one being written; cancel is the one-shot flag checked
+/// immediately before the atomic publish.
+struct PublishGuards<'a> {
+    current: &'a dyn Fn() -> bool,
+    cancel: &'a AtomicBool,
 }
 
 fn publish_with_options(
@@ -645,7 +681,7 @@ fn publish_with_options(
     source: &Path,
     password: Option<&str>,
     target: &Path,
-    current: impl Fn() -> bool,
+    guards: PublishGuards<'_>,
     write_options: PdfWriteOptions,
 ) -> Result<PathBuf, String> {
     let name = target
@@ -688,14 +724,20 @@ fn publish_with_options(
         return Err("Saved copy failed page-count verification".into());
     }
     for page in 0..verified.page_count().map_err(|e| e.to_string())? {
-        if !current() {
+        if !(guards.current)() {
             return Err("Document changed before Save As completed".into());
         }
         verified.load_pdf_page(page).map_err(|e| e.to_string())?;
     }
     drop(verified);
-    if !current() {
+    if !(guards.current)() {
         return Err("Document changed before Save As completed".into());
+    }
+    // The publication gate: cancellation observed before the atomic move wins
+    // and nothing is published. Once the move begins the operation is
+    // committed and its outcome must be reported, never retracted.
+    if guards.cancel.load(Ordering::Acquire) {
+        return Err("File operation cancelled; no output was published.".into());
     }
     move_no_replace(&temporary.0, &target)
         .map_err(|e| format!("Could not publish saved copy: {e}"))?;

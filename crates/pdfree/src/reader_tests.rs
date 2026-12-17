@@ -3088,9 +3088,9 @@ fn reader_flows_use_real_native_text_pointer_events_and_a_mock_clipboard() {
     assert!(ui.get_search_status().starts_with("20 matches"));
     crate::capture::snapshot(&ui, "reader-search").unwrap();
     state.borrow_mut().action(&ui, "search-next");
-    assert!(ui.get_search_status().starts_with("1 of 20 matches"));
+    assert!(ui.get_search_status().starts_with("1 / 20 matches"));
     state.borrow_mut().action(&ui, "search-previous");
-    assert!(ui.get_search_status().starts_with("20 of 20 matches"));
+    assert!(ui.get_search_status().starts_with("20 / 20 matches"));
     ui.set_search_visible(false);
     ui.set_scroll_y(0.0);
     state.borrow_mut().action(&ui, "zoom-in");

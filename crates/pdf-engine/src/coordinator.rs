@@ -456,6 +456,7 @@ pub(super) fn run(
     drop(job_rx);
     let mut document: Option<PdfDocument> = None;
     let mut detection: Option<crate::detection::DetectionRun> = None;
+    let mut detection_install = true;
     let mut detection_model: Option<crate::detection_cache::ModelIdentity> = None;
     let mut detection_cache_generation = 0u64;
     let mut detection_done: Option<(u64, usize, Vec<usize>, usize)> = None;
@@ -781,6 +782,7 @@ pub(super) fn run(
                 revision,
                 generation,
                 pages,
+                install,
                 language,
             } = &command.action
             {
@@ -872,6 +874,7 @@ pub(super) fn run(
                 })();
                 match result {
                     Ok((job, model, generation)) => {
+                        detection_install = *install;
                         detection_model = model;
                         detection_cache_generation = generation;
                         detection = Some(job);
@@ -891,6 +894,58 @@ pub(super) fn run(
                 }
                 continue;
             }
+
+            if let FileCommandAction::PageRaster {
+                revision,
+                page,
+                scale_milli,
+                rotation,
+            } = &command.action
+            {
+                let current_revision = journal.as_ref().map_or(0, |history| history.revision());
+                let result = if command.document != document_id
+                    || !shared.current_document(command.document)
+                {
+                    Err("The document changed before page rasterization started".into())
+                } else if *revision != current_revision {
+                    Err("Document revision changed".into())
+                } else if let Some(doc) = document.as_ref() {
+                    crate::page_raster::render_page(doc, *page, *scale_milli, *rotation)
+                } else {
+                    Err("No PDF is open".into())
+                };
+                shared.file_busy.store(false, Ordering::Release);
+                match result {
+                    Ok(pixels) => {
+                        emit(
+                            &shared,
+                            &events,
+                            Event::PageRaster {
+                                document: command.document,
+                                operation: command.operation,
+                                revision: current_revision,
+                                page: *page,
+                                scale_milli: *scale_milli,
+                                rotation: *rotation,
+                                pixels: Arc::new(pixels),
+                            },
+                        );
+                    }
+                    Err(message) => {
+                        emit(
+                            &shared,
+                            &events,
+                            Event::FileError {
+                                document: command.document,
+                                operation: command.operation,
+                                message,
+                            },
+                        );
+                    }
+                }
+                continue;
+            }
+
             let direct_save = matches!(&command.action, FileCommandAction::Save);
             if let FileCommandAction::Edit {
                 revision,
@@ -1020,6 +1075,9 @@ pub(super) fn run(
             {
                 Err("The document changed before the file operation started".into())
             } else if let Some(doc) = document.as_ref() {
+                // Capture this document's cancel token once; a later open swaps
+                // in a fresh token without touching the one held here.
+                let output_cancel = shared.output_token();
                 let action = match command.action {
                     FileCommandAction::Save => FileCommandAction::RenameAndSave {
                         name: source_path
@@ -1041,6 +1099,7 @@ pub(super) fn run(
                     FileCommandAction::Save => unreachable!(),
                     FileCommandAction::Edit { .. }
                     | FileCommandAction::Detect { .. }
+                    | FileCommandAction::PageRaster { .. }
                     | FileCommandAction::Sign { .. }
                     | FileCommandAction::Inspect { .. } => unreachable!(),
                     FileCommandAction::Extract {
@@ -1058,6 +1117,7 @@ pub(super) fn run(
                                 &target,
                                 &pages,
                                 || shared.current_document(command.document),
+                                &output_cancel,
                             )
                             .map(|p| (p, FileAction::Extract))
                         }
@@ -1072,6 +1132,7 @@ pub(super) fn run(
                                 session_password.as_deref(),
                                 &target,
                                 || shared.current_document(command.document),
+                                &output_cancel,
                             )
                             .map(|p| (p, FileAction::Print))
                         }
@@ -1091,6 +1152,7 @@ pub(super) fn run(
                                 &directory,
                                 after,
                                 || shared.current_document(command.document),
+                                &output_cancel,
                             )
                             .map(|p| (p, FileAction::Split))
                         }
@@ -1128,6 +1190,7 @@ pub(super) fn run(
                                 &target,
                                 if journal.is_some() { &[] } else { &annotations },
                                 || shared.current_document(command.document),
+                                &output_cancel,
                             );
                             match saved {
                                 Err(message)=>Err(message),
@@ -1161,6 +1224,7 @@ pub(super) fn run(
                             &name,
                             &annotations,
                             || shared.current_document(command.document),
+                            &output_cancel,
                         ) {
                             Err(e) => Err(e),
                             Ok(prepared) => {
@@ -1177,6 +1241,11 @@ pub(super) fn run(
                                 }
                                 if !shared.current_document(command.document) {
                                     Err("Document changed before rename completed".into())
+                                } else if output_cancel.load(Ordering::Acquire) {
+                                    // Cancellation wins before the source moves:
+                                    // nothing is published and the prepared
+                                    // staging file cleans itself up on drop.
+                                    Err("File operation cancelled; no output was published.".into())
                                 } else {
                                     lists.clear();
                                     drop(document.take());
@@ -1228,6 +1297,10 @@ pub(super) fn run(
                                 }
                                 if !shared.current_document(command.document) {
                                     Err("Document changed before rename completed".into())
+                                } else if output_cancel.load(Ordering::Acquire) {
+                                    // Cancellation wins before the source moves:
+                                    // nothing is published.
+                                    Err("File operation cancelled; no output was published.".into())
                                 } else {
                                     // Release all page/document handles before Windows moves the open file.
                                     lists.clear();
@@ -1408,7 +1481,18 @@ pub(super) fn run(
                     } else {
                         None
                     };
-                    if count == 0 {
+                    emit(
+                        &shared,
+                        &events,
+                        Event::DetectionCandidates {
+                            document: job.document,
+                            operation: job.operation,
+                            revision: job.revision,
+                            generation: job.generation,
+                            candidates: Arc::new(job.found.clone()),
+                        },
+                    );
+                    if count == 0 || !detection_install {
                         if let Some((key, fresh)) = cache_pages {
                             remember_and_store(
                                 &mut detection_cache,
@@ -1817,8 +1901,9 @@ pub(super) fn run(
                     .map(Ok)
                     .unwrap_or_else(|| crate::editing::annotations(doc, page));
                 match result {
-                    Ok((annotations, truncated)) => {
-                        annotation_cache.insert(page, (annotations.clone(), truncated));
+                    Ok((annotations, truncated, unsupported)) => {
+                        annotation_cache
+                            .insert(page, (annotations.clone(), truncated, unsupported));
                         emit(
                             &shared,
                             &events,
@@ -1828,6 +1913,7 @@ pub(super) fn run(
                                 page,
                                 annotations,
                                 truncated,
+                                unsupported,
                             },
                         );
                     }

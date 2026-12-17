@@ -650,11 +650,8 @@ impl State {
                     opacity,
                 }) = self.tools.selected_highlight(
                     highlight_rgb(if wide { ui.get_highlight_color() } else { 0 }),
-                    if wide {
-                        highlight_opacity(ui.get_highlight_opacity())
-                    } else {
-                        HIGHLIGHT_DEFAULT_OPACITY
-                    },
+                    // The opacity button stays visible at every width.
+                    highlight_opacity(ui.get_highlight_opacity()),
                 ) {
                     if let Some(size) = self.viewport.sizes.get(page) {
                         for r in &mut rects {
@@ -879,6 +876,7 @@ impl State {
                 page,
                 annotations,
                 truncated,
+                unsupported: _,
             } if *document == self.document.document
                 && *revision == self.editor.revision
                 && self.editor.wanted.contains(page) =>

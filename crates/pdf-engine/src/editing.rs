@@ -10,7 +10,7 @@ use mupdf::{
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use viewer_core::{Annotation, PageSize, TextRect};
 fn error(e: impl std::fmt::Display) -> String {
@@ -136,12 +136,13 @@ fn rgb(a: &PdfAnnotation) -> Result<[f32; 3], String> {
 pub(crate) fn annotations(
     doc: &PdfDocument,
     page: usize,
-) -> Result<(Vec<NativeAnnotation>, bool), String> {
+) -> Result<(Vec<NativeAnnotation>, bool, usize), String> {
     let native = doc.load_pdf_page(page as i32).map_err(error)?;
     let b = native.bounds().map_err(error)?;
     let mut result = Vec::new();
     let mut bytes = 0;
     let mut truncated = false;
+    let mut unsupported = 0;
     for (ordinal, a) in native.annotations().enumerate() {
         if ordinal >= crate::constants::MAX_ANNOTATIONS_PER_PAGE
             || result.len() >= crate::constants::MAX_ANNOTATIONS_RETURNED
@@ -209,7 +210,10 @@ pub(crate) fn annotations(
                     opacity: a.opacity().map_err(error)?,
                 }
             }
-            _ => continue,
+            _ => {
+                unsupported += 1;
+                continue;
+            }
         };
         result.push(NativeAnnotation {
             ordinal,
@@ -221,7 +225,7 @@ pub(crate) fn annotations(
                 && crate::forms::permissions(doc).contains(mupdf::pdf::Permission::ANNOTATE),
         });
     }
-    Ok((result, truncated))
+    Ok((result, truncated, unsupported))
 }
 fn selected(pages: &[usize], count: usize) -> Result<Vec<usize>, String> {
     if pages.is_empty() || pages.len() > 100_000 {
@@ -240,6 +244,24 @@ fn selected(pages: &[usize], count: usize) -> Result<Vec<usize>, String> {
 pub(crate) fn mutate(doc: &mut PdfDocument, command: &EditCommand) -> Result<usize, String> {
     if let EditCommand::Form(edit) = command {
         return crate::forms::apply(doc, edit);
+    }
+    if let EditCommand::Batch(children) = command {
+        if children.is_empty() {
+            return Err("Batch edits require at least one operation".into());
+        }
+        if children.iter().any(|child| {
+            matches!(
+                child,
+                EditCommand::Batch(_) | EditCommand::Undo | EditCommand::Redo
+            )
+        }) {
+            return Err("Batch edits cannot contain nested batch, undo, or redo operations".into());
+        }
+        let mut focus = 0;
+        for child in children {
+            focus = mutate(doc, child)?;
+        }
+        return Ok(focus);
     }
     let info = info(doc)?;
     if matches!(command,EditCommand::UpdateNote{page,ordinal,..}|EditCommand::Color{page,ordinal,..}|EditCommand::DeleteAnnotation{page,ordinal} if *page>=info.pages||*ordinal>=crate::constants::MAX_ANNOTATIONS_PER_PAGE)
@@ -260,7 +282,7 @@ pub(crate) fn mutate(doc: &mut PdfDocument, command: &EditCommand) -> Result<usi
         return Err("This PDF does not permit page assembly".into());
     }
     match command {
-        EditCommand::Form(_) => unreachable!(),
+        EditCommand::Form(_) | EditCommand::Batch(_) => unreachable!(),
         EditCommand::Add(annotation) => {
             files::apply(doc, std::slice::from_ref(annotation))?;
             Ok(annotation.page())
@@ -379,6 +401,11 @@ pub(crate) fn mutate(doc: &mut PdfDocument, command: &EditCommand) -> Result<usi
         EditCommand::Insert { paths, at } => {
             insert(doc, paths, *at)?;
             Ok(*at)
+        }
+        EditCommand::Append { paths } => {
+            let at = info.pages;
+            insert(doc, paths, at)?;
+            Ok(at)
         }
         EditCommand::Undo | EditCommand::Redo => {
             Err("History commands must use the coordinator journal".into())
@@ -926,6 +953,7 @@ pub(crate) fn extract(
     target: &Path,
     pages: &[usize],
     current: impl Fn() -> bool,
+    cancel: &AtomicBool,
 ) -> Result<PathBuf, String> {
     export_rights(doc)?;
     let pages = selected(pages, doc.page_count().map_err(error)? as usize)?;
@@ -939,7 +967,7 @@ pub(crate) fn extract(
     copy.write_to_with_options(&mut bytes, options)
         .map_err(error)?;
     let copy = restore(&bytes, password)?;
-    files::save(&copy, source, password, target, &[], current)
+    files::save(&copy, source, password, target, &[], current, cancel)
 }
 fn print_rights(doc: &PdfDocument) -> Result<(), String> {
     info(doc)?;
@@ -957,16 +985,17 @@ pub(crate) fn print_copy(
     password: Option<&str>,
     target: &Path,
     current: impl Fn() -> bool,
+    cancel: &AtomicBool,
 ) -> Result<PathBuf, String> {
     print_rights(doc)?;
     let mut copy = restore(&serialize(doc)?, password)?;
     #[cfg(target_os = "linux")]
     {
-        files::publish_unencrypted(doc, &mut copy, source, target, current)
+        files::publish_unencrypted(doc, &mut copy, source, target, current, cancel)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        files::publish(doc, &mut copy, source, password, target, current)
+        files::publish(doc, &mut copy, source, password, target, current, cancel)
     }
 }
 
@@ -984,6 +1013,7 @@ pub(crate) fn split(
     directory: &Path,
     after: usize,
     current: impl Fn() -> bool,
+    cancel: &AtomicBool,
 ) -> Result<PathBuf, String> {
     export_rights(doc)?;
     let count = doc.page_count().map_err(error)? as usize;
@@ -1005,6 +1035,11 @@ pub(crate) fn split(
         }
     }
     let mut stages = Vec::new();
+    // Staging writes only invisible temporary files, so cancelling here is
+    // safe: ExportStage removes every staged file on drop. The real token is
+    // passed so a cancel during a large split is observed promptly; the gate
+    // below still guards cancellation that arrives after staging.
+    let staging = cancel;
     for pages in [
         (0..=after).collect::<Vec<_>>(),
         ((after + 1)..count).collect::<Vec<_>>(),
@@ -1014,17 +1049,22 @@ pub(crate) fn split(
             std::process::id(),
             EXPORT_ID.fetch_add(1, Ordering::Relaxed)
         ));
-        let staged = extract(doc, source, password, &path, &pages, &current)?;
+        let staged = extract(doc, source, password, &path, &pages, &current, staging)?;
         stages.push(ExportStage(staged));
+    }
+    // Cancellation and document validity are both checked once, at this single
+    // publication gate, before any output publishes. After the first move the
+    // operation is committed and both parts must publish together, so neither
+    // is consulted again inside the loop; rollback is reserved for real move
+    // failures.
+    if !current() {
+        return Err("Document changed before split completed".into());
+    }
+    if cancel.load(Ordering::Acquire) {
+        return Err("File operation cancelled; no output was published.".into());
     }
     let mut published = Vec::new();
     for (stage, target) in stages.iter().zip(&targets) {
-        if !current() {
-            for p in published {
-                let _ = std::fs::remove_file(p);
-            }
-            return Err("Document changed before split completed".into());
-        }
         if let Err(e) = files::move_no_replace(&stage.0, target) {
             let mut failed = Vec::new();
             for p in published {
@@ -1044,6 +1084,136 @@ pub(crate) fn split(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn append_commands_use_the_page_count_after_prior_batch_commands() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "pdfree-append-test-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        let first = directory.join("first.pdf");
+        let second = directory.join("second.pdf");
+
+        for (path, bounds) in [(&first, (300.0, 400.0)), (&second, (500.0, 600.0))] {
+            let mut source = PdfDocument::new();
+            source.new_page(bounds).unwrap();
+            let mut bytes = Vec::new();
+            source
+                .write_to_with_options(&mut bytes, files::options())
+                .unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+
+        let mut target = PdfDocument::new();
+        target.new_page((100.0, 200.0)).unwrap();
+        mutate(
+            &mut target,
+            &EditCommand::Batch(vec![
+                EditCommand::Append {
+                    paths: vec![first.clone()],
+                },
+                EditCommand::Append {
+                    paths: vec![second.clone()],
+                },
+            ]),
+        )
+        .unwrap();
+
+        assert_eq!(target.page_count().unwrap(), 3);
+        assert_eq!(
+            target.load_page(1).unwrap().bounds().unwrap().width(),
+            300.0
+        );
+        assert_eq!(
+            target.load_page(2).unwrap().bounds().unwrap().width(),
+            500.0
+        );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn cancelled_publication_gate_leaves_no_output() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "pdfree-cancel-test-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        let source = directory.join("source.pdf");
+        let mut blank = PdfDocument::new();
+        blank.new_page((100.0, 200.0)).unwrap();
+        blank.new_page((100.0, 200.0)).unwrap();
+        let mut bytes = Vec::new();
+        blank
+            .write_to_with_options(&mut bytes, files::options())
+            .unwrap();
+        std::fs::write(&source, bytes).unwrap();
+        let doc = files::open(&source, None).unwrap();
+
+        let cancelled = AtomicBool::new(true);
+        let target = directory.join("copy.pdf");
+        let outcome = files::save(&doc, &source, None, &target, &[], || true, &cancelled);
+        assert!(
+            outcome
+                .unwrap_err()
+                .contains("cancelled; no output was published"),
+            "the save must report cancellation at the gate"
+        );
+        assert!(!target.exists(), "no output may be published");
+
+        // Flip the token only once both halves are staged (two hidden staging
+        // files exist), so the error can only come from split's own
+        // pre-publication gate rather than from a staging extract.
+        let split_cancel = AtomicBool::new(false);
+        let staged_count = || {
+            std::fs::read_dir(&directory)
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|entry| {
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with(".pdfree-export-")
+                })
+                .count()
+        };
+        let current = || {
+            if staged_count() >= 2 {
+                split_cancel.store(true, Ordering::Release);
+            }
+            true
+        };
+        let split_outcome = split(&doc, &source, None, &directory, 0, current, &split_cancel);
+        assert!(
+            split_outcome
+                .unwrap_err()
+                .contains("cancelled; no output was published"),
+            "the split must fail at its own pre-publication gate"
+        );
+        assert!(!directory.join("source-part-1.pdf").exists());
+        assert!(!directory.join("source-part-2.pdf").exists());
+        assert_eq!(staged_count(), 0, "staged files must be cleaned up");
+
+        let open_flag = AtomicBool::new(false);
+        let control = files::save(&doc, &source, None, &target, &[], || true, &open_flag);
+        assert!(
+            control.is_ok(),
+            "the same save succeeds when the gate is not cancelled"
+        );
+        assert!(target.exists());
+        // The document holds the source file open; Windows cannot remove a
+        // directory while any file inside it is still open.
+        drop(doc);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn resource_names_are_not_actions_but_annotation_action_chains_are_validated() {

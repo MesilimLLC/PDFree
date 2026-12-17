@@ -13,6 +13,8 @@ pub type Stroke = Vec<[f32; 2]>;
 pub struct SignaturePad {
     strokes: Vec<Stroke>,
     redo: Vec<Stroke>,
+    /// Strokes removed by Clear, which one Undo brings back.
+    cleared: Option<Vec<Stroke>>,
 }
 
 impl SignaturePad {
@@ -21,7 +23,7 @@ impl SignaturePad {
     }
 
     pub fn can_undo(&self) -> bool {
-        !self.strokes.is_empty()
+        !self.strokes.is_empty() || self.cleared.is_some()
     }
 
     pub fn can_redo(&self) -> bool {
@@ -32,6 +34,7 @@ impl SignaturePad {
     pub fn begin(&mut self, point: [f32; 2]) {
         if self.strokes.len() < MAX_STROKES {
             self.redo.clear();
+            self.cleared = None;
             self.strokes.push(vec![point]);
         }
     }
@@ -54,6 +57,8 @@ impl SignaturePad {
     pub fn undo(&mut self) {
         if let Some(stroke) = self.strokes.pop() {
             self.redo.push(stroke);
+        } else if let Some(strokes) = self.cleared.take() {
+            self.strokes = strokes;
         }
     }
 
@@ -63,9 +68,19 @@ impl SignaturePad {
         }
     }
 
+    /// Empties the pad, leaving one Undo that restores everything.
     pub fn clear(&mut self) {
+        if !self.strokes.is_empty() {
+            self.cleared = Some(std::mem::take(&mut self.strokes));
+        }
+        self.redo.clear();
+    }
+
+    /// Forgets everything, with nothing to undo, for a fresh dialog.
+    pub fn reset(&mut self) {
         self.strokes.clear();
         self.redo.clear();
+        self.cleared = None;
     }
 
     pub fn to_vec(&self) -> Vec<Stroke> {
@@ -112,15 +127,29 @@ mod tests {
     }
 
     #[test]
-    fn clear_empties_both_stacks_and_undo_on_empty_is_harmless() {
+    fn clear_can_be_undone_once_and_reset_forgets_everything() {
         let mut pad = SignaturePad::default();
         pad.undo();
         pad.redo();
         draw(&mut pad, 0.2);
-        pad.undo();
+        draw(&mut pad, 0.6);
         pad.clear();
-        assert!(!pad.can_undo() && !pad.can_redo());
-        assert!(pad.to_vec().is_empty());
+        assert!(pad.to_vec().is_empty() && !pad.can_redo());
+        assert!(pad.can_undo());
+        pad.undo();
+        assert_eq!(pad.strokes().len(), 2);
+        assert!(!pad.can_redo());
+        pad.clear();
+        draw(&mut pad, 0.3);
+        assert_eq!(pad.strokes().len(), 1);
+        pad.undo();
+        assert!(
+            !pad.can_undo(),
+            "drawing after Clear drops the restorable strokes"
+        );
+        draw(&mut pad, 0.4);
+        pad.reset();
+        assert!(!pad.can_undo() && !pad.can_redo() && pad.to_vec().is_empty());
     }
 
     #[test]

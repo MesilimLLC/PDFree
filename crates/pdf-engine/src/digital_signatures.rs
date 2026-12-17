@@ -1003,8 +1003,8 @@ mod platform {
 mod platform {
     use super::*;
     pub(super) fn digest(bytes: &[u8]) -> Result<[u8; 32]> {
-        // Signing is Windows-only. Detection still needs a stable local file
-        // identity on other platforms, so hash the bytes for its page cache.
+        // Digital signing is unavailable here. Detection still needs a stable
+        // local file identity, so hash the bytes for its page cache.
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         bytes.hash(&mut hasher);
@@ -1016,17 +1016,17 @@ mod platform {
     pub(super) struct Signer;
     impl Signer {
         pub fn new(_bytes: &[u8], _password: &SecretPassword) -> Result<Self> {
-            Err("Certificate signing requires Windows.".into())
+            Err("Certificate signing requires Windows or Linux.".into())
         }
         pub fn name(&self) -> &str {
             ""
         }
         pub fn sign(&self, _data: &[&[u8]]) -> Result<Vec<u8>> {
-            Err("Certificate signing requires Windows.".into())
+            Err("Certificate signing requires Windows or Linux.".into())
         }
     }
     pub(super) fn verify(_cms: &[u8], _data: &[&[u8]]) -> Result<String> {
-        Err("Signature verification requires Windows.".into())
+        Err("Signature verification requires Windows or Linux.".into())
     }
 }
 

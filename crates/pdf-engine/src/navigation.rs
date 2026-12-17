@@ -30,30 +30,38 @@ impl Navigation {
         if !shared.current_document(document) {
             return None;
         }
-        let result = if std::mem::take(&mut self.outlines) {
-            outlines(doc).map(|(entries, truncated)| Event::Outlines {
-                document,
-                revision,
-                entries,
-                truncated,
-            })
+        let (result, operation, error_page) = if std::mem::take(&mut self.outlines) {
+            (
+                outlines(doc).map(|(entries, truncated)| Event::Outlines {
+                    document,
+                    revision,
+                    entries,
+                    truncated,
+                }),
+                "outlines",
+                None,
+            )
         } else {
             let page = self.pages.pop_front()?;
-            links(doc, page).map(|(links, truncated)| Event::Links {
-                document,
-                revision,
-                page,
-                links,
-                truncated,
-            })
+            (
+                links(doc, page).map(|(links, truncated)| Event::Links {
+                    document,
+                    revision,
+                    page,
+                    links,
+                    truncated,
+                }),
+                "links",
+                Some(page),
+            )
         };
         if !shared.current_document(document) {
             return None;
         }
         Some(result.unwrap_or_else(|message| Event::ReaderError {
             document,
-            operation: "navigation",
-            page: None,
+            operation,
+            page: error_page,
             message,
         }))
     }

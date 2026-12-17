@@ -138,12 +138,12 @@ impl ReaderTools {
         self.search_id
     }
 
-    /// Match count with the active position, such as "3 of 12 matches · 20/20 pages".
+    /// Match count with the active position, such as "3 / 12 matches · 20/20 pages".
     pub fn search_status(&self) -> String {
         let count = self.hits.len();
         match self.active_hit {
             Some(index) if index < count => {
-                format!("{} of {count} matches{}", index + 1, self.search_progress)
+                format!("{} / {count} matches{}", index + 1, self.search_progress)
             }
             _ => format!("{count} matches{}", self.search_progress),
         }
