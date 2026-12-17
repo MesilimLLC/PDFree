@@ -434,6 +434,7 @@ impl State {
             Command::Hit { search, index } if *search == self.tools.search_id() => {
                 ui.invoke_dismiss_deck();
                 if let Some((page, top)) = self.tools.select_hit(*index) {
+                    self.tools.refresh_search_status(ui);
                     self.go_to_hit(ui, page, top);
                 }
                 None
