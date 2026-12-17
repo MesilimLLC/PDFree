@@ -427,7 +427,9 @@ struct Desired {
 struct Shared {
     sign_cancel: AtomicBool,
     detect_cancel: AtomicBool,
-    output_cancel: AtomicBool,
+    // Each document owns its own token so opening another document cannot
+    // clear a cancellation that an older output request is about to read.
+    output_cancel: Mutex<Arc<AtomicBool>>,
     content: AtomicU64,
     desired: Mutex<Desired>,
     document: AtomicU64,
@@ -442,6 +444,9 @@ struct Shared {
 impl Shared {
     fn current_content(&self, document: u64, content: u64) -> bool {
         self.current_document(document) && self.content.load(Ordering::Acquire) == content
+    }
+    fn output_token(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.output_cancel.lock().unwrap())
     }
     fn current_document(&self, document: u64) -> bool {
         !self.stopping.load(Ordering::Acquire)
@@ -483,6 +488,12 @@ fn detect_command(
 }
 
 impl Engine {
+    /// Asks the coordinator to stop without waiting for it to exit.
+    pub fn request_shutdown(&self) {
+        self.shared.stopping.store(true, Ordering::Release);
+        let _ = self.wake.try_send(());
+    }
+
     /// Start the engine without a disk detection cache. Used by tests and by
     /// callers that only want the session cache.
     pub fn spawn(workers: usize) -> Self {
@@ -496,7 +507,7 @@ impl Engine {
             content: AtomicU64::new(0),
             detect_cancel: AtomicBool::new(false),
             sign_cancel: AtomicBool::new(false),
-            output_cancel: AtomicBool::new(false),
+            output_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
             desired: Mutex::new(Desired::default()),
             document: AtomicU64::new(0),
             active: AtomicBool::new(false),
@@ -559,7 +570,8 @@ impl Engine {
             // previous document. The cancel flag only guards the run that
             // was active when the user requested it.
             self.shared.detect_cancel.store(false, Ordering::Release);
-            self.shared.output_cancel.store(false, Ordering::Release);
+            // Swap in a fresh token; requests already holding the old one keep it.
+            *self.shared.output_cancel.lock().unwrap() = Arc::new(AtomicBool::new(false));
         }
         desired.open = Some(Open {
             document,
@@ -772,7 +784,7 @@ impl Engine {
     /// cancelled automation session is poisoned and can issue no further
     /// commands, and opening a new document starts without cancellation.
     pub fn cancel_output(&self) {
-        self.shared.output_cancel.store(true, Ordering::Release);
+        self.shared.output_token().store(true, Ordering::Release);
         let _ = self.wake.try_send(());
     }
     pub fn save_as(
@@ -936,8 +948,7 @@ impl Engine {
 
 impl Drop for Engine {
     fn drop(&mut self) {
-        self.shared.stopping.store(true, Ordering::Release);
-        let _ = self.wake.try_send(());
+        self.request_shutdown();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -957,7 +968,7 @@ mod request_tests {
                 content: AtomicU64::new(0),
                 detect_cancel: AtomicBool::new(false),
                 sign_cancel: AtomicBool::new(false),
-                output_cancel: AtomicBool::new(false),
+                output_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
                 desired: Mutex::new(Desired::default()),
                 document: AtomicU64::new(1),
                 active: AtomicBool::new(true),

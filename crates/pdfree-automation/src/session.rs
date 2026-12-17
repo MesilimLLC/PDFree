@@ -27,8 +27,14 @@ fn dispose_engine_async(engine: Engine) {
         drop(engine);
     } else {
         // Preserve the nonblocking timeout contract if the OS cannot start a
-        // cleanup thread; dropping Engine here could join an uninterruptible load.
-        std::mem::forget(engine);
+        // cleanup thread: request shutdown without joining, then detach the
+        // handle so the coordinator exits on its own.
+        if let Ok(mut slot) = engine.lock() {
+            if let Some(engine) = slot.take() {
+                engine.request_shutdown();
+                std::mem::forget(engine);
+            }
+        }
     }
 }
 

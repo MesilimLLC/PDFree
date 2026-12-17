@@ -537,19 +537,24 @@ impl AutomationSession {
                 _ => {}
             }
         };
+        // Encode to an invisible sibling temp file, then publish with a single
+        // no-replace step so cancellation is checked at the publication
+        // boundary rather than only while waiting for the raster event.
+        static RENDER_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let temp = output.with_file_name(format!(
+            ".pdfree-render-{}-{}.tmp",
+            std::process::id(),
+            RENDER_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
         let file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(output)
+            .open(&temp)
             .map_err(|error| {
-                if error.kind() == std::io::ErrorKind::AlreadyExists {
-                    AutoError::output_exists(format!("output already exists: {}", output.display()))
-                } else {
-                    AutoError::engine(format!(
-                        "could not create PNG output {}: {error}",
-                        output.display()
-                    ))
-                }
+                AutoError::engine(format!(
+                    "could not create PNG output {}: {error}",
+                    output.display()
+                ))
             })?;
         let write_result = (|| -> Result<(), String> {
             let mut encoder = png::Encoder::new(file, pixels.width, pixels.height);
@@ -558,15 +563,39 @@ impl AutomationSession {
             let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
             writer
                 .write_image_data(&pixels.rgba)
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string())?;
+            writer.finish().map_err(|e| e.to_string())
         })();
         if let Err(message) = write_result {
-            let _ = std::fs::remove_file(output);
+            let _ = std::fs::remove_file(&temp);
             return Err(AutoError::engine(format!(
                 "could not encode PNG output {}: {message}",
                 output.display()
             )));
         }
+        if self.is_cancelled() {
+            let _ = std::fs::remove_file(&temp);
+            return Err(AutoError::cancelled());
+        }
+        let published = match std::fs::hard_link(&temp, output) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Err(error),
+            // Some filesystems cannot hard-link; fall back to a rename guarded
+            // by an existence check.
+            Err(_) if std::fs::symlink_metadata(output).is_err() => std::fs::rename(&temp, output),
+            Err(error) => Err(error),
+        };
+        let _ = std::fs::remove_file(&temp);
+        published.map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                AutoError::output_exists(format!("output already exists: {}", output.display()))
+            } else {
+                AutoError::engine(format!(
+                    "could not publish PNG output {}: {error}",
+                    output.display()
+                ))
+            }
+        })?;
         Ok(RenderResult {
             revision,
             page: page as u32,

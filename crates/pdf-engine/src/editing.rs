@@ -1052,20 +1052,19 @@ pub(crate) fn split(
         let staged = extract(doc, source, password, &path, &pages, &current, &staging)?;
         stages.push(ExportStage(staged));
     }
-    // Cancellation is checked once before any output publishes: after the
-    // first move the operation is committed and both parts must publish
-    // together, so no further cancellation checks happen inside the loop.
+    // Cancellation and document validity are both checked once, at this single
+    // publication gate, before any output publishes. After the first move the
+    // operation is committed and both parts must publish together, so neither
+    // is consulted again inside the loop; rollback is reserved for real move
+    // failures.
+    if !current() {
+        return Err("Document changed before split completed".into());
+    }
     if cancel.load(Ordering::Acquire) {
         return Err("File operation cancelled; no output was published.".into());
     }
     let mut published = Vec::new();
     for (stage, target) in stages.iter().zip(&targets) {
-        if !current() {
-            for p in published {
-                let _ = std::fs::remove_file(p);
-            }
-            return Err("Document changed before split completed".into());
-        }
         if let Err(e) = files::move_no_replace(&stage.0, target) {
             let mut failed = Vec::new();
             for p in published {
