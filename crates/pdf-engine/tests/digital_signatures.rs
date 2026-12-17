@@ -321,6 +321,14 @@ fn run(encrypted: bool) {
         }
         _ => unreachable!(),
     }
+    // A file replaced on disk after opening is refused, and busy is released.
+    let mut replaced = std::fs::read(&signed).unwrap();
+    replaced.extend_from_slice(b"\n% replaced outside PDFree\n");
+    retry_sharing(|| std::fs::write(&signed, &replaced));
+    assert!(e.inspect_signature(2, 0, 22, field.id.field));
+    assert!(failure(22).contains("changed outside PDFree"));
+    assert!(e.inspect_signature(2, 0, 23, field.id.field));
+    assert!(failure(23).contains("changed outside PDFree"));
     // A stale revision is refused rather than describing another document.
     assert!(e.inspect_signature(2, 99, 21, field.id.field));
     assert!(failure(21).contains("Save and review"));

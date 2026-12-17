@@ -96,8 +96,10 @@ impl SigningDetails {
                 return Err(format!("{label} cannot contain control characters."));
             }
             // These would collide with the placeholders the signer locates by scanning.
-            if value.contains("2147483647") || value.contains(&"0".repeat(64)) {
-                return Err(format!("{label} contains a reserved number sequence."));
+            if value.contains("[0 2147483647 2147483647 2147483647]")
+                || value.contains(&format!("<{}", "0".repeat(64)))
+            {
+                return Err(format!("{label} contains a reserved byte-range text."));
             }
             Ok(value.to_string())
         };

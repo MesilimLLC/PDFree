@@ -908,11 +908,24 @@ enum Confirmation {
 
 /// `D:20261216231500Z` as `2026-12-16 23:15:00 UTC`; anything else is shown as
 /// written, so an odd date stays visible instead of being hidden.
+/// `""`, `Z`, or a PDF offset such as `-08'00'`, `+05'30` or `+05`.
+fn valid_pdf_zone(zone: &str) -> bool {
+    let Some(rest) = zone.strip_prefix(['+', '-']) else {
+        return zone.is_empty() || zone == "Z";
+    };
+    let rest = rest.strip_suffix('\'').unwrap_or(rest);
+    let two_digits = |s: &str| s.len() == 2 && s.bytes().all(|b| b.is_ascii_digit());
+    match rest.split_once('\'') {
+        None => two_digits(rest),
+        Some((hours, minutes)) => two_digits(hours) && two_digits(minutes),
+    }
+}
+
 fn pdf_date_text(raw: &str) -> String {
     let digits = raw.strip_prefix("D:").unwrap_or(raw);
     let numeric = digits.bytes().take_while(u8::is_ascii_digit).count();
     let zone = &digits[numeric..];
-    if numeric == 14 && (zone.is_empty() || zone == "Z" || zone.starts_with(['+', '-'])) {
+    if numeric == 14 && valid_pdf_zone(zone) {
         // Only Z means UTC; no zone at all is not claimed to be anything.
         let zone = match zone {
             "" => String::new(),
@@ -6299,6 +6312,8 @@ mod field_map_tests {
             "2026-12-16 23:15:00 (-08'00')"
         );
         for odd in [
+            "D:20261216231500-not-a-zone",
+            "D:20261216231500+5",
             "D:20261216231500X",
             "D:2026",
             "D:202612162315001Z",

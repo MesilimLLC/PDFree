@@ -3365,6 +3365,10 @@ export component AppWindow inherits Window {
             background: Theme.surface; border-radius: Theme.radius;
             VerticalLayout {
                 padding: 20px; spacing: 14px;
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                spacing: 14px;
                 Text { text: "Digital signature"; font-size: 22px; font-weight: 700; color: Theme.text-primary; }
                 Text { text: "Sign the saved PDF with your local certificate. The new signed output opens read-only."; wrap: word-wrap; color: Theme.text-secondary; }
                 Text { text: root.digital-target; wrap: word-wrap; color: Theme.text-secondary; }
@@ -3374,6 +3378,8 @@ export component AppWindow inherits Window {
                 WorkbenchLine { input-label: "Contact (optional)"; text <=> root.digital-contact; placeholder-text: "Email or phone for questions (up to 200 characters)"; }
                 Text { text: root.form-status; wrap: word-wrap; color: Theme.warning; font-size: 12px; }
                 Text { text: "Reason, location and contact are your own statements; the certificate does not prove them. Signature integrity will be checked. Certificate trust and revocation are not checked."; wrap: word-wrap; color: Theme.text-secondary; }
+                    }
+                }
                 HorizontalLayout { alignment: end;
                     ToolButton { text: "Cancel"; clicked => {root.action("form-digital-cancel");} }
                     ToolButton { tone: 1; text: "Sign PDF"; clicked => {root.action("form-digital-apply");} }
