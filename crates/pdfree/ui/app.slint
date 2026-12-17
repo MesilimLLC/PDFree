@@ -315,6 +315,7 @@ component ToolButton inherits Rectangle {
     in property <string> text;
     in property <string> icon;
     in property <string> trailing-icon;
+    in property <string> trailing-text;
     in property <bool> enabled: true;
     in property <bool> checked: false;
     in property <bool> checkable: false;
@@ -368,6 +369,26 @@ component ToolButton inherits Rectangle {
             horizontal-stretch: 1;
             overflow: elide;
         }
+        if !root.compact && root.trailing-text != "": Rectangle {
+            width: 48px;
+            Rectangle {
+                width: 48px; height: 18px;
+                y: (parent.height - self.height) / 2;
+                border-radius: Theme.radius-s;
+                border-width: 1px;
+                border-color: root.enabled ? Theme.action-border : Theme.action-border.with-alpha(0.45);
+                background: Theme.control;
+                HorizontalLayout {
+                    padding-left: 5px; padding-right: 5px; alignment: center;
+                    Text {
+                        text: root.trailing-text;
+                        color: root.enabled ? Theme.text-secondary : Theme.text-secondary.with-alpha(0.55);
+                        font-size: Theme.font-s;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
         if root.trailing-icon != "": Rectangle {
             width: 14px;
             Icon { d: root.trailing-icon; tint: root.fg; size: 14px; y: (parent.height - self.height) / 2; }
@@ -398,6 +419,7 @@ component HighlightSwatch inherits Rectangle {
     // Percent opacity the highlight will have, so the swatch previews it.
     in property <int> fill-percent: 40;
     callback clicked();
+    public function focus-swatch() { fs.focus(); }
     out property <bool> has-focus: fs.has-focus;
     // 26px matches the ToolButton minimum hit target.
     width: 26px; height: 26px;
@@ -904,6 +926,7 @@ export component AppWindow inherits Window {
     in-out property <int> highlight-color: 0;
     // Opacity for new highlights: 0 = 25%, 1 = 40% (default), 2 = 60%, 3 = 100%.
     in-out property <int> highlight-opacity: 1;
+    in-out property <bool> highlight-options-visible: false;
     // Opacity of the open highlight, in percent.
     in-out property <int> highlight-current-opacity: 40;
     in-out property <bool> annotation-editable: false;
@@ -1084,12 +1107,14 @@ export component AppWindow inherits Window {
     out property <bool> toolbar-wide: true;
     property <bool> toolbar-labeled: true;
     property <bool> caption-compact: false;
+    property <bool> caption-show-shortcut: true;
     property <bool> map-wide: true;
     out property <bool> compact-layout: false;
     changed width => {
         root.toolbar-wide = root.width >= 1140px;
         root.toolbar-labeled = root.width >= 1280px;
         root.caption-compact = root.width < 780px;
+        root.caption-show-shortcut = root.width >= 1000px;
         root.map-wide = root.width >= 900px;
         root.compact-layout = root.width < 1080px;
     }
@@ -1275,6 +1300,41 @@ export component AppWindow inherits Window {
         page-list.first = max(0, min(root.page-count - 8, root.current-page-number - 4));
         page-jump.focus();
     }
+    public function toggle-highlight-options() {
+        root.highlight-options-visible = !root.highlight-options-visible;
+        if root.highlight-options-visible {
+            root.more-menu-visible = false;
+            root.page-menu-visible = false;
+            root.view-menu-visible = false;
+            root.context-visible = false;
+            highlight-yellow.focus-swatch();
+        }
+    }
+    function focus-next-highlight-option() {
+        if highlight-yellow.has-focus { highlight-green.focus-swatch(); }
+        else if highlight-green.has-focus { highlight-blue.focus-swatch(); }
+        else if highlight-blue.has-focus { highlight-pink.focus-swatch(); }
+        else if highlight-pink.has-focus { opacity-25.focus-button(); }
+        else if opacity-25.has-focus { opacity-40.focus-button(); }
+        else if opacity-40.has-focus { opacity-60.focus-button(); }
+        else if opacity-60.has-focus { opacity-100.focus-button(); }
+        else { highlight-yellow.focus-swatch(); }
+    }
+    function focus-previous-highlight-option() {
+        if highlight-yellow.has-focus { opacity-100.focus-button(); }
+        else if highlight-green.has-focus { highlight-yellow.focus-swatch(); }
+        else if highlight-blue.has-focus { highlight-green.focus-swatch(); }
+        else if highlight-pink.has-focus { highlight-blue.focus-swatch(); }
+        else if opacity-25.has-focus { highlight-pink.focus-swatch(); }
+        else if opacity-40.has-focus { opacity-25.focus-button(); }
+        else if opacity-60.has-focus { opacity-40.focus-button(); }
+        else if opacity-100.has-focus { opacity-60.focus-button(); }
+        else { highlight-yellow.focus-swatch(); }
+    }
+    public function dismiss-highlight-options() {
+        root.highlight-options-visible = false;
+        highlight-options-trigger.focus-button();
+    }
     public function dismiss-deck() {
         root.deck-visible = false;
         if root.deck-from-toolbar { deck-trigger.focus-button(); } else if root.deck-from-more { more-btn.focus-button(); } else if root.deck-from-find && root.search-visible { root.focus-search(); } else { root.focus-document(); }
@@ -1367,6 +1427,7 @@ export component AppWindow inherits Window {
     keys := FocusScope {
         key-pressed(event) => {
             if event.text == Key.Escape && root.more-menu-visible { root.more-menu-visible = false; return accept; }
+            if event.text == Key.Escape && root.highlight-options-visible { root.dismiss-highlight-options(); return accept; }
             if event.text == Key.Escape && root.page-menu-visible { root.page-menu-visible = false; return accept; }
             if event.text == Key.Escape && root.context-visible { root.context-visible = false; return accept; }
             if root.page-text-visible {
@@ -1464,12 +1525,12 @@ export component AppWindow inherits Window {
                             key-pressed(event) => { if event.text == Key.Escape { root.action("rename-cancel"); return accept; } return reject; }
                         }
                     }
-                    Text { visible: root.dirty-document; text: "Unsaved"; color: Theme.warning; vertical-alignment: center; font-size: Theme.font-s; }
-                    deck-trigger := ToolButton { text: "COMMAND DECK"; icon: Icons.command; tone: 1; leading: true; font-size: Theme.font-s; checkable: true; checked: root.deck-visible; hint: "Command Deck (Ctrl+K)";
-                        accessible-label: "Open Command Deck"; enabled: !root.file-busy && !root.rename-active;
+                    deck-trigger := ToolButton { text: "Commands"; icon: Icons.command; outlined: true; leading: true; font-size: Theme.font-s; compact: root.caption-compact; trailing-text: root.caption-show-shortcut ? "Ctrl+K" : ""; checkable: true; checked: root.deck-visible; hint: "Command Deck — actions, pages, matches, and recent files (Ctrl+K)";
+                        accessible-label: "Commands, Ctrl+K"; enabled: !root.file-busy && !root.rename-active;
                         clicked => { root.deck-from-toolbar = true; root.action("command-deck"); } }
                     Rectangle { width: 1px; background: Theme.border; }
                     ToolButton { text: "Open"; icon: Icons.open; compact: root.caption-compact; accessible-label: "Open PDF"; enabled: !root.file-busy && !root.rename-active; clicked => { root.action("open"); } }
+                    Text { visible: root.dirty-document; text: root.caption-compact ? "Unsaved" : "Unsaved changes"; color: Theme.warning; vertical-alignment: center; font-size: Theme.font-s; }
                     ToolButton { text: root.file-busy ? "Saving…" : "Save"; icon: Icons.save; compact: root.caption-compact; accessible-label: "Save"; enabled: root.ready && !root.file-busy && !root.rename-active; clicked => { root.action("save"); } }
                     ToolButton { text: "Save as…"; icon: Icons.save-as; compact: root.caption-compact; accessible-label: "Save as"; enabled: root.ready && !root.file-busy && !root.rename-active; clicked => { root.action("save-as"); } }
                     more-btn := ToolButton { hint: "More actions"; hover-hint(value) => { root.tool-hint = value; } icon: Icons.more; compact: true; checkable: true; checked: root.more-menu-visible; accessible-label: "More actions"; clicked => { root.more-menu-visible = !root.more-menu-visible; if root.more-menu-visible { root.move_more(-1, 1); } } }
@@ -1492,22 +1553,17 @@ export component AppWindow inherits Window {
                     padding-left: Theme.space-m; padding-right: Theme.space-m; padding-top: 4px; padding-bottom: 4px; spacing: 6px;
                     ToolButton { text: "Pages"; icon: Icons.pages; checkable: true; checked: root.ready && root.sidebar-visible && !root.compact-layout; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: root.compact-layout ? "Choose page" : "Toggle page thumbnails"; hint: root.compact-layout ? "Choose page" : "Toggle page thumbnails"; enabled: root.ready; clicked => { if root.compact-layout { root.show-page-picker(); } else { root.action("thumbnails"); } } }
                     ToolButton { text: "Bookmarks"; icon: Icons.bookmarks; checkable: true; checked: root.ready && root.bookmarks-visible; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: "Toggle bookmarks"; enabled: root.ready; clicked => { root.action("bookmarks"); } }
-                    ToolButton { text: "Form"; icon: Icons.form; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: "Toggle form panel"; checkable: true; checked: root.form-mode > 0; enabled: root.ready && !root.file-busy; clicked => { root.action(root.form-mode == 0 ? "form-fill" : "form-close"); } }
-                    if root.toolbar-wide: Rectangle { width: 1px; background: Theme.border; }
-                    if root.toolbar-wide: ToolButton { text: "Manage pages"; icon: Icons.manage-pages; compact: !root.toolbar-labeled; accessible-label: "Manage pages"; enabled: root.ready && !root.file-busy && !root.rename-active; clicked => { root.action("page-tools"); } }
-                    if root.toolbar-wide: ToolButton { text: "Annotations"; icon: Icons.annotations; compact: !root.toolbar-labeled; accessible-label: "Annotations on this page"; enabled: root.ready && !root.file-busy; clicked => { root.action("annotation-list"); } }
                     Rectangle { width: 1px; background: Theme.border; }
-                    ToolButton { text: "Highlight"; icon: Icons.highlight; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: "Highlight selection"; enabled: root.can-annotate && root.selection-single-page && root.selection-text != "" && !root.file-busy; clicked => { root.action("annotate-highlight"); } }
-                    if root.toolbar-wide: HorizontalLayout {
-                        // Hug the Highlight button instead of absorbing the toolbar's slack.
-                        horizontal-stretch: 0; spacing: 4px; alignment: center;
-                        HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #ffd900; hint: "Highlight color: yellow"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 0; clicked => { root.highlight-color = 0; } }
-                        HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #4dff4d; hint: "Highlight color: green"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 1; clicked => { root.highlight-color = 1; } }
-                        HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #4d99ff; hint: "Highlight color: blue"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 2; clicked => { root.highlight-color = 2; } }
-                        HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #ff66b3; hint: "Highlight color: pink"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 3; clicked => { root.highlight-color = 3; } }
+                    HorizontalLayout {
+                        horizontal-stretch: 0; spacing: 2px;
+                        ToolButton { text: "Highlight"; icon: Icons.highlight; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: "Highlight selection"; enabled: root.can-annotate && root.selection-single-page && root.selection-text != "" && !root.file-busy; clicked => { root.action("annotate-highlight"); } }
+                        highlight-options-trigger := ToolButton { text: "Options"; trailing-icon: Icons.chevron-down; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } hint: "Highlight options"; accessible-label: "Highlight options"; checkable: true; checked: root.highlight-options-visible; enabled: root.can-annotate && !root.file-busy; clicked => { root.toggle-highlight-options(); } }
                     }
-                    ToolButton { text: root.toolbar-labeled ? "Opacity " + ["25%", "40%", "60%", "100%"][root.highlight-opacity] : ["25%", "40%", "60%", "100%"][root.highlight-opacity]; hover-hint(value) => { root.tool-hint = value; } hint: "Highlight opacity: " + ["25%", "40%", "60%", "100%"][root.highlight-opacity] + " (click to change)"; accessible-label: "Highlight opacity " + ["25%", "40%", "60%", "100%"][root.highlight-opacity]; enabled: root.can-annotate && !root.file-busy; clicked => { root.highlight-opacity = Math.mod(root.highlight-opacity + 1, 4); } }
                     ToolButton { text: root.note-placement ? "Cancel note" : "Add note"; checkable: true; checked: root.note-placement; icon: root.note-placement ? Icons.close : Icons.add-note; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: root.note-placement ? "Cancel note" : "Add note"; enabled: root.can-annotate && !root.file-busy; clicked => { if root.note-placement { root.action("cancel-note"); } else { root.action("annotate-note"); } } }
+                    if root.toolbar-wide: ToolButton { text: "Annotations"; icon: Icons.annotations; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: "Annotations on this page"; enabled: root.ready && !root.file-busy; clicked => { root.action("annotation-list"); } }
+                    Rectangle { width: 1px; background: Theme.border; }
+                    ToolButton { text: "Form"; icon: Icons.form; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: "Toggle form panel"; checkable: true; checked: root.form-mode > 0; enabled: root.ready && !root.file-busy; clicked => { root.action(root.form-mode == 0 ? "form-fill" : "form-close"); } }
+                    if root.toolbar-wide: ToolButton { text: "Manage pages"; icon: Icons.manage-pages; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: "Manage pages"; enabled: root.ready && !root.file-busy && !root.rename-active; clicked => { root.action("page-tools"); } }
                     Rectangle { width: 1px; background: Theme.border; }
                     ToolButton { text: "Undo"; icon: Icons.undo; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } hint: "Undo (Ctrl+Z)"; accessible-label: "Undo"; enabled: root.can-undo && !root.file-busy; clicked => { root.action("undo"); } }
                     ToolButton { text: "Redo"; icon: Icons.redo; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } hint: "Redo (Ctrl+Y)"; accessible-label: "Redo"; enabled: root.can-redo && !root.file-busy; clicked => { root.action("redo"); } }
@@ -2834,6 +2890,56 @@ export component AppWindow inherits Window {
                         spacing: 4px;
                         ToolButton { text: "Earlier"; enabled: page-list.first > 0; clicked => { page-list.first = max(0, page-list.first - 8); } }
                         ToolButton { text: "Later"; enabled: page-list.first + 8 < root.page-count; clicked => { page-list.first = min(root.page-count - 8, page-list.first + 8); } }
+                    }
+                }
+            }
+        }
+    }
+    Rectangle {
+        visible: root.highlight-options-visible;
+        width: 100%; height: 100%;
+        TouchArea {
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down {
+                    root.dismiss-highlight-options();
+                    return EventResult.accept;
+                }
+                return EventResult.reject;
+            }
+        }
+        Rectangle {
+            width: 248px; height: 132px;
+            x: max(8px, min(parent.width - self.width - 8px,
+                highlight-options-trigger.absolute-position.x - parent.absolute-position.x));
+            y: max(8px, highlight-options-trigger.absolute-position.y - parent.absolute-position.y + highlight-options-trigger.height + 5px);
+            background: Theme.surface; border-width: 1px; border-color: Theme.border; border-radius: Theme.radius;
+            TouchArea { }
+            FocusScope {
+                width: 100%; height: 100%;
+                key-pressed(event) => {
+                    if event.text == Key.Escape { root.dismiss-highlight-options(); return accept; }
+                    if event.text == Key.Tab && event.modifiers.shift { root.focus-previous-highlight-option(); return accept; }
+                    if event.text == Key.Tab || event.text == Key.RightArrow || event.text == Key.DownArrow { root.focus-next-highlight-option(); return accept; }
+                    if event.text == Key.LeftArrow || event.text == Key.UpArrow { root.focus-previous-highlight-option(); return accept; }
+                    return reject;
+                }
+                VerticalLayout {
+                    padding: 10px; spacing: 6px;
+                    Text { text: "Color"; color: Theme.text-secondary; font-size: Theme.font-s; }
+                    HorizontalLayout {
+                        height: 26px; spacing: 8px;
+                        highlight-yellow := HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #ffd900; hint: "Highlight color: yellow"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 0; clicked => { root.highlight-color = 0; root.dismiss-highlight-options(); } }
+                        highlight-green := HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #4dff4d; hint: "Highlight color: green"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 1; clicked => { root.highlight-color = 1; root.dismiss-highlight-options(); } }
+                        highlight-blue := HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #4d99ff; hint: "Highlight color: blue"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 2; clicked => { root.highlight-color = 2; root.dismiss-highlight-options(); } }
+                        highlight-pink := HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #ff66b3; hint: "Highlight color: pink"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 3; clicked => { root.highlight-color = 3; root.dismiss-highlight-options(); } }
+                    }
+                    Text { text: "Opacity"; color: Theme.text-secondary; font-size: Theme.font-s; }
+                    HorizontalLayout {
+                        height: 26px; spacing: 4px;
+                        opacity-25 := ToolButton { width: 52px; text: "25%"; font-size: Theme.font-s; checkable: true; checked: root.highlight-opacity == 0; hint: "Highlight opacity 25%"; accessible-label: "Highlight opacity 25%"; enabled: root.can-annotate && !root.file-busy; clicked => { root.highlight-opacity = 0; root.dismiss-highlight-options(); } }
+                        opacity-40 := ToolButton { width: 52px; text: "40%"; font-size: Theme.font-s; checkable: true; checked: root.highlight-opacity == 1; hint: "Highlight opacity 40%"; accessible-label: "Highlight opacity 40%"; enabled: root.can-annotate && !root.file-busy; clicked => { root.highlight-opacity = 1; root.dismiss-highlight-options(); } }
+                        opacity-60 := ToolButton { width: 52px; text: "60%"; font-size: Theme.font-s; checkable: true; checked: root.highlight-opacity == 2; hint: "Highlight opacity 60%"; accessible-label: "Highlight opacity 60%"; enabled: root.can-annotate && !root.file-busy; clicked => { root.highlight-opacity = 2; root.dismiss-highlight-options(); } }
+                        opacity-100 := ToolButton { width: 52px; text: "100%"; font-size: Theme.font-s; checkable: true; checked: root.highlight-opacity == 3; hint: "Highlight opacity 100%"; accessible-label: "Highlight opacity 100%"; enabled: root.can-annotate && !root.file-busy; clicked => { root.highlight-opacity = 3; root.dismiss-highlight-options(); } }
                     }
                 }
             }

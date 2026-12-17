@@ -640,17 +640,15 @@ impl State {
                 ui.invoke_focus_document();
             }
             "annotate-highlight" if ui.get_can_annotate() => {
-                // The swatches and opacity button are hidden in the narrow toolbar,
-                // so the default color and opacity apply there.
-                let wide = ui.get_toolbar_wide();
+                // Color and opacity stay configurable in the compact toolbar through
+                // the highlight-options popover, so the same choices apply at every width.
                 if let Some(Annotation::Highlight {
                     page,
                     mut rects,
                     rgb,
                     opacity,
                 }) = self.tools.selected_highlight(
-                    highlight_rgb(if wide { ui.get_highlight_color() } else { 0 }),
-                    // The opacity button stays visible at every width.
+                    highlight_rgb(ui.get_highlight_color()),
                     highlight_opacity(ui.get_highlight_opacity()),
                 ) {
                     if let Some(size) = self.viewport.sizes.get(page) {
