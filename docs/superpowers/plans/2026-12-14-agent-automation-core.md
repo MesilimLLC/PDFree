@@ -178,7 +178,7 @@ Add `pub fn validate(&self) -> Result<(), ProtocolError>` to `OpBatch`; it must 
 - [ ] **Step 2: Run test to verify it fails**
 
 Run: `cargo test -p pdfree-protocol --test wire`
-Status: **done on this branch.** `crates/pdfree-protocol` and `tests/wire.rs` already exist and pass. Do not recreate them; resume at Task 4 unless a protocol change is needed.
+Status: **done on this branch.** `crates/pdfree-protocol` and `tests/wire.rs` already exist and pass. Do not recreate them. Before moving on to Task 4, still write the Task 2 failed-batch atomicity test and the Task 3 detection-preview test (neither exists yet); see the Execution Ledger.
 
 - [ ] **Step 3: Implement the protocol crate**
 
@@ -796,6 +796,6 @@ git commit -m "docs: document agent automation foundation"
 ## Execution Ledger
 
 - Depends on no other implementation plan.
-- Status on this branch: Tasks 1-3 and the Task 4/5 implementation exist; `pdfree-protocol/tests/wire.rs` is the only automation-adjacent test file present. **Task 6 (detection, signing, printing, cancellation semantics) is incomplete**, and the per-task test files `tests/query.rs`, `tests/mutation.rs`, `tests/advanced.rs`, `tests/protocol_hygiene.rs` are still to be written.
+- Status on this branch: Tasks 1-3 and the Task 4/5 implementation exist; `pdfree-protocol/tests/wire.rs` is the only automation-adjacent test file present. **Task 6 (detection, signing, printing, cancellation semantics) is incomplete**, the Task 2 failed-batch atomicity regression test and the Task 3 detection-preview regression test are not yet written in `crates/pdf-engine/tests`, and the per-task test files `tests/query.rs`, `tests/mutation.rs`, `tests/advanced.rs`, `tests/protocol_hygiene.rs` are still to be written.
 - The CLI plan and MCP plan consume only the interfaces declared in Tasks 1 and 4-6.
 - Do not start implementation until the user reviews the design and chooses an execution method.

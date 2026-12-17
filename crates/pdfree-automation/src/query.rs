@@ -493,9 +493,9 @@ impl AutomationSession {
         rotation: u16,
         output: &Path,
     ) -> Result<RenderResult, AutoError> {
-        if !scale.is_finite() || scale <= 0.0 || scale > 16.0 {
+        if !scale.is_finite() || scale < 0.001 || scale > 16.0 {
             return Err(AutoError::invalid_input(
-                "render scale must be finite and in the range (0, 16]",
+                "render scale must be finite and in the range [0.001, 16]",
             ));
         }
         validate_new_output(output, "png")?;
