@@ -82,7 +82,12 @@ pub(crate) fn apply(doc: &PdfDocument, annotations: &[Annotation]) -> Result<(),
         }
         let result = (|| -> Result<(), mupdf::Error> {
             match annotation {
-                Annotation::Highlight { rects, rgb, .. } => {
+                Annotation::Highlight {
+                    rects,
+                    rgb,
+                    opacity,
+                    ..
+                } => {
                     // Validation precedes native creation to keep failures side-effect free.
                     let quads: Vec<_> = rects
                         .iter()
@@ -112,7 +117,7 @@ pub(crate) fn apply(doc: &PdfDocument, annotations: &[Annotation]) -> Result<(),
                         green: rgb[1],
                         blue: rgb[2],
                     })?;
-                    a.set_opacity(0.4)?;
+                    a.set_opacity(*opacity)?;
                     a.update()?;
                 }
                 Annotation::Note { x, y, text, .. } => {

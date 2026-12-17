@@ -398,6 +398,46 @@ fn deleting_a_visual_signature_skips_widget_regeneration() {
     verify(&d, &PdfDocument::from_bytes(&bytes(&d)).unwrap()).unwrap();
 }
 #[test]
+fn every_bundled_signature_font_renders_a_typed_name_and_saves() {
+    for font in viewer_core::SignatureFont::ALL {
+        let mut d = blank();
+        apply(
+            &mut d,
+            &FormEdit::Create(vec![spec(FieldKind::VisualSignature, "typed", 40.)]),
+        )
+        .unwrap();
+        let f = page(&d, 0)
+            .unwrap()
+            .into_iter()
+            .find(|f| f.spec.name == "typed")
+            .unwrap();
+        apply(
+            &mut d,
+            &FormEdit::SetVisualSignature {
+                id: f.id,
+                mark: SignatureMark::Typed("Michael Anderson".into(), font),
+            },
+        )
+        .unwrap_or_else(|e| panic!("{} failed: {e}", font.family()));
+        verify(&d, &PdfDocument::from_bytes(&bytes(&d)).unwrap()).unwrap();
+    }
+}
+#[test]
+fn signature_font_indices_round_trip_and_unknown_values_fall_back() {
+    for (i, font) in viewer_core::SignatureFont::ALL.into_iter().enumerate() {
+        assert_eq!(font.index(), i as i32);
+        assert_eq!(viewer_core::SignatureFont::from_index(i as i32), font);
+    }
+    assert_eq!(
+        viewer_core::SignatureFont::from_index(-1),
+        viewer_core::SignatureFont::Caveat
+    );
+    assert_eq!(
+        viewer_core::SignatureFont::from_index(99),
+        viewer_core::SignatureFont::Caveat
+    );
+}
+#[test]
 fn visual_signatures_render_after_crop_rotation_resize_and_round_trip() {
     let mut d = blank();
     let mut p = d.find_page(0).unwrap();
@@ -405,7 +445,7 @@ fn visual_signatures_render_after_crop_rotation_resize_and_round_trip() {
         .unwrap();
     p.dict_put("Rotate", d.new_int(90).unwrap()).unwrap();
     let marks = [
-        SignatureMark::Typed("Michael".into()),
+        SignatureMark::Typed("Michael".into(), Default::default()),
         SignatureMark::Strokes(vec![vec![[0.1, 0.8], [0.3, 0.2], [0.6, 0.7], [0.9, 0.3]]]),
     ];
     for (i, mark) in marks.into_iter().enumerate() {
@@ -548,7 +588,7 @@ fn locked_visual_marks_and_digital_widgets_cannot_be_edited() {
             &mut d,
             &FormEdit::SetVisualSignature {
                 id: visual.id,
-                mark: SignatureMark::Typed("Blocked".into())
+                mark: SignatureMark::Typed("Blocked".into(), Default::default())
             }
         )
         .is_err()

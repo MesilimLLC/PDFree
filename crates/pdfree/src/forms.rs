@@ -943,7 +943,7 @@ pub(crate) struct Forms {
     pub(super) detection_scope: Option<String>,
     // (document, revision) of the last full-document review count requested.
     review_requested: Option<(u64, u64)>,
-    signature_strokes: Vec<Vec<[f32; 2]>>,
+    signature_pad: super::signature_pad::SignaturePad,
     signature_image: Option<Vec<u8>>,
     signature_pending: bool,
     // Page to auto-detect once its field records arrive after opening Form.
@@ -3105,6 +3105,19 @@ impl State {
                 }
             }
             "form-sign-reset" => self.signature_reset(ui),
+            "form-sign-font" => {
+                let next =
+                    (ui.get_signature_font() + 1) % viewer_core::SignatureFont::ALL.len() as i32;
+                ui.set_signature_font(next);
+            }
+            "form-sign-undo" => {
+                self.forms.signature_pad.undo();
+                self.signature_render(ui);
+            }
+            "form-sign-redo" => {
+                self.forms.signature_pad.redo();
+                self.signature_render(ui);
+            }
             "form-sign-cancel" => {
                 ui.set_signature_visible(false);
                 self.signature_reset(ui);
@@ -3123,10 +3136,11 @@ impl State {
             "form-sign-apply" => {
                 if let Some(f) = self.selected_form() {
                     let mark = match ui.get_signature_mode() {
-                        0 => viewer_core::SignatureMark::Typed(ui.get_signature_text().to_string()),
-                        1 => viewer_core::SignatureMark::Strokes(
-                            self.forms.signature_strokes.clone(),
+                        0 => viewer_core::SignatureMark::Typed(
+                            ui.get_signature_text().to_string(),
+                            viewer_core::SignatureFont::from_index(ui.get_signature_font()),
                         ),
+                        1 => viewer_core::SignatureMark::Strokes(self.forms.signature_pad.to_vec()),
                         _ => viewer_core::SignatureMark::Image(
                             self.forms.signature_image.clone().unwrap_or_default(),
                         ),
@@ -4112,10 +4126,12 @@ impl State {
         }
     }
     fn signature_reset(&mut self, ui: &AppWindow) {
-        self.forms.signature_strokes.clear();
+        self.forms.signature_pad.clear();
         self.forms.signature_image = None;
         ui.set_signature_text("".into());
         ui.set_signature_preview(slint::Image::default());
+        ui.set_signature_can_undo(false);
+        ui.set_signature_can_redo(false);
     }
     pub fn signature_can_import(&self) -> bool {
         self.selected_form()
@@ -4233,24 +4249,18 @@ impl State {
             return;
         }
         let p = [x.clamp(0., 1.), y.clamp(0., 1.)];
-        if phase == 0 && self.forms.signature_strokes.len() < 128 {
-            self.forms.signature_strokes.push(vec![p]);
+        if phase == 0 {
+            self.forms.signature_pad.begin(p);
         }
-        if phase == 1
-            && self
-                .forms
-                .signature_strokes
-                .iter()
-                .map(Vec::len)
-                .sum::<usize>()
-                < 16_384
-            && let Some(line) = self.forms.signature_strokes.last_mut()
-            && line
-                .last()
-                .is_none_or(|last| (last[0] - p[0]).abs() + (last[1] - p[1]).abs() > 0.001)
-        {
-            line.push(p);
+        if phase == 1 {
+            self.forms.signature_pad.extend(p);
         }
+        self.signature_render(ui);
+    }
+    /// Redraws the drawn-signature preview and refreshes the Undo and Redo buttons.
+    fn signature_render(&mut self, ui: &AppWindow) {
+        ui.set_signature_can_undo(self.forms.signature_pad.can_undo());
+        ui.set_signature_can_redo(self.forms.signature_pad.can_redo());
         let mut pixels = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(420, 140);
         for pixel in pixels.make_mut_slice() {
             *pixel = slint::Rgba8Pixel {
@@ -4260,7 +4270,7 @@ impl State {
                 a: 255,
             };
         }
-        for line in &self.forms.signature_strokes {
+        for line in self.forms.signature_pad.strokes() {
             for pair in line.windows(2) {
                 let (x1, y1) = (pair[0][0] * 419., pair[0][1] * 139.);
                 let (x2, y2) = (pair[1][0] * 419., pair[1][1] * 139.);

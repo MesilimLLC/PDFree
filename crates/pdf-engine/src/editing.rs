@@ -207,6 +207,7 @@ pub(crate) fn annotations(
                     page,
                     rects,
                     rgb: rgb(&a)?,
+                    opacity: a.opacity().map_err(error)?,
                 }
             }
             _ => {

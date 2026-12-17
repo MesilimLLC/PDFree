@@ -21,6 +21,43 @@
     "sha256": "0BDB6B660482D31531B3945849FBA5916B3EF8695DA7024A9E6B9EE3C4157988",
     "license": "OFL-1.1"
   },
+  "signatureFonts": [
+    {
+      "name": "Mr De Haviland",
+      "source": "https://github.com/google/fonts/tree/main/ofl/mrdehaviland",
+      "file": "assets/signatures/MrDeHaviland-Regular.ttf",
+      "sha256": "10CD8E34B17A42722DC49D2D62B7FE774595ABE34CC89EE1D79663DF68EA6089",
+      "license": "OFL-1.1"
+    },
+    {
+      "name": "Mrs Saint Delafield",
+      "source": "https://github.com/google/fonts/tree/main/ofl/mrssaintdelafield",
+      "file": "assets/signatures/MrsSaintDelafield-Regular.ttf",
+      "sha256": "67A7ABC298CE9D368B2C00FCBFF52EC54BE948889B8A59032AE80CA3322E5B34",
+      "license": "OFL-1.1"
+    },
+    {
+      "name": "Dr Sugiyama",
+      "source": "https://github.com/google/fonts/tree/main/ofl/drsugiyama",
+      "file": "assets/signatures/DrSugiyama-Regular.ttf",
+      "sha256": "8436C1EAE3A06126A6E0AA85B1DFFB1B507D39EAB7B6512A9BB1ADC5D514D9B9",
+      "license": "OFL-1.1"
+    },
+    {
+      "name": "Mr Dafoe",
+      "source": "https://github.com/google/fonts/tree/main/ofl/mrdafoe",
+      "file": "assets/signatures/MrDafoe-Regular.ttf",
+      "sha256": "A42A3C66A709927F358243FDFCBC437BD8EB188E2EE6A680C52F5BE12C670FD2",
+      "license": "OFL-1.1"
+    },
+    {
+      "name": "Monsieur La Doulaise",
+      "source": "https://github.com/google/fonts/tree/main/ofl/monsieurladoulaise",
+      "file": "assets/signatures/MonsieurLaDoulaise-Regular.ttf",
+      "sha256": "DD3E04FBE661A7A70FF87B56B446E57A2605DE5659C84D35EF58F4606EE68FAD",
+      "license": "OFL-1.1"
+    }
+  ],
   "runtime_files": {
     "libLerc.dll": "4AB688C7C5C4AFDFEE0F519F942759137067A7876A1C1BB825EE575B0A5760B1",
     "libarchive-13.dll": "5F25546A72EA6A78F172D285FFF03E11D163383AD2997977C9144201982E1F0C",
