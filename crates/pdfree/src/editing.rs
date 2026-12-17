@@ -643,7 +643,12 @@ impl State {
                     rgb,
                 }) = self
                     .tools
-                    .selected_highlight(highlight_rgb(ui.get_highlight_color()))
+                    .selected_highlight(highlight_rgb(if ui.get_toolbar_wide() {
+                        ui.get_highlight_color()
+                    } else {
+                        // Swatches are hidden in the narrow toolbar, so the default applies.
+                        0
+                    }))
                 {
                     if let Some(size) = self.viewport.sizes.get(page) {
                         for r in &mut rects {

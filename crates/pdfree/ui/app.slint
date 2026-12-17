@@ -387,9 +387,16 @@ component HighlightSwatch inherits Rectangle {
     out property <bool> has-focus: fs.has-focus;
     width: 22px; height: 22px;
     border-radius: 11px;
+    // Keyboard focus is an accent ring; the selected color is a dark ring plus a center dot,
+    // so the two stay distinguishable when they fall on different swatches.
     border-width: fs.has-focus || root.checked ? 2px : 1px;
-    border-color: fs.has-focus || root.checked ? Theme.accent : Theme.action-border;
+    border-color: fs.has-focus ? Theme.accent : root.checked ? Theme.text-primary : Theme.action-border;
     background: root.enabled ? root.swatch : root.swatch.with-alpha(0.35);
+    if root.checked: Rectangle {
+        width: 8px; height: 8px; border-radius: 4px;
+        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+        background: Theme.page;
+    }
     accessible-role: button;
     accessible-label: root.hint;
     accessible-enabled: root.enabled;
@@ -1033,7 +1040,7 @@ export component AppWindow inherits Window {
     // Toolbar tiers: wide shows every tool with a label; medium moves Manage pages and
     // Annotations into the More menu; labels are dropped before the default width.
     // Set from the window width in `changed width` (a binding would loop through layout).
-    property <bool> toolbar-wide: true;
+    out property <bool> toolbar-wide: true;
     property <bool> toolbar-labeled: true;
     property <bool> caption-compact: false;
     property <bool> map-wide: true;
