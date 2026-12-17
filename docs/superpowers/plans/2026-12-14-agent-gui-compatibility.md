@@ -234,6 +234,8 @@ zoom-in, zoom-out
 
 Everything else among the 93 extracted root actions is `FullOnly`, including open/native dialogs, printing, saving/renaming, document/form/annotation mutations, extraction/split/merge/insert, recents/settings mutation, pending save/discard, close-document, destructive confirmations, and workflow entrypoints such as `form-toggle`/`form-detect` that can start significant work. In particular `form-close`, `form-first`, `form-next`, and `form-previous` are **not** safe actions: `crates/pdfree/src/forms.rs` calls `form_commit` for these paths, so they can mutate form values even though their names sound navigational. Safe zoom actions must bypass that form-commit path. `caption-action` values (`drag`, `maximize`, `minimize`, `close`) are not part of this catalog.
 
+`password-cancel` stays in the `Safe` catalog only because cancelling an active password prompt abandons an unlock attempt before any document content loads. The dispatcher must reject it unless the password flow is actually active: invoked at any other time the same GUI path reaches `State::unload`, which resets the editor without a save prompt and would silently discard a dirty document. The rejection must surface as a structured `unavailable`-class error, never as a dispatched action.
+
 - [ ] **Step 1: Write the failing catalog coverage tests**
 
 ```rust
@@ -242,16 +244,29 @@ fn catalog_covers_every_root_action_exactly_once() {
     let ui = include_str!("../../ui/app.slint");
     let mut extracted = std::collections::BTreeSet::new();
     let mut rest = ui;
-    while let Some(pos) = rest.find("root.action(\"") {
-        rest = &rest[pos + "root.action(\"".len()..];
-        if let Some(end) = rest.find('"') {
-            extracted.insert(rest[..end].to_string());
-            rest = &rest[end..];
+    // Action names also reach root.action through conditional expressions
+    // (for example `root.action(root.fit-page ? "fit-width" : "fit-page")`),
+    // so scan every string literal inside the call parentheses rather than
+    // only a leading literal.
+    while let Some(pos) = rest.find("root.action(") {
+        rest = &rest[pos + "root.action(".len()..];
+        let close = rest.find(')').unwrap_or(rest.len());
+        let mut args = &rest[..close];
+        while let Some(start) = args.find('"') {
+            args = &args[start + 1..];
+            if let Some(end) = args.find('"') {
+                extracted.insert(args[..end].to_string());
+                args = &args[end + 1..];
+            } else {
+                break;
+            }
         }
+        rest = &rest[close..];
     }
     let catalog: std::collections::BTreeSet<_> = action_catalog().iter().map(|a| a.name).collect();
     assert_eq!(catalog.len(), action_catalog().len(), "duplicate catalog entries");
     assert_eq!(catalog, extracted.iter().map(String::as_str).collect());
+    assert!(extracted.contains("form-fill") && extracted.contains("fit-page"));
 }
 
 #[test]
@@ -564,6 +579,8 @@ Expected: PASS.
 
 ```bash
 git add crates/pdfree/src/agent_ipc crates/pdfree/src/main.rs crates/pdfree/src/app.rs crates/pdfree/src/reader_tests.rs
+# If the UI bridge tests live in a new module file instead of reader_tests.rs,
+# register the module in main.rs and stage that file here as well.
 git commit -m "feat: bridge authenticated agent requests into the GUI"
 ```
 
@@ -631,7 +648,9 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add Cargo.lock docs/agent/gui.md README.md docs/feature-matrix.md assets/agent/pdfree/SKILL.md scripts/package.ps1 scripts/package-linux.sh crates/pdfree/src/agent_compat_tests.rs crates/pdfree/src/main.rs
+git add Cargo.lock docs/agent/gui.md README.md docs/feature-matrix.md scripts/package.ps1 scripts/package-linux.sh crates/pdfree/src/agent_compat_tests.rs crates/pdfree/src/main.rs
+# assets/agent/pdfree/SKILL.md is created by the CLI plan; stage it only when it exists.
+if [ -f assets/agent/pdfree/SKILL.md ]; then git add assets/agent/pdfree/SKILL.md; fi
 git commit -m "docs: document live GUI agent interfaces"
 ```
 

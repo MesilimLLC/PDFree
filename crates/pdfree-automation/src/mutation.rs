@@ -576,6 +576,7 @@ impl AutomationSession {
             return Err(AutoError::busy("PDF engine is busy"));
         }
         let (path, _) = self.wait_file_done(operation)?;
+        state.path = path.clone();
         state.dirty = false;
         Ok(OutputResult {
             bytes: file_size(&path),

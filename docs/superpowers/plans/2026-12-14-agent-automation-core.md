@@ -363,7 +363,7 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add crates/pdf-engine/src crates/pdf-engine/tests
+git add crates/pdf-engine/src crates/pdf-engine/tests crates/pdfree/src/editing.rs
 git commit -m "feat: expose safe page raster and complete reader metadata"
 ```
 
@@ -602,7 +602,7 @@ Expected: FAIL because methods/modules do not exist.
 
 - [ ] **Step 3: Implement conversion, validation, and serialized file operations**
 
-Implement `ops_convert.rs` as the only place that converts external 1-based operations to `EditCommand`. Validate page bounds, rectangle ordering/bounds, enum compatibility, field identities, and capabilities before submission. Convert `insert_blank.after_page`/`insert_pdf.after_page` directly to the engine insertion index (`0` before page 1, `N` after external page N); `merge_pdf` uses `at=current_page_count`. Convert both `move_page.page` and `move_page.to` by subtracting 1. Map `confirm_field` to `FormEdit::Confirm`; do not confuse it with detection preview/install mode. A batch containing exactly one `undo`/`redo` operation bypasses content conversion and submits the corresponding top-level history command; reject mixed history/content batches before mutation. Represent multi-operation content calls as `EditCommand::Batch`; a single content operation still uses Batch to preserve identical semantics.
+Implement `ops_convert.rs` as the only place that converts external 1-based operations to `EditCommand`. Validate page bounds, rectangle ordering/bounds, enum compatibility, field identities, and capabilities before submission. Convert `insert_blank.after_page`/`insert_pdf.after_page` directly to the engine insertion index (`0` before page 1, `N` after external page N); `merge_pdf` maps to `EditCommand::Append`, which the engine resolves against the page count when each batch child executes, so `merge_pdf(A)` followed by `merge_pdf(B)` cannot collapse onto one precomputed position. Convert both `move_page.page` and `move_page.to` by subtracting 1. Map `confirm_field` to `FormEdit::Confirm`; do not confuse it with detection preview/install mode. A batch containing exactly one `undo`/`redo` operation bypasses content conversion and submits the corresponding top-level history command; reject mixed history/content batches before mutation. Represent multi-operation content calls as `EditCommand::Batch`; a single content operation still uses Batch to preserve identical semantics.
 
 Implement `validate_new_output`: require an absolute path whose parent exists and is a directory, require the expected extension case-insensitively, reject existing files/symlinks, and return `output_exists`/`invalid_input`. The automation crate itself rejects relative paths; CLI resolves relative paths to absolute before calling it, and MCP passes absolute paths. `split` precomputes the exact output names and rejects collisions before invoking engine split.
 
