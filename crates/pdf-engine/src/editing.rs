@@ -202,7 +202,11 @@ pub(crate) fn annotations(
                         }
                     })
                     .collect();
-                Annotation::Highlight { page, rects }
+                Annotation::Highlight {
+                    page,
+                    rects,
+                    rgb: rgb(&a)?,
+                }
             }
             _ => continue,
         };

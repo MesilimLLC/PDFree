@@ -377,6 +377,57 @@ component ToolButton inherits Rectangle {
     Tooltip { text: @markdown("\{root.tooltip-text}"); }
 }
 
+// A color choice for new highlights. Checked state is exposed to assistive technology.
+component HighlightSwatch inherits Rectangle {
+    in property <color> swatch;
+    in property <bool> enabled: true;
+    in property <bool> checked: false;
+    in property <string> hint;
+    callback clicked();
+    out property <bool> has-focus: fs.has-focus;
+    // 26px matches the ToolButton minimum hit target.
+    width: 26px; height: 26px;
+    border-radius: 13px;
+    // The swatch is drawn as the color it leaves on the page: 40% opacity over white.
+    background: root.enabled ? root.swatch.mix(#ffffff, 60%) : root.swatch.mix(#ffffff, 80%);
+    // Selected: dark ring and dot, readable on every hue. Hover: a lighter ring.
+    border-width: root.checked ? 2px : 1px;
+    // Fixed dark ink: the theme text color is light in dark and high-contrast themes,
+    // which disappears against the pale swatch fill.
+    border-color: root.checked ? #1b1b1b : touch.has-hover ? Theme.text-secondary : Theme.action-border;
+    if root.checked: Rectangle {
+        width: 8px; height: 8px; border-radius: 4px;
+        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+        background: #1b1b1b;
+    }
+    // Keyboard focus is a separate accent halo outside the swatch.
+    if fs.has-focus: Rectangle {
+        x: -4px; y: -4px; width: parent.width + 8px; height: parent.height + 8px;
+        border-radius: parent.border-radius + 4px;
+        border-width: 2px; border-color: Theme.accent;
+    }
+    accessible-role: button;
+    accessible-label: root.hint;
+    accessible-enabled: root.enabled;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    fs := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if root.enabled && (event.text == " " || event.text == Key.Return) { root.clicked(); return accept; }
+            return reject;
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        clicked => { root.clicked(); }
+    }
+    Tooltip { text: @markdown("\{root.hint}"); }
+}
+
 // A row in a popup menu: icon, label and an optional shortcut hint.
 component MenuItem inherits Rectangle {
     in property <string> text;
@@ -825,6 +876,10 @@ export component AppWindow inherits Window {
     in-out property <string> move-to;
     in-out property <bool> annotation-list-visible: false;
     in-out property <bool> highlight-visible: false;
+    // Palette index of the open highlight, or -1 when it has a custom color.
+    in-out property <int> highlight-current: -1;
+    // Color for new highlights: 0 yellow, 1 green, 2 blue, 3 pink.
+    in-out property <int> highlight-color: 0;
     in-out property <bool> annotation-editable: false;
     in-out property <bool> dirty-document: false;
     in-out property <bool> can-undo: false;
@@ -996,7 +1051,7 @@ export component AppWindow inherits Window {
     // Toolbar tiers: wide shows every tool with a label; medium moves Manage pages and
     // Annotations into the More menu; labels are dropped before the default width.
     // Set from the window width in `changed width` (a binding would loop through layout).
-    property <bool> toolbar-wide: true;
+    out property <bool> toolbar-wide: true;
     property <bool> toolbar-labeled: true;
     property <bool> caption-compact: false;
     property <bool> map-wide: true;
@@ -1413,6 +1468,14 @@ export component AppWindow inherits Window {
                     if root.toolbar-wide: ToolButton { text: "Annotations"; icon: Icons.annotations; compact: !root.toolbar-labeled; accessible-label: "Annotations on this page"; enabled: root.ready && !root.file-busy; clicked => { root.action("annotation-list"); } }
                     Rectangle { width: 1px; background: Theme.border; }
                     ToolButton { text: "Highlight"; icon: Icons.highlight; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: "Highlight selection"; enabled: root.can-annotate && root.selection-single-page && root.selection-text != "" && !root.file-busy; clicked => { root.action("annotate-highlight"); } }
+                    if root.toolbar-wide: HorizontalLayout {
+                        // Hug the Highlight button instead of absorbing the toolbar's slack.
+                        horizontal-stretch: 0; spacing: 4px; alignment: center;
+                        HighlightSwatch { swatch: #ffd900; hint: "Highlight color: yellow"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 0; clicked => { root.highlight-color = 0; } }
+                        HighlightSwatch { swatch: #4dff4d; hint: "Highlight color: green"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 1; clicked => { root.highlight-color = 1; } }
+                        HighlightSwatch { swatch: #4d99ff; hint: "Highlight color: blue"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 2; clicked => { root.highlight-color = 2; } }
+                        HighlightSwatch { swatch: #ff66b3; hint: "Highlight color: pink"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 3; clicked => { root.highlight-color = 3; } }
+                    }
                     ToolButton { text: root.note-placement ? "Cancel note" : "Add note"; checkable: true; checked: root.note-placement; icon: root.note-placement ? Icons.close : Icons.add-note; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: root.note-placement ? "Cancel note" : "Add note"; enabled: root.can-annotate && !root.file-busy; clicked => { if root.note-placement { root.action("cancel-note"); } else { root.action("annotate-note"); } } }
                     Rectangle { width: 1px; background: Theme.border; }
                     ToolButton { text: "Undo"; icon: Icons.undo; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } hint: "Undo (Ctrl+Z)"; accessible-label: "Undo"; enabled: root.can-undo && !root.file-busy; clicked => { root.action("undo"); } }
@@ -3145,10 +3208,10 @@ export component AppWindow inherits Window {
                 Text { text: root.annotation-editable ? "Choose a color or delete this highlight." : "This highlight is read-only."; wrap: word-wrap; color: Theme.text-secondary; }
                 HorizontalLayout {
                     spacing: 8px;
-                    ToolButton { text: "Yellow"; enabled: root.annotation-editable && !root.file-busy; clicked => { root.action("highlight-yellow"); } }
-                    ToolButton { text: "Green"; enabled: root.annotation-editable && !root.file-busy; clicked => { root.action("highlight-green"); } }
-                    ToolButton { text: "Blue"; enabled: root.annotation-editable && !root.file-busy; clicked => { root.action("highlight-blue"); } }
-                    ToolButton { text: "Pink"; enabled: root.annotation-editable && !root.file-busy; clicked => { root.action("highlight-pink"); } }
+                    HighlightSwatch { swatch: #ffd900; hint: "Highlight color: yellow"; enabled: root.annotation-editable && !root.file-busy; checked: root.highlight-current == 0; clicked => { root.action("highlight-yellow"); } }
+                    HighlightSwatch { swatch: #4dff4d; hint: "Highlight color: green"; enabled: root.annotation-editable && !root.file-busy; checked: root.highlight-current == 1; clicked => { root.action("highlight-green"); } }
+                    HighlightSwatch { swatch: #4d99ff; hint: "Highlight color: blue"; enabled: root.annotation-editable && !root.file-busy; checked: root.highlight-current == 2; clicked => { root.action("highlight-blue"); } }
+                    HighlightSwatch { swatch: #ff66b3; hint: "Highlight color: pink"; enabled: root.annotation-editable && !root.file-busy; checked: root.highlight-current == 3; clicked => { root.action("highlight-pink"); } }
                 }
                 if root.file-message != "": Text { text: root.file-message; wrap: word-wrap; color: Theme.warning; font-size: 12px; }
                 HorizontalLayout {

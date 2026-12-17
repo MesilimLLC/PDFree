@@ -82,7 +82,7 @@ pub(crate) fn apply(doc: &PdfDocument, annotations: &[Annotation]) -> Result<(),
         }
         let result = (|| -> Result<(), mupdf::Error> {
             match annotation {
-                Annotation::Highlight { rects, .. } => {
+                Annotation::Highlight { rects, rgb, .. } => {
                     // Validation precedes native creation to keep failures side-effect free.
                     let quads: Vec<_> = rects
                         .iter()
@@ -108,9 +108,9 @@ pub(crate) fn apply(doc: &PdfDocument, annotations: &[Annotation]) -> Result<(),
                     let mut a = page.create_annotation(PdfAnnotationType::Highlight)?;
                     a.set_quad_points(quads)?;
                     a.set_color(AnnotationColor::Rgb {
-                        red: 1.,
-                        green: 0.85,
-                        blue: 0.,
+                        red: rgb[0],
+                        green: rgb[1],
+                        blue: rgb[2],
                     })?;
                     a.set_opacity(0.4)?;
                     a.update()?;

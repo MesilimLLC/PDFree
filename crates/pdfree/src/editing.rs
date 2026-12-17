@@ -7,7 +7,7 @@ use std::{
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
 };
-use viewer_core::{Annotation, Layout, parse_pages, validate_pdf_name};
+use viewer_core::{Annotation, HIGHLIGHT_DEFAULT_RGB, Layout, parse_pages, validate_pdf_name};
 
 #[cfg(not(target_os = "linux"))]
 static PRINT_COPY_ID: AtomicU64 = AtomicU64::new(0);
@@ -578,10 +578,10 @@ impl State {
             a if a.starts_with("highlight-") && ui.get_annotation_editable() => {
                 if let Some((page, ordinal)) = self.editor.selected {
                     let rgb = match a {
-                        "highlight-green" => [0.3, 1.0, 0.3],
-                        "highlight-blue" => [0.3, 0.6, 1.0],
-                        "highlight-pink" => [1.0, 0.4, 0.7],
-                        _ => [1.0, 1.0, 0.0],
+                        "highlight-green" => highlight_rgb(1),
+                        "highlight-blue" => highlight_rgb(2),
+                        "highlight-pink" => highlight_rgb(3),
+                        _ => highlight_rgb(0),
                     };
                     self.submit_edit(ui, EditCommand::Color { page, ordinal, rgb });
                 }
@@ -637,8 +637,18 @@ impl State {
                 ui.invoke_focus_document();
             }
             "annotate-highlight" if ui.get_can_annotate() => {
-                if let Some(Annotation::Highlight { page, mut rects }) =
-                    self.tools.selected_highlight()
+                if let Some(Annotation::Highlight {
+                    page,
+                    mut rects,
+                    rgb,
+                }) = self
+                    .tools
+                    .selected_highlight(highlight_rgb(if ui.get_toolbar_wide() {
+                        ui.get_highlight_color()
+                    } else {
+                        // Swatches are hidden in the narrow toolbar, so the default applies.
+                        0
+                    }))
                 {
                     if let Some(size) = self.viewport.sizes.get(page) {
                         for r in &mut rects {
@@ -651,7 +661,7 @@ impl State {
                         if !rects.is_empty() {
                             self.submit_edit(
                                 ui,
-                                EditCommand::Add(Annotation::Highlight { page, rects }),
+                                EditCommand::Add(Annotation::Highlight { page, rects, rgb }),
                             );
                             self.tools.clear_selection(ui);
                         }
@@ -818,7 +828,8 @@ impl State {
                 ui.set_note_visible(true);
                 ui.invoke_focus_note();
             }
-            Annotation::Highlight { .. } => {
+            Annotation::Highlight { rgb, .. } => {
+                ui.set_highlight_current(highlight_index(rgb));
                 ui.set_highlight_visible(true);
                 ui.invoke_focus_modal();
             }
@@ -1337,5 +1348,54 @@ mod cups_tests {
                 .contains("queue unavailable")
         );
         cleanup_print_directory(Some(&directory));
+    }
+}
+
+/// Highlight palette shared by the toolbar swatches and the recolor dialog:
+/// 0 yellow, 1 green, 2 blue, 3 pink. Unknown indices fall back to yellow.
+fn highlight_rgb(index: i32) -> [f32; 3] {
+    match index {
+        1 => [0.3, 1.0, 0.3],
+        2 => [0.3, 0.6, 1.0],
+        3 => [1.0, 0.4, 0.7],
+        _ => HIGHLIGHT_DEFAULT_RGB,
+    }
+}
+
+/// Palette index for a stored highlight color, or -1 for a custom color.
+fn highlight_index(rgb: [f32; 3]) -> i32 {
+    (0..4)
+        .find(|&i| {
+            highlight_rgb(i)
+                .iter()
+                .zip(rgb)
+                .all(|(a, b)| (a - b).abs() < 0.01)
+        })
+        .unwrap_or(-1)
+}
+
+#[cfg(test)]
+mod highlight_palette_tests {
+    use super::{HIGHLIGHT_DEFAULT_RGB, highlight_rgb};
+
+    #[test]
+    fn palette_indices_map_to_distinct_colors_and_default_to_yellow() {
+        let colors: Vec<_> = (0..4).map(highlight_rgb).collect();
+        assert_eq!(colors[0], HIGHLIGHT_DEFAULT_RGB);
+        for (i, a) in colors.iter().enumerate() {
+            assert!(a.iter().all(|v| (0.0..=1.0).contains(v)));
+            assert!(colors[i + 1..].iter().all(|b| a != b));
+        }
+        assert_eq!(highlight_rgb(-1), HIGHLIGHT_DEFAULT_RGB);
+        assert_eq!(highlight_rgb(99), HIGHLIGHT_DEFAULT_RGB);
+    }
+
+    #[test]
+    fn stored_colors_map_back_to_palette_indices() {
+        use super::highlight_index;
+        for i in 0..4 {
+            assert_eq!(highlight_index(highlight_rgb(i)), i);
+        }
+        assert_eq!(highlight_index([0.5, 0.5, 0.5]), -1);
     }
 }

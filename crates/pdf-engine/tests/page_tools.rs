@@ -141,6 +141,7 @@ fn imports_annotation_deletion_stale_guards_and_split_conflicts_are_transactiona
                 right: 160.,
                 bottom: 60.,
             }],
+            rgb: viewer_core::HIGHLIGHT_DEFAULT_RGB,
         }),
     );
     e.annotation_pages(1, revision, vec![0]);
@@ -714,5 +715,67 @@ fn imports_links_popup_appearance_and_namespaced_form_tree() {
     ));
     changed(&engine, revision, 4, EditCommand::Undo);
     drop(engine);
+    cleanup(dir);
+}
+
+#[test]
+fn highlights_are_created_with_the_chosen_color() {
+    let dir = folder();
+    let source = dir.join("source.pdf");
+    std::fs::copy(fixture("text.pdf"), &source).unwrap();
+    let e = Engine::spawn(2);
+    e.open(1, 1, source);
+    wait(&e, |x| matches!(x, Event::Opened { .. }));
+    let rect = |left: f32| viewer_core::TextRect {
+        left,
+        top: 40.,
+        right: left + 60.,
+        bottom: 60.,
+    };
+    let green = [0.3, 1.0, 0.3];
+    let revision = changed(
+        &e,
+        0,
+        1,
+        EditCommand::Add(Annotation::Highlight {
+            page: 0,
+            rects: vec![rect(50.)],
+            rgb: green,
+        }),
+    );
+    let revision = changed(
+        &e,
+        revision,
+        2,
+        EditCommand::Add(Annotation::Highlight {
+            page: 0,
+            rects: vec![rect(150.)],
+            rgb: viewer_core::HIGHLIGHT_DEFAULT_RGB,
+        }),
+    );
+    e.annotation_pages(1, revision, vec![0]);
+    let Event::Annotations { annotations, .. } =
+        wait(&e, |x| matches!(x, Event::Annotations { .. }))
+    else {
+        unreachable!()
+    };
+    let close = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.02);
+    assert_eq!(annotations.len(), 2);
+    assert!(close(annotations[0].rgb, green));
+    assert!(close(
+        annotations[1].rgb,
+        viewer_core::HIGHLIGHT_DEFAULT_RGB
+    ));
+    // The embedded color must also round-trip through the annotation model, not only the native read.
+    for (native, expected) in annotations
+        .iter()
+        .zip([green, viewer_core::HIGHLIGHT_DEFAULT_RGB])
+    {
+        let viewer_core::Annotation::Highlight { rgb, .. } = &native.annotation else {
+            panic!("expected a highlight annotation");
+        };
+        assert!(close(*rgb, expected));
+    }
+    drop(e);
     cleanup(dir);
 }
