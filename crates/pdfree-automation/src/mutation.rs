@@ -141,9 +141,10 @@ fn checked_external_pages(
 
 fn signature_mark(mark: &SignatureMarkWire) -> Result<SignatureMark, AutoError> {
     match mark {
-        SignatureMarkWire::Typed { text } => {
-            Ok(SignatureMark::Typed(text.clone(), viewer_core::SignatureFont::default()))
-        }
+        SignatureMarkWire::Typed { text } => Ok(SignatureMark::Typed(
+            text.clone(),
+            viewer_core::SignatureFont::default(),
+        )),
         SignatureMarkWire::Strokes { strokes } => Ok(SignatureMark::Strokes(strokes.clone())),
         SignatureMarkWire::Clear => Ok(SignatureMark::Empty),
         SignatureMarkWire::ImagePath { path } => {
