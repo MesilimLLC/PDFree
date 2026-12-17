@@ -226,10 +226,57 @@ pub struct FormValueEdit {
     pub id: FieldRef,
     pub value: FormValue,
 }
+/// Bundled fonts for typed visual signatures. All are SIL Open Font License 1.1.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SignatureFont {
+    #[default]
+    Caveat,
+    MrDeHaviland,
+    MrsSaintDelafield,
+    DrSugiyama,
+    MrDafoe,
+    MonsieurLaDoulaise,
+}
+
+impl SignatureFont {
+    pub const ALL: [Self; 6] = [
+        Self::Caveat,
+        Self::MrDeHaviland,
+        Self::MrsSaintDelafield,
+        Self::DrSugiyama,
+        Self::MrDafoe,
+        Self::MonsieurLaDoulaise,
+    ];
+
+    /// The font for a picker index. Unknown indices fall back to Caveat.
+    pub fn from_index(index: i32) -> Self {
+        usize::try_from(index)
+            .ok()
+            .and_then(|i| Self::ALL.get(i).copied())
+            .unwrap_or_default()
+    }
+
+    pub fn index(self) -> i32 {
+        Self::ALL.iter().position(|f| *f == self).unwrap_or(0) as i32
+    }
+
+    /// Family name shown in the picker and registered by the UI.
+    pub fn family(self) -> &'static str {
+        match self {
+            Self::Caveat => "Caveat",
+            Self::MrDeHaviland => "Mr De Haviland",
+            Self::MrsSaintDelafield => "Mrs Saint Delafield",
+            Self::DrSugiyama => "Dr Sugiyama",
+            Self::MrDafoe => "Mr Dafoe",
+            Self::MonsieurLaDoulaise => "Monsieur La Doulaise",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum SignatureMark {
     Empty,
-    Typed(String),
+    Typed(String, SignatureFont),
     Strokes(Vec<Vec<[f32; 2]>>),
     Image(Vec<u8>),
 }

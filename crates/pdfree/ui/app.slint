@@ -1,5 +1,10 @@
 import { LineEdit, TextEdit, ScrollView, Spinner, Palette, ComboBox, CheckBox } from "std-widgets.slint";
 import "../../../assets/signatures/Caveat.ttf";
+import "../../../assets/signatures/MrDeHaviland-Regular.ttf";
+import "../../../assets/signatures/MrsSaintDelafield-Regular.ttf";
+import "../../../assets/signatures/DrSugiyama-Regular.ttf";
+import "../../../assets/signatures/MrDafoe-Regular.ttf";
+import "../../../assets/signatures/MonsieurLaDoulaise-Regular.ttf";
 
 // Window position of the field list. Pointer tests use it to click a row.
 global BrowserProbe {
@@ -856,8 +861,13 @@ export component AppWindow inherits Window {
     in-out property <bool> form-detecting: false;
     in-out property <bool> signature-visible: false;
     in-out property <int> signature-mode: 0;
+    // Typed-signature font: index into the bundled list below, matching SignatureFont::ALL.
+    in-out property <int> signature-font: 0;
+    property <[string]> signature-fonts: ["Caveat", "Mr De Haviland", "Mrs Saint Delafield", "Dr Sugiyama", "Mr Dafoe", "Monsieur La Doulaise"];
     in-out property <string> signature-text;
     in-out property <image> signature-preview;
+    in-out property <bool> signature-can-undo: false;
+    in-out property <bool> signature-can-redo: false;
     callback signature-pointer(float,float,int);
     in-out property <bool> digital-visible: false;
     in-out property <bool> digital-signing: false;
@@ -889,6 +899,10 @@ export component AppWindow inherits Window {
     in-out property <int> highlight-current: -1;
     // Color for new highlights: 0 yellow, 1 green, 2 blue, 3 pink.
     in-out property <int> highlight-color: 0;
+    // Opacity for new highlights: 0 = 25%, 1 = 40% (default), 2 = 60%, 3 = 100%.
+    in-out property <int> highlight-opacity: 1;
+    // Opacity of the open highlight, in percent.
+    in-out property <int> highlight-current-opacity: 40;
     in-out property <bool> annotation-editable: false;
     in-out property <bool> dirty-document: false;
     in-out property <bool> can-undo: false;
@@ -1488,6 +1502,7 @@ export component AppWindow inherits Window {
                         HighlightSwatch { swatch: #4dff4d; hint: "Highlight color: green"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 1; clicked => { root.highlight-color = 1; } }
                         HighlightSwatch { swatch: #4d99ff; hint: "Highlight color: blue"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 2; clicked => { root.highlight-color = 2; } }
                         HighlightSwatch { swatch: #ff66b3; hint: "Highlight color: pink"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 3; clicked => { root.highlight-color = 3; } }
+                        ToolButton { text: ["25%", "40%", "60%", "100%"][root.highlight-opacity]; hover-hint(value) => { root.tool-hint = value; } hint: "Highlight opacity: " + ["25%", "40%", "60%", "100%"][root.highlight-opacity] + " (click to change)"; accessible-label: "Highlight opacity " + ["25%", "40%", "60%", "100%"][root.highlight-opacity]; enabled: root.can-annotate && !root.file-busy; clicked => { root.highlight-opacity = Math.mod(root.highlight-opacity + 1, 4); } }
                     }
                     ToolButton { text: root.note-placement ? "Cancel note" : "Add note"; checkable: true; checked: root.note-placement; icon: root.note-placement ? Icons.close : Icons.add-note; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: root.note-placement ? "Cancel note" : "Add note"; enabled: root.can-annotate && !root.file-busy; clicked => { if root.note-placement { root.action("cancel-note"); } else { root.action("annotate-note"); } } }
                     Rectangle { width: 1px; background: Theme.border; }
@@ -3257,6 +3272,7 @@ export component AppWindow inherits Window {
                     HighlightSwatch { swatch: #4d99ff; hint: "Highlight color: blue"; enabled: root.annotation-editable && !root.file-busy; checked: root.highlight-current == 2; clicked => { root.action("highlight-blue"); } }
                     HighlightSwatch { swatch: #ff66b3; hint: "Highlight color: pink"; enabled: root.annotation-editable && !root.file-busy; checked: root.highlight-current == 3; clicked => { root.action("highlight-pink"); } }
                 }
+                Text { text: "Opacity " + root.highlight-current-opacity + "%"; color: Theme.text-secondary; font-size: 12px; }
                 if root.file-message != "": Text { text: root.file-message; wrap: word-wrap; color: Theme.warning; font-size: 12px; }
                 HorizontalLayout {
                     alignment: end; spacing: 8px;
@@ -3309,7 +3325,7 @@ export component AppWindow inherits Window {
                 if root.signature-mode==0: WorkbenchLine { text <=> root.signature-text; placeholder-text: "Signature text"; key-pressed(event)=>{if event.text==Key.Escape{root.action("form-sign-cancel");return accept;}return reject;} }
                 Rectangle {
                     width: 420px; height: 140px; background: Theme.page; border-width: 1px; border-color: Theme.border;
-                    if root.signature-mode==0: Text { width: 100%; height: 100%; text: root.signature-text; font-family: "Caveat"; font-size: 48px; color: #0c2450; horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
+                    if root.signature-mode==0: Text { width: 100%; height: 100%; text: root.signature-text; font-family: root.signature-fonts[root.signature-font]; font-size: 48px; color: #0c2450; horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
                     if root.signature-mode!=0: Image { width: 100%; height: 100%; source: root.signature-preview; image-fit: contain; }
                     if root.signature-mode==1: TouchArea {
                         mouse-cursor: crosshair;
@@ -3319,7 +3335,10 @@ export component AppWindow inherits Window {
                 }
                 Text { text: root.form-status; wrap: word-wrap; color: Theme.warning; font-size: 12px; }
                 HorizontalLayout {
-                    ToolButton { text: "Clear preview"; enabled: !root.file-busy; clicked => {root.action("form-sign-reset");} }
+                    ToolButton { text: "Clear"; accessible-label: "Clear signature"; enabled: !root.file-busy; clicked => {root.action("form-sign-reset");} }
+                    if root.signature-mode==0: ToolButton { text: "Font: " + root.signature-fonts[root.signature-font]; accessible-label: "Change signature font, now " + root.signature-fonts[root.signature-font]; enabled: !root.file-busy; clicked => {root.action("form-sign-font");} }
+                    if root.signature-mode==1: ToolButton { text: "Undo"; accessible-label: "Undo last stroke"; enabled: !root.file-busy && root.signature-can-undo; clicked => {root.action("form-sign-undo");} }
+                    if root.signature-mode==1: ToolButton { text: "Redo"; accessible-label: "Redo stroke"; enabled: !root.file-busy && root.signature-can-redo; clicked => {root.action("form-sign-redo");} }
                     Rectangle { horizontal-stretch: 1; }
                     ToolButton { text: "Cancel"; clicked => {root.action("form-sign-cancel");} }
                     ToolButton { tone: 1; text: "Place signature"; enabled: !root.file-busy; clicked => {root.action("form-sign-apply");} }

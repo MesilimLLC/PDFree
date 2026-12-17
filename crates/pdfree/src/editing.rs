@@ -7,7 +7,10 @@ use std::{
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
 };
-use viewer_core::{Annotation, HIGHLIGHT_DEFAULT_RGB, Layout, parse_pages, validate_pdf_name};
+use viewer_core::{
+    Annotation, HIGHLIGHT_DEFAULT_OPACITY, HIGHLIGHT_DEFAULT_RGB, Layout, parse_pages,
+    validate_pdf_name,
+};
 
 #[cfg(not(target_os = "linux"))]
 static PRINT_COPY_ID: AtomicU64 = AtomicU64::new(0);
@@ -637,19 +640,22 @@ impl State {
                 ui.invoke_focus_document();
             }
             "annotate-highlight" if ui.get_can_annotate() => {
+                // The swatches and opacity button are hidden in the narrow toolbar,
+                // so the default color and opacity apply there.
+                let wide = ui.get_toolbar_wide();
                 if let Some(Annotation::Highlight {
                     page,
                     mut rects,
                     rgb,
-                }) = self
-                    .tools
-                    .selected_highlight(highlight_rgb(if ui.get_toolbar_wide() {
-                        ui.get_highlight_color()
+                    opacity,
+                }) = self.tools.selected_highlight(
+                    highlight_rgb(if wide { ui.get_highlight_color() } else { 0 }),
+                    if wide {
+                        highlight_opacity(ui.get_highlight_opacity())
                     } else {
-                        // Swatches are hidden in the narrow toolbar, so the default applies.
-                        0
-                    }))
-                {
+                        HIGHLIGHT_DEFAULT_OPACITY
+                    },
+                ) {
                     if let Some(size) = self.viewport.sizes.get(page) {
                         for r in &mut rects {
                             r.left = r.left.max(0.0);
@@ -661,7 +667,12 @@ impl State {
                         if !rects.is_empty() {
                             self.submit_edit(
                                 ui,
-                                EditCommand::Add(Annotation::Highlight { page, rects, rgb }),
+                                EditCommand::Add(Annotation::Highlight {
+                                    page,
+                                    rects,
+                                    rgb,
+                                    opacity,
+                                }),
                             );
                             self.tools.clear_selection(ui);
                         }
@@ -828,8 +839,9 @@ impl State {
                 ui.set_note_visible(true);
                 ui.invoke_focus_note();
             }
-            Annotation::Highlight { rgb, .. } => {
+            Annotation::Highlight { rgb, opacity, .. } => {
                 ui.set_highlight_current(highlight_index(rgb));
+                ui.set_highlight_current_opacity((opacity * 100.0).round() as i32);
                 ui.set_highlight_visible(true);
                 ui.invoke_focus_modal();
             }
@@ -1362,6 +1374,17 @@ fn highlight_rgb(index: i32) -> [f32; 3] {
     }
 }
 
+/// Opacity presets for the toolbar button: 25%, 40% (default), 60% and 100%.
+/// Unknown indices fall back to the default.
+fn highlight_opacity(index: i32) -> f32 {
+    match index {
+        0 => 0.25,
+        2 => 0.6,
+        3 => 1.0,
+        _ => HIGHLIGHT_DEFAULT_OPACITY,
+    }
+}
+
 /// Palette index for a stored highlight color, or -1 for a custom color.
 fn highlight_index(rgb: [f32; 3]) -> i32 {
     (0..4)
@@ -1376,7 +1399,23 @@ fn highlight_index(rgb: [f32; 3]) -> i32 {
 
 #[cfg(test)]
 mod highlight_palette_tests {
-    use super::{HIGHLIGHT_DEFAULT_RGB, highlight_rgb};
+    use super::{
+        HIGHLIGHT_DEFAULT_OPACITY, HIGHLIGHT_DEFAULT_RGB, highlight_opacity, highlight_rgb,
+    };
+
+    #[test]
+    fn opacity_presets_are_ordered_valid_and_default_to_forty_percent() {
+        let steps: Vec<_> = (0..4).map(highlight_opacity).collect();
+        assert!(steps.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(
+            steps
+                .iter()
+                .all(|v| viewer_core::HIGHLIGHT_OPACITY_RANGE.contains(v))
+        );
+        assert_eq!(steps[1], HIGHLIGHT_DEFAULT_OPACITY);
+        assert_eq!(highlight_opacity(-1), HIGHLIGHT_DEFAULT_OPACITY);
+        assert_eq!(highlight_opacity(99), HIGHLIGHT_DEFAULT_OPACITY);
+    }
 
     #[test]
     fn palette_indices_map_to_distinct_colors_and_default_to_yellow() {

@@ -16,6 +16,8 @@ pub struct ReaderTools {
     endpoint: Option<(usize, (f32, f32))>,
     hits: Vec<SearchHit>,
     active_hit: Option<usize>,
+    // Progress text after the match count, such as " · 3/20 pages · searching".
+    search_progress: String,
     search_id: u64,
     thumbs: HashMap<usize, slint::Image>,
     thumb_pages: Vec<usize>,
@@ -65,12 +67,17 @@ impl ReaderTools {
         ui.set_page_text_body(body.into());
     }
 
-    pub fn selected_highlight(&self, rgb: [f32; 3]) -> Option<viewer_core::Annotation> {
+    pub fn selected_highlight(
+        &self,
+        rgb: [f32; 3],
+        opacity: f32,
+    ) -> Option<viewer_core::Annotation> {
         (self.selections.len() <= 1 && !self.selection.rects.is_empty()).then(|| {
             viewer_core::Annotation::Highlight {
                 page: self.selection_page,
                 rects: self.selection.rects.clone(),
                 rgb,
+                opacity,
             }
         })
     }
@@ -113,6 +120,7 @@ impl ReaderTools {
         self.search_id = self.search_id.wrapping_add(1);
         self.hits.clear();
         self.active_hit = None;
+        self.search_progress.clear();
         if query.len() > 512 || query.contains('\0') {
             // Cancel the previous native query before reporting the input limit.
             engine.search(document, self.search_id, String::new());
@@ -128,6 +136,22 @@ impl ReaderTools {
 
     pub fn search_id(&self) -> u64 {
         self.search_id
+    }
+
+    /// Match count with the active position, such as "3 of 12 matches · 20/20 pages".
+    pub fn search_status(&self) -> String {
+        let count = self.hits.len();
+        match self.active_hit {
+            Some(index) if index < count => {
+                format!("{} of {count} matches{}", index + 1, self.search_progress)
+            }
+            _ => format!("{count} matches{}", self.search_progress),
+        }
+    }
+
+    /// Shows the current match position and search progress in the find bar.
+    pub fn refresh_search_status(&self, ui: &AppWindow) {
+        ui.set_search_status(self.search_status().into());
     }
 
     pub fn hits(&self) -> &[SearchHit] {
@@ -275,24 +299,21 @@ impl ReaderTools {
                         .take(10_000usize.saturating_sub(self.hits.len()))
                         .cloned(),
                 );
-                ui.set_search_status(
-                    format!(
-                        "{} matches · {scanned}/{total} pages{}{}{}",
-                        self.hits.len(),
-                        if *done { "" } else { " · searching" },
-                        if *truncated {
-                            " · result limit reached"
-                        } else {
-                            ""
-                        },
-                        if *errors > 0 {
-                            " · some pages could not be searched"
-                        } else {
-                            ""
-                        }
-                    )
-                    .into(),
+                self.search_progress = format!(
+                    " · {scanned}/{total} pages{}{}{}",
+                    if *done { "" } else { " · searching" },
+                    if *truncated {
+                        " · result limit reached"
+                    } else {
+                        ""
+                    },
+                    if *errors > 0 {
+                        " · some pages could not be searched"
+                    } else {
+                        ""
+                    }
                 );
+                self.refresh_search_status(ui);
                 true
             }
             Event::Thumbnail { key, pixels, .. } if key.document == document => {

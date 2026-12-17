@@ -142,6 +142,7 @@ fn imports_annotation_deletion_stale_guards_and_split_conflicts_are_transactiona
                 bottom: 60.,
             }],
             rgb: viewer_core::HIGHLIGHT_DEFAULT_RGB,
+            opacity: viewer_core::HIGHLIGHT_DEFAULT_OPACITY,
         }),
     );
     e.annotation_pages(1, revision, vec![0]);
@@ -741,6 +742,7 @@ fn highlights_are_created_with_the_chosen_color() {
             page: 0,
             rects: vec![rect(50.)],
             rgb: green,
+            opacity: 0.6,
         }),
     );
     let revision = changed(
@@ -751,6 +753,7 @@ fn highlights_are_created_with_the_chosen_color() {
             page: 0,
             rects: vec![rect(150.)],
             rgb: viewer_core::HIGHLIGHT_DEFAULT_RGB,
+            opacity: viewer_core::HIGHLIGHT_DEFAULT_OPACITY,
         }),
     );
     e.annotation_pages(1, revision, vec![0]);
@@ -766,15 +769,19 @@ fn highlights_are_created_with_the_chosen_color() {
         annotations[1].rgb,
         viewer_core::HIGHLIGHT_DEFAULT_RGB
     ));
-    // The embedded color must also round-trip through the annotation model, not only the native read.
-    for (native, expected) in annotations
+    // The embedded color and opacity must also round-trip through the annotation model, not only the native read.
+    for (native, expected, expected_opacity) in annotations
         .iter()
         .zip([green, viewer_core::HIGHLIGHT_DEFAULT_RGB])
+        .zip([0.6, viewer_core::HIGHLIGHT_DEFAULT_OPACITY])
+        .map(|((native, color), opacity)| (native, color, opacity))
     {
-        let viewer_core::Annotation::Highlight { rgb, .. } = &native.annotation else {
+        let viewer_core::Annotation::Highlight { rgb, opacity, .. } = &native.annotation else {
             panic!("expected a highlight annotation");
         };
         assert!(close(*rgb, expected));
+        assert!((*opacity - expected_opacity).abs() < 0.02);
+        assert!((native.opacity - expected_opacity).abs() < 0.02);
     }
     drop(e);
     cleanup(dir);

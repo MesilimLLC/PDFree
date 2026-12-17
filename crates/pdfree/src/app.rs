@@ -28,6 +28,8 @@ mod motion;
 mod navigation;
 #[path = "render_manager.rs"]
 mod render_manager;
+#[path = "signature_pad.rs"]
+mod signature_pad;
 #[path = "viewport.rs"]
 mod viewport;
 
@@ -351,6 +353,7 @@ impl State {
             }
             "search-next" | "search-previous" => {
                 if let Some((page, top)) = self.tools.next_hit(action == "search-previous") {
+                    self.tools.refresh_search_status(ui);
                     self.go_to_hit(ui, page, top);
                 }
                 return;

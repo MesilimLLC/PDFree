@@ -4,6 +4,10 @@ use std::{collections::VecDeque, sync::Arc};
 
 /// Default highlight color, used when a color is not chosen explicitly.
 pub const HIGHLIGHT_DEFAULT_RGB: [f32; 3] = [1.0, 0.85, 0.0];
+/// Default highlight opacity, used when an opacity is not chosen explicitly.
+pub const HIGHLIGHT_DEFAULT_OPACITY: f32 = 0.4;
+/// Opacity range accepted for highlights; fully transparent marks are rejected.
+pub const HIGHLIGHT_OPACITY_RANGE: std::ops::RangeInclusive<f32> = 0.1..=1.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Annotation {
@@ -11,6 +15,7 @@ pub enum Annotation {
         page: usize,
         rects: Vec<TextRect>,
         rgb: [f32; 3],
+        opacity: f32,
     },
     Note {
         page: usize,
@@ -28,7 +33,15 @@ impl Annotation {
     }
     pub fn validate(&self) -> Result<(), String> {
         match self {
-            Self::Highlight { rects, rgb, .. } => {
+            Self::Highlight {
+                rects,
+                rgb,
+                opacity,
+                ..
+            } => {
+                if !opacity.is_finite() || !HIGHLIGHT_OPACITY_RANGE.contains(opacity) {
+                    return Err("Highlight opacity is invalid.".into());
+                }
                 if rgb
                     .iter()
                     .any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))

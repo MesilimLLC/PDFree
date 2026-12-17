@@ -1,4 +1,7 @@
-use viewer_core::{Annotation, EditHistory, HIGHLIGHT_DEFAULT_RGB, TextRect, validate_pdf_name};
+use viewer_core::{
+    Annotation, EditHistory, HIGHLIGHT_DEFAULT_OPACITY, HIGHLIGHT_DEFAULT_RGB, TextRect,
+    validate_pdf_name,
+};
 
 fn note(text: &str) -> Annotation {
     Annotation::Note {
@@ -42,9 +45,29 @@ fn history_limits_and_invalid_annotations_do_not_corrupt_the_current_state() {
                     bottom: 10.0
                 }],
                 rgb: HIGHLIGHT_DEFAULT_RGB,
+                opacity: HIGHLIGHT_DEFAULT_OPACITY,
             }])
             .is_err()
     );
+    // An opacity outside 0.1..=1.0, or not finite, is rejected too.
+    for opacity in [0.0, 0.05, 1.5, f32::NAN, f32::INFINITY] {
+        assert!(
+            history
+                .push(vec![Annotation::Highlight {
+                    page: 0,
+                    rects: vec![TextRect {
+                        left: 1.0,
+                        top: 1.0,
+                        right: 10.0,
+                        bottom: 10.0
+                    }],
+                    rgb: HIGHLIGHT_DEFAULT_RGB,
+                    opacity,
+                }])
+                .is_err(),
+            "opacity {opacity} should be rejected"
+        );
+    }
     // A color channel outside 0..=1 is rejected before any state changes.
     assert!(
         history
@@ -57,6 +80,7 @@ fn history_limits_and_invalid_annotations_do_not_corrupt_the_current_state() {
                     bottom: 10.0
                 }],
                 rgb: [1.5, 0.0, 0.0],
+                opacity: viewer_core::HIGHLIGHT_DEFAULT_OPACITY,
             }])
             .is_err()
     );
