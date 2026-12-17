@@ -178,7 +178,7 @@ Add `pub fn validate(&self) -> Result<(), ProtocolError>` to `OpBatch`; it must 
 - [ ] **Step 2: Run test to verify it fails**
 
 Run: `cargo test -p pdfree-protocol --test wire`
-Expected: FAIL because the crate/modules do not exist yet.
+Status: **done on this branch.** `crates/pdfree-protocol` and `tests/wire.rs` already exist and pass. Do not recreate them; resume at Task 4 unless a protocol change is needed.
 
 - [ ] **Step 3: Implement the protocol crate**
 
@@ -490,7 +490,7 @@ Use unique temp output paths and clean only files created by the test.
 - [ ] **Step 2: Run tests to verify they fail**
 
 Run: `cargo test -p pdfree-automation --test query`
-Expected: FAIL because the crate does not exist.
+Status: the `pdfree-automation` crate already exists. Expected: FAIL only because `tests/query.rs` is not written yet. Write it, then run it.
 
 - [ ] **Step 3: Implement the session and query adapter**
 
@@ -796,5 +796,6 @@ git commit -m "docs: document agent automation foundation"
 ## Execution Ledger
 
 - Depends on no other implementation plan.
+- Status on this branch: Tasks 1-3 and the Task 4/5 implementation exist; `pdfree-protocol/tests/wire.rs` is the only automation-adjacent test file present. **Task 6 (detection, signing, printing, cancellation semantics) is incomplete**, and the per-task test files `tests/query.rs`, `tests/mutation.rs`, `tests/advanced.rs`, `tests/protocol_hygiene.rs` are still to be written.
 - The CLI plan and MCP plan consume only the interfaces declared in Tasks 1 and 4-6.
 - Do not start implementation until the user reviews the design and chooses an execution method.

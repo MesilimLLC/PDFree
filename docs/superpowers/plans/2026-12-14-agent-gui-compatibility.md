@@ -312,7 +312,8 @@ git commit -m "feat: classify GUI actions for agent control"
 - Create: `crates/pdfree/src/agent_ipc/protocol.rs`
 - Create: `crates/pdfree/src/agent_ipc/auth.rs`
 - Create: `crates/pdfree/src/agent_ipc/state.rs`
-- Modify: `crates/pdfree/Cargo.toml`
+- Modify: `crates/pdfree/Cargo.toml` (add `interprocess = "=2.4.11"` and `getrandom = "=0.4.3"` here, before the first test, so this task compiles)
+- Modify: `Cargo.lock` (commit it with the manifest so `--locked` checks pass on a clean checkout)
 - Test: `crates/pdfree/src/agent_ipc/tests.rs`
 
 **Interfaces:**
@@ -416,7 +417,7 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add crates/pdfree/Cargo.toml crates/pdfree/src/agent_ipc
+git add Cargo.lock crates/pdfree/Cargo.toml crates/pdfree/src/agent_ipc
 git commit -m "feat: define authenticated GUI IPC protocol"
 ```
 
@@ -474,12 +475,7 @@ Expected: FAIL because transport does not exist.
 
 - [ ] **Step 3: Implement socket transport and startup parsing**
 
-Add direct dependencies:
-
-```toml
-interprocess = "=2.4.11"
-getrandom = "=0.4.3"
-```
+Both direct dependencies (`interprocess = "=2.4.11"`, `getrandom = "=0.4.3"`) were already added to `crates/pdfree/Cargo.toml` in Task 4; do not add them again.
 
 Use `ListenerOptions::new().name(name.to_ns_name::<GenericNamespaced>()?).create_sync()`. On Unix filesystem sockets request mode `0o600` when supported through `ListenerOptionsExt`; ignore only documented unsupported-mode cases, never permission-denied cases. Accept connections on a worker thread. Limit frame length and use threads or nonblocking pipes consistent with sync `interprocess` streams. For each newline frame call `validate_frame` on that connection's `IpcSession`: write `Respond` payloads directly, close on `Close`/`RespondAndClose`, ignore notifications/errors as specified, and send only `Dispatch(ValidatedRequest)` values to the shared UI job sender paired with that connection's response channel. Never call the UI-control convenience handler from the socket worker. Responses are one JSON object per line.
 
@@ -505,7 +501,7 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add crates/pdfree/Cargo.toml crates/pdfree/src/agent_ipc crates/pdfree/src/main.rs
+git add Cargo.lock crates/pdfree/Cargo.toml crates/pdfree/src/agent_ipc crates/pdfree/src/main.rs
 git commit -m "feat: add opt-in local GUI control socket"
 ```
 
