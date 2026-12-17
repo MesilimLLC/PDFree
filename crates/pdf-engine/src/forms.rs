@@ -569,6 +569,17 @@ fn page_with_security(
                 }
             }
         }
+        let has_signature = kind == FieldKind::DigitalSignature
+            && match f.get_dict_inheritable("V").map_err(err)? {
+                // Only a signature-shaped value counts, so the details button
+                // is never offered for a field verification cannot read.
+                Some(value) => {
+                    !value.is_null().map_err(err)?
+                        && value.get_dict("ByteRange").map_err(err)?.is_some()
+                        && value.get_dict("Contents").map_err(err)?.is_some()
+                }
+                None => false,
+            };
         result.push(FormField {
             id: FieldRef {
                 field: f.as_indirect().map_err(err)?,
@@ -579,6 +590,7 @@ fn page_with_security(
             value,
             export_values: exports,
             export_value,
+            signed: has_signature,
             signable: kind == FieldKind::DigitalSignature
                 && reason == "Digital signature field"
                 && f.get_dict_inheritable("SV").map_err(err)?.is_none()
