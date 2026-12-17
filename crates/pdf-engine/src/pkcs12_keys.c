@@ -177,15 +177,20 @@ static int copy_cms_signer_common_name(CMS_ContentInfo *cms,
 
     CMS_SignerInfo *signer_info = sk_CMS_SignerInfo_value(signer_infos, 0);
     X509 *signer = NULL;
+    int matches = 0;
     const int certificate_count = sk_X509_num(certificates);
     for (int i = 0; i < certificate_count; ++i) {
         X509 *candidate = sk_X509_value(certificates, i);
-        if (signer == NULL && candidate != NULL &&
+        if (candidate != NULL &&
             CMS_SignerInfo_cert_cmp(signer_info, candidate) == 0) {
-            signer = candidate;
+            if (++matches == 1) {
+                signer = candidate;
+            } else {
+                signer = NULL;
+            }
         }
     }
-    const int result = signer != NULL
+    const int result = matches == 1
                            ? copy_subject_common_name(signer, output, output_len)
                            : -1;
     sk_X509_pop_free(certificates, X509_free);

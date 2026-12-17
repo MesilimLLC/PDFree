@@ -1,0 +1,454 @@
+use crate::{AutoError, DocumentCapabilities, DocumentInfoResult, PageSizeResult};
+use crossbeam_channel::Receiver;
+use pdf_engine::{DocumentInfo, Engine, EngineError, Event, FileAction};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+static DOCUMENT_IDS: AtomicU64 = AtomicU64::new(1);
+
+fn deadline_after(timeout: Duration) -> Result<Instant, AutoError> {
+    Instant::now()
+        .checked_add(timeout)
+        .ok_or_else(|| AutoError::invalid_input("timeout is too large"))
+}
+
+fn dispose_engine_async(engine: Engine) {
+    let engine = Arc::new(Mutex::new(Some(engine)));
+    let cleanup = Arc::clone(&engine);
+    let worker = std::thread::Builder::new()
+        .name("pdfree-engine-cleanup".into())
+        .spawn(move || {
+            let engine = cleanup.lock().ok().and_then(|mut engine| engine.take());
+            drop(engine);
+        });
+    if worker.is_ok() {
+        drop(engine);
+    } else {
+        // Preserve the nonblocking timeout contract if the OS cannot start a
+        // cleanup thread: request shutdown without joining, then detach the
+        // handle so the coordinator exits on its own.
+        let taken = engine.lock().ok().and_then(|mut slot| slot.take());
+        if let Some(engine) = taken {
+            engine.request_shutdown();
+            std::mem::forget(engine);
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct OpenOptions {
+    pub path: PathBuf,
+    pub password: Option<String>,
+    pub timeout: Duration,
+}
+
+impl std::fmt::Debug for OpenOptions {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("OpenOptions")
+            .field("path", &self.path)
+            .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
+            .field("timeout", &self.timeout)
+            .finish()
+    }
+}
+
+pub(crate) struct SessionState {
+    pub info: DocumentInfo,
+    pub path: PathBuf,
+    pub revision: u64,
+    pub dirty: bool,
+    pub can_undo: bool,
+    pub can_redo: bool,
+}
+
+pub(crate) struct SessionInner {
+    pub engine: Engine,
+    pub events: Receiver<Event>,
+    pub state: Mutex<SessionState>,
+    pub request: Mutex<()>,
+    pub cancelled: AtomicBool,
+    pub outcome_unknown: AtomicBool,
+    pub document: u64,
+    pub generation: AtomicU64,
+    pub operation: AtomicU64,
+    pub search: AtomicU64,
+    pub timeout: Duration,
+}
+
+#[derive(Clone)]
+pub struct AutomationSession {
+    pub(crate) inner: Arc<SessionInner>,
+}
+
+impl AutomationSession {
+    pub fn open(options: OpenOptions) -> Result<Self, AutoError> {
+        if options.timeout.is_zero() {
+            return Err(AutoError::invalid_input("timeout must be non-zero"));
+        }
+        let deadline = deadline_after(options.timeout)?;
+        let path = std::fs::canonicalize(&options.path).map_err(|error| {
+            AutoError::invalid_input(format!(
+                "Input PDF {} is unavailable: {error}",
+                options.path.display()
+            ))
+        })?;
+        if !path.is_file() {
+            return Err(AutoError::invalid_input("input path is not a regular file"));
+        }
+        let engine = Engine::spawn(1);
+        let events = engine.events.clone();
+        let document = DOCUMENT_IDS.fetch_add(1, Ordering::Relaxed);
+        let generation = 1;
+        engine.open_with_password(document, generation, path.clone(), options.password);
+        let info = loop {
+            let event = match receive_event(&events, document, deadline, &AtomicBool::new(false)) {
+                Ok(event) => event,
+                Err(error) => {
+                    dispose_engine_async(engine);
+                    return Err(error);
+                }
+            };
+            match event {
+                Event::Opened {
+                    document: id, info, ..
+                } if id == document => break info,
+                Event::Error {
+                    document: id,
+                    error,
+                } if id == document => {
+                    let error = match error {
+                        EngineError::PasswordRequired => AutoError::password_required(),
+                        EngineError::PasswordRejected => AutoError::password_rejected(),
+                        EngineError::InvalidDocument(message) | EngineError::Render(message) => {
+                            AutoError::engine_message(message)
+                        }
+                    };
+                    dispose_engine_async(engine);
+                    return Err(error);
+                }
+                _ => {}
+            }
+        };
+        Ok(Self {
+            inner: Arc::new(SessionInner {
+                engine,
+                events,
+                state: Mutex::new(SessionState {
+                    info,
+                    path,
+                    revision: 0,
+                    dirty: false,
+                    can_undo: false,
+                    can_redo: false,
+                }),
+                request: Mutex::new(()),
+                cancelled: AtomicBool::new(false),
+                outcome_unknown: AtomicBool::new(false),
+                document,
+                generation: AtomicU64::new(generation),
+                operation: AtomicU64::new(1),
+                search: AtomicU64::new(1),
+                timeout: options.timeout,
+            }),
+        })
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.inner
+            .state
+            .lock()
+            .map(|state| state.revision)
+            .unwrap_or(0)
+    }
+
+    pub fn path(&self) -> PathBuf {
+        self.inner
+            .state
+            .lock()
+            .map(|state| state.path.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn cancel(&self) {
+        self.inner.cancelled.store(true, Ordering::Release);
+        self.inner.engine.cancel_detection();
+        self.inner.engine.cancel_signing();
+        self.inner.engine.cancel_output();
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.inner.cancelled.load(Ordering::Acquire)
+    }
+
+    pub fn info(&self) -> Result<DocumentInfoResult, AutoError> {
+        self.ensure_active()?;
+        let state = self.lock_state()?;
+        Ok(document_info_result(&state))
+    }
+
+    pub(crate) fn lock_state(&self) -> Result<MutexGuard<'_, SessionState>, AutoError> {
+        self.inner.state.lock().map_err(|_| {
+            AutoError::engine("automation session state is unavailable after a prior panic")
+        })
+    }
+
+    pub(crate) fn lock_request(&self) -> Result<MutexGuard<'_, ()>, AutoError> {
+        self.inner.request.lock().map_err(|_| {
+            AutoError::engine("automation request queue is unavailable after a prior panic")
+        })
+    }
+
+    pub(crate) fn ensure_active(&self) -> Result<(), AutoError> {
+        if self.is_cancelled() {
+            Err(AutoError::cancelled())
+        } else if self.inner.outcome_unknown.load(Ordering::Acquire) {
+            Err(AutoError::new(
+                pdfree_protocol::ERR_STALE_REVISION,
+                "A prior operation's outcome is unknown; close and reopen the document before continuing.",
+                false,
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(crate) fn outcome_unknown_error(&self, mut error: AutoError, operation: &str) -> AutoError {
+        self.inner.outcome_unknown.store(true, Ordering::Release);
+        error.retryable = false;
+        error.message = format!(
+            "{}; the {operation} outcome is unknown. Close and reopen the document before retrying.",
+            error.message
+        );
+        error
+    }
+
+    pub(crate) fn next_operation(&self) -> u64 {
+        self.inner.operation.fetch_add(1, Ordering::Relaxed)
+    }
+
+    pub(crate) fn next_generation(&self) -> u64 {
+        self.inner.generation.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    pub(crate) fn next_search(&self) -> u64 {
+        self.inner.search.fetch_add(1, Ordering::Relaxed)
+    }
+
+    pub(crate) fn recv_event(&self, deadline: Instant) -> Result<Event, AutoError> {
+        receive_event(
+            &self.inner.events,
+            self.inner.document,
+            deadline,
+            &self.inner.cancelled,
+        )
+    }
+
+    pub(crate) fn deadline(&self) -> Result<Instant, AutoError> {
+        deadline_after(self.inner.timeout)
+    }
+
+    pub(crate) fn wait_file_done(
+        &self,
+        operation: u64,
+    ) -> Result<(PathBuf, FileAction), AutoError> {
+        let deadline = self.deadline()?;
+        // File operations always resolve at the engine's publication gate:
+        // either cancellation wins and the operation errors before anything is
+        // published, or publication wins and the committed output path exists.
+        // Preempting this wait on cancellation would hide that outcome, so the
+        // terminal event is always drained; only timeout or disconnect can
+        // leave the outcome unknown.
+        let never_cancelled = AtomicBool::new(false);
+        loop {
+            let event = match receive_event(
+                &self.inner.events,
+                self.inner.document,
+                deadline,
+                &never_cancelled,
+            ) {
+                Ok(event) => event,
+                Err(error) => {
+                    return Err(self.outcome_unknown_error(error, "file operation"));
+                }
+            };
+            match event {
+                Event::FileDone {
+                    document,
+                    operation: id,
+                    path,
+                    kind,
+                } if document == self.inner.document && id == operation => {
+                    return Ok((path, kind));
+                }
+                Event::FileError {
+                    document,
+                    operation: id,
+                    message,
+                } if document == self.inner.document && id == operation => {
+                    let lower = message.to_ascii_lowercase();
+                    if lower.contains("recovery copy")
+                        || lower.contains("rollback failed")
+                        || lower.contains("file is at")
+                        || lower.contains("file remains at")
+                    {
+                        return Err(self.outcome_unknown_error(
+                            AutoError::engine_message(message),
+                            "file operation",
+                        ));
+                    }
+                    return Err(AutoError::engine_message(message));
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+pub(crate) fn receive_event(
+    events: &Receiver<Event>,
+    _document: u64,
+    deadline: Instant,
+    cancelled: &AtomicBool,
+) -> Result<Event, AutoError> {
+    loop {
+        if cancelled.load(Ordering::Acquire) {
+            return Err(AutoError::cancelled());
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(AutoError::timeout("timed out waiting for the PDF engine"));
+        }
+        let remaining = deadline.saturating_duration_since(now);
+        let slice = remaining.min(Duration::from_millis(50));
+        match events.recv_timeout(slice) {
+            Ok(event) => return Ok(event),
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
+                return Err(AutoError::engine("PDF engine event channel disconnected"));
+            }
+        }
+    }
+}
+
+pub(crate) fn document_info_result(state: &SessionState) -> DocumentInfoResult {
+    DocumentInfoResult {
+        path: state.path.clone(),
+        revision: state.revision,
+        pages: state.info.pages as u32,
+        signed: state.info.signed,
+        first_page: PageSizeResult {
+            width: state.info.first_page.width,
+            height: state.info.first_page.height,
+        },
+        capabilities: DocumentCapabilities {
+            can_form: state.info.can_form,
+            can_edit: state.info.can_edit,
+            can_copy: state.info.can_copy,
+            can_annotate: state.info.can_annotate,
+            can_assemble: state.info.can_assemble,
+        },
+    }
+}
+
+pub(crate) fn external_page(state: &SessionState, page: usize) -> Result<usize, AutoError> {
+    if page == 0 || page > state.info.pages {
+        return Err(AutoError::invalid_input(format!(
+            "page {page} is outside the 1..={} page range",
+            state.info.pages
+        )));
+    }
+    Ok(page - 1)
+}
+
+pub(crate) fn external_pages(
+    state: &SessionState,
+    pages: &[usize],
+) -> Result<Vec<usize>, AutoError> {
+    if pages.is_empty() || pages.len() > state.info.pages {
+        return Err(AutoError::invalid_input("select at least one valid page"));
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut result = Vec::with_capacity(pages.len());
+    for page in pages {
+        let internal = external_page(state, *page)?;
+        if !seen.insert(internal) {
+            return Err(AutoError::invalid_input("duplicate pages are not allowed"));
+        }
+        result.push(internal);
+    }
+    Ok(result)
+}
+
+pub(crate) fn file_size(path: &std::path::Path) -> u64 {
+    std::fs::metadata(path)
+        .map(|metadata| metadata.len())
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    #[test]
+    fn timeout_overflow_is_reported_as_invalid_input() {
+        let error = deadline_after(Duration::MAX).unwrap_err();
+        assert_eq!(error.code, pdfree_protocol::ERR_INVALID_INPUT);
+    }
+
+    #[test]
+    fn open_options_debug_redacts_the_password() {
+        let options = OpenOptions {
+            path: PathBuf::from("document.pdf"),
+            password: Some("sensitive-password".into()),
+            timeout: Duration::from_secs(1),
+        };
+
+        let debug = format!("{options:?}");
+        assert!(!debug.contains("sensitive-password"));
+        assert!(debug.contains("[REDACTED]"));
+    }
+
+    fn open_session() -> AutomationSession {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/blank.pdf");
+        AutomationSession::open(OpenOptions {
+            path,
+            password: None,
+            timeout: Duration::from_secs(5),
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn cloned_sessions_serialize_engine_event_requests() {
+        let session = open_session();
+        let request = session.lock_request().unwrap();
+        let clone = session.clone();
+        let (started, wait_started) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let _request = clone.lock_request().unwrap();
+            started.send(()).unwrap();
+        });
+
+        assert!(
+            wait_started
+                .recv_timeout(Duration::from_millis(50))
+                .is_err()
+        );
+        drop(request);
+        wait_started.recv_timeout(Duration::from_secs(1)).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn an_unknown_edit_outcome_disables_further_requests() {
+        let session = open_session();
+        session.inner.outcome_unknown.store(true, Ordering::Release);
+
+        let error = session.info().unwrap_err();
+        assert_eq!(error.code, pdfree_protocol::ERR_STALE_REVISION);
+    }
+}

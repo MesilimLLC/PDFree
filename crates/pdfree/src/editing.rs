@@ -867,6 +867,7 @@ impl State {
                 page,
                 annotations,
                 truncated,
+                unsupported: _,
             } if *document == self.document.document
                 && *revision == self.editor.revision
                 && self.editor.wanted.contains(page) =>

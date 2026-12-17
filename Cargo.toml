@@ -1,5 +1,11 @@
 [workspace]
-members = ["crates/viewer-core", "crates/pdf-engine", "crates/pdfree"]
+members = [
+    "crates/viewer-core",
+    "crates/pdf-engine",
+    "crates/pdfree",
+    "crates/pdfree-protocol",
+    "crates/pdfree-automation",
+]
 resolver = "2"
 
 [workspace.package]
