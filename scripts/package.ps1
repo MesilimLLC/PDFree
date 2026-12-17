@@ -25,6 +25,9 @@ Copy-Item -LiteralPath (Join-Path $root 'assets/forms-tools.lock.json') -Destina
 $fontLicenses = Join-Path $destinationPath 'licenses/Caveat'
 $null = New-Item -ItemType Directory -Force -Path $fontLicenses
 Copy-Item -LiteralPath (Join-Path $root 'assets/signatures/OFL.txt') -Destination $fontLicenses
+$signatureFontLicenses = Join-Path $destinationPath 'licenses/SignatureFonts'
+$null = New-Item -ItemType Directory -Force -Path $signatureFontLicenses
+Copy-Item -Path (Join-Path $root 'assets/signatures/OFL-*.txt') -Destination $signatureFontLicenses
 Copy-Item -LiteralPath $Executable -Destination (Join-Path $destinationPath 'pdfree.exe')
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'register-pdfree.ps1') -Destination $destinationPath
 foreach ($file in @('README.md','LICENSE','THIRD_PARTY_NOTICES.md','Cargo.lock')) { Copy-Item -LiteralPath $file -Destination $destinationPath }

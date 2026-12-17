@@ -60,7 +60,7 @@ Detection installs one atomic history edit. Existing fields are kept and are not
 
 ## Visual signatures
 
-Detection can create a visual slot directly for a labelled signature line, and the field can also be drawn by hand. Visual slots are managed Stamp annotations, not cryptographic Sig fields. Typed marks embed the pinned Caveat font; drawn marks use bounded normalized strokes; imported PNG/JPEG images are checked before decoding (4 MiB, 8,192 pixels per dimension, 16 megapixels). Standard Form appearances contain fonts/images and adapt to page transforms. PDFree metadata permits reopening, moving, resizing, replacing, and clearing marks. Capture buffers remain session-local; saving embeds the selected mark in the PDF. There is no reusable-signature library.
+Detection can create a visual slot directly for a labelled signature line, and the field can also be drawn by hand. Visual slots are managed Stamp annotations, not cryptographic Sig fields. Typed marks embed one of six bundled OFL script fonts, chosen with the Font button in the signature dialog (Caveat is the default; the choice is kept until PDFree closes and is not saved); drawn marks use bounded normalized strokes, and the dialog offers Clear, Undo and Redo for them; imported PNG/JPEG images are checked before decoding (4 MiB, 8,192 pixels per dimension, 16 megapixels). Standard Form appearances contain fonts/images and adapt to page transforms. PDFree metadata permits reopening, moving, resizing, replacing, and clearing marks. Capture buffers remain session-local; saving embeds the selected mark in the PDF. There is no reusable-signature library.
 
 ## Digital signing
 

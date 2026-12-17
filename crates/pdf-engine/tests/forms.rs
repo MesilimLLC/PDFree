@@ -235,7 +235,7 @@ fn visual_signature_slot_and_mark_are_distinct_from_digital_signatures() {
         3,
         EditCommand::Form(FormEdit::SetVisualSignature {
             id: f.id,
-            mark: viewer_core::SignatureMark::Typed("Michael".into())
+            mark: viewer_core::SignatureMark::Typed("Michael".into(), Default::default())
         })
     ));
     let rev = changed(&e);

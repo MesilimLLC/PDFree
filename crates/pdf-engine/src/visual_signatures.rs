@@ -3,7 +3,9 @@ use mupdf::{
     Buffer, Font, Image,
     pdf::{PdfAnnotationType, PdfDocument, PdfObject, Permission},
 };
-use viewer_core::{FieldKind, FieldRef, FieldSpec, FormField, FormValue, SignatureMark, TextRect};
+use viewer_core::{
+    FieldKind, FieldRef, FieldSpec, FormField, FormValue, SignatureFont, SignatureMark, TextRect,
+};
 type Result<T> = std::result::Result<T, String>;
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -143,15 +145,12 @@ pub(crate) fn mark(
     let mut description = String::new();
     let content = match mark {
         SignatureMark::Empty => String::new(),
-        SignatureMark::Typed(text) => {
+        SignatureMark::Typed(text, signature_font) => {
             if text.trim().is_empty() || text.len() > 512 || text.chars().any(char::is_control) {
                 return Err("Enter a signature of 1–512 bytes without control characters.".into());
             }
-            let font = Font::from_bytes(
-                "Caveat",
-                include_bytes!("../../../assets/signatures/Caveat.ttf"),
-            )
-            .map_err(err)?;
+            let font = Font::from_bytes(signature_font.family(), font_bytes(*signature_font))
+                .map_err(err)?;
             let mut encoded = String::new();
             let mut advance = 0.;
             for c in text.chars() {
@@ -290,4 +289,26 @@ pub(crate) fn update(doc: &mut PdfDocument, f: &FormField, s: &FieldSpec) -> Res
 }
 pub(crate) fn delete(doc: &PdfDocument, f: &FormField) -> Result<()> {
     crate::forms::remove_annotation(doc, f.spec.page, f.id.widget)
+}
+
+/// Font files embedded in the binary, one per [`SignatureFont`].
+fn font_bytes(font: SignatureFont) -> &'static [u8] {
+    match font {
+        SignatureFont::Caveat => include_bytes!("../../../assets/signatures/Caveat.ttf"),
+        SignatureFont::MrDeHaviland => {
+            include_bytes!("../../../assets/signatures/MrDeHaviland-Regular.ttf")
+        }
+        SignatureFont::MrsSaintDelafield => {
+            include_bytes!("../../../assets/signatures/MrsSaintDelafield-Regular.ttf")
+        }
+        SignatureFont::DrSugiyama => {
+            include_bytes!("../../../assets/signatures/DrSugiyama-Regular.ttf")
+        }
+        SignatureFont::MrDafoe => {
+            include_bytes!("../../../assets/signatures/MrDafoe-Regular.ttf")
+        }
+        SignatureFont::MonsieurLaDoulaise => {
+            include_bytes!("../../../assets/signatures/MonsieurLaDoulaise-Regular.ttf")
+        }
+    }
 }
