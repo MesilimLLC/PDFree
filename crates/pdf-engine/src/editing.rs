@@ -1168,9 +1168,29 @@ mod tests {
         );
         assert!(!target.exists(), "no output may be published");
 
-        let split_outcome = split(&doc, &source, None, &directory, 0, || true, &cancelled);
-        // Staging does not consult the flag, so this error can only come from
-        // split's own pre-publication gate.
+        // Flip the token only once both halves are staged (two hidden staging
+        // files exist), so the error can only come from split's own
+        // pre-publication gate rather than from a staging extract.
+        let split_cancel = AtomicBool::new(false);
+        let staged_count = || {
+            std::fs::read_dir(&directory)
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|entry| {
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with(".pdfree-export-")
+                })
+                .count()
+        };
+        let current = || {
+            if staged_count() >= 2 {
+                split_cancel.store(true, Ordering::Release);
+            }
+            true
+        };
+        let split_outcome = split(&doc, &source, None, &directory, 0, current, &split_cancel);
         assert!(
             split_outcome
                 .unwrap_err()
@@ -1179,6 +1199,7 @@ mod tests {
         );
         assert!(!directory.join("source-part-1.pdf").exists());
         assert!(!directory.join("source-part-2.pdf").exists());
+        assert_eq!(staged_count(), 0, "staged files must be cleaned up");
 
         let open_flag = AtomicBool::new(false);
         let control = files::save(&doc, &source, None, &target, &[], || true, &open_flag);
