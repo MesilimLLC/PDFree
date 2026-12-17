@@ -141,7 +141,9 @@ fn checked_external_pages(
 
 fn signature_mark(mark: &SignatureMarkWire) -> Result<SignatureMark, AutoError> {
     match mark {
-        SignatureMarkWire::Typed { text } => Ok(SignatureMark::Typed(text.clone())),
+        SignatureMarkWire::Typed { text } => {
+            Ok(SignatureMark::Typed(text.clone(), viewer_core::SignatureFont::default()))
+        }
         SignatureMarkWire::Strokes { strokes } => Ok(SignatureMark::Strokes(strokes.clone())),
         SignatureMarkWire::Clear => Ok(SignatureMark::Empty),
         SignatureMarkWire::ImagePath { path } => {
@@ -226,6 +228,7 @@ fn convert_operation(
                     // Creation matches the viewer default; set_highlight_color
                     // recolors afterwards through the same command path.
                     rgb: HIGHLIGHT_DEFAULT_RGB,
+                    opacity: viewer_core::HIGHLIGHT_DEFAULT_OPACITY,
                     rects: rects
                         .iter()
                         .copied()
