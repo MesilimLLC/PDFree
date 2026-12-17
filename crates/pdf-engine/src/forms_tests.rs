@@ -371,6 +371,33 @@ fn conversion_preserves_literal_off_and_managed_radio_delete_preserves_tree() {
     verify(&d, &PdfDocument::from_bytes(&bytes(&d)).unwrap()).unwrap();
 }
 #[test]
+fn deleting_a_visual_signature_skips_widget_regeneration() {
+    let mut d = blank();
+    apply(
+        &mut d,
+        &FormEdit::Create(vec![
+            spec(FieldKind::Text, "text", 40.),
+            spec(FieldKind::VisualSignature, "visual", 120.),
+        ]),
+    )
+    .unwrap();
+    let fields = page(&d, 0).unwrap();
+    let visual = fields
+        .iter()
+        .find(|f| f.spec.kind == FieldKind::VisualSignature)
+        .unwrap();
+    let text = fields
+        .iter()
+        .find(|f| f.spec.kind == FieldKind::Text)
+        .unwrap();
+    let (page, regenerate) = delete_field(&mut d, visual.id).unwrap();
+    assert_eq!(page, 0);
+    assert!(!regenerate, "visual signatures need no widget refresh");
+    let (_, regenerate) = delete_field(&mut d, text.id).unwrap();
+    assert!(regenerate, "a form widget needs an appearance refresh");
+    verify(&d, &PdfDocument::from_bytes(&bytes(&d)).unwrap()).unwrap();
+}
+#[test]
 fn visual_signatures_render_after_crop_rotation_resize_and_round_trip() {
     let mut d = blank();
     let mut p = d.find_page(0).unwrap();
