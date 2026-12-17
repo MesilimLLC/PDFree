@@ -392,11 +392,13 @@ component HighlightSwatch inherits Rectangle {
     background: root.enabled ? root.swatch.mix(#ffffff, 60%) : root.swatch.mix(#ffffff, 80%);
     // Selected: dark ring and dot, readable on every hue. Hover: a lighter ring.
     border-width: root.checked ? 2px : 1px;
-    border-color: root.checked ? Theme.text-primary : touch.has-hover ? Theme.text-secondary : Theme.action-border;
+    // Fixed dark ink: the theme text color is light in dark and high-contrast themes,
+    // which disappears against the pale swatch fill.
+    border-color: root.checked ? #1b1b1b : touch.has-hover ? Theme.text-secondary : Theme.action-border;
     if root.checked: Rectangle {
         width: 8px; height: 8px; border-radius: 4px;
         x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
-        background: Theme.text-primary;
+        background: #1b1b1b;
     }
     // Keyboard focus is a separate accent halo outside the swatch.
     if fs.has-focus: Rectangle {
