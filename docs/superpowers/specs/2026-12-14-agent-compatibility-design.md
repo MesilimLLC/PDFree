@@ -283,3 +283,59 @@ This program is split into four independently testable implementation plans:
 4. `docs/superpowers/plans/2026-12-14-agent-gui-compatibility.md` — Slint MCP debug IDs, stable source/accessibility IDs, opt-in IPC, GUI tests/docs.
 
 The CLI and MCP plans both depend on the automation-core plan. The GUI plan is independent of CLI/MCP except for shared documentation conventions. All four must complete before the feature can be described as broad agent compatibility rather than a partial interface.
+
+## Addendum — architecture reconciliation (2026-12-17)
+
+This addendum supersedes the original text wherever the two disagree. It was written after `main` advanced through the forms-browser, highlight-color, and Linux-support PRs, with further highlight/signature work still in flight, and after the automation-core implementation on this branch went through review hardening. Every claim below was verified directly against `origin/main` and this branch on 2026-12-17, not inferred.
+
+### Assumptions that were already wrong at authoring
+
+These were true on 2026-12-14 but unaccounted for in the design; they are recorded here because they shape the wire protocol:
+
+1. **Form detection was already language-parameterized, cached, and cancellable.** `detect_fields_in` takes an OCR language (`eng` and `spa` are the only packaged models; the GUI derives its language from the form locale). Detection results are cached — in-session always, on disk for engines spawned with a cache directory — keyed by file-content digest, and `DetectionDone` reports a `cached_pages` count. `cancel_detection` and `clear_detection_cache` (emitting `DetectionCacheCleared { files, bytes, error }`) already exist. The original detection design — preview candidates plus an install mode — remains correct and is implemented on this branch, but the CLI/MCP surface was designed against detection as a pure scan and is incomplete; see the revisions below.
+2. **Native batch form edits already existed.** `FormEdit::{SetValues, DeleteMany, ConfirmAll}` apply multiple form changes as one undo step, `CreateDetected` is how detection installs land, and `SetVisualSignature` carries the `SignatureMark` model (empty, typed, strokes, image). No wire-protocol change is needed for batching because `EditCommand::Batch` already gives a multi-operation call one undo entry; see the reconciliation note below.
+3. **Digital signing already had its final shape.** `SigningRequest { field, certificate, target, password }` and `SignatureIntegrity { signer, integrity_verified, certificate_trust_evaluated }` match the `sign`/`verify` design as written. `FileAction::Print` and asynchronous Linux CUPS/`lp` submission already existed in the GUI.
+4. **The UI action surface was already large and is nearly static.** Command deck, forms browser, certificate select, and annotate actions all predate this design. Measured with one consistent extraction, `ui/app.slint` carried 97 kebab-case action strings at the design baseline and carries 99 now; the GUI plan's hardcoded count of 93 was never accurate against this source.
+
+### Drift merged since 2026-12-14
+
+1. **Highlight color is creation-time state.** The merged highlight color picker added `rgb` to `Annotation::Highlight`; creation stores the chosen color because a chained add-then-recolor produces two undo entries per highlight. Wire-protocol revision:
+   - `add_highlight` gains an optional `rgb` field (`[u8; 3]` sRGB bytes, the same representation `set_highlight_color` uses). When present, conversion embeds it in the creation command; when absent, the viewer default applies.
+   - `set_highlight_color` remains the recolor operation, unchanged.
+   - Automation must never emit an add-then-recolor pair inside one batch to mimic creation-time color; it wastes an undo step and misrepresents intent.
+2. **Three new action strings** postdate the baseline: `form-browser-select-all`, `form-first`, `motion-settings`. The action-catalog mechanism (test-generated from live source, failing on unclassified additions) is self-correcting by design, but plan text must not cite 93 as authoritative. `motion-settings` mutates settings and classifies `full_only`.
+3. **Linux support landed**, including GUI printing through asynchronous CUPS/`lp` submission that blocks window close until the spooler accepts or rejects the job — behaviorally what the printing section specifies. The design stands; the remaining work is the planned factoring out of the GUI, unchanged.
+
+### In-flight work to reconcile before finalizing downstream plans
+
+Two open PRs intersect this design as of 2026-12-17. Implementers of the CLI/MCP plans must re-check their merge state before finalizing the ops schema and the `verify` report:
+
+- **Highlight opacity, signature undo/redo, typed-signature font choice, find hit count.** When it merges: `add_highlight` gains optional `opacity` alongside `rgb` for the same creation-time-state reason. `undo`/`redo` operation semantics are unchanged, but visual-signature placement becoming undoable removes a caveat the documentation would otherwise carry. `gui.state` should expose the find hit-count status once it exists.
+- **Signing details panel and certificate export.** When it merges: `verify` output should incorporate the merged certificate detail model rather than inventing a parallel wire shape. Certificate export itself is a GUI file flow; this program does not add a CLI export command.
+
+### Detection surface revisions
+
+- `pdfree-cli detect-forms` gains `--language <code>`, defaulting to `eng`, validated against the packaged model set (`eng`, `spa`); an unknown code is an exit-code-2 input error before any document work. `pdfree_detect_forms` gains an optional `language` argument likewise. Reports include the language used; results are not comparable across languages.
+- The automation layer currently does not thread a language through (`AutomationSession::detect_forms` always scans as `eng`); that gap closes in the automation-core or CLI plan before the flag ships.
+- **Cache decision: automation uses the session cache only.** `Engine::spawn` starts without the disk detection cache, and automation keeps that behavior: every CLI invocation scans cold, no automation result is ever replayed from GUI-produced disk state, and no automation-produced scan leaks into the GUI's cache. Documentation states this as the determinism guarantee. The disk cache is a GUI-interactive feature; if a future need justifies sharing it, the determinism claims and this paragraph must be revisited together.
+- Reports surface `cached_pages` from `DetectionDone` so within-session reuse (relevant to long-lived MCP sessions) is visible rather than silent.
+- `pdfree-cli` gains `clear-cache`: a document-less command that spawns the engine with the standard on-disk cache directory configured, clears it through `clear_detection_cache`, and reports `{ files, bytes, error }` from `DetectionCacheCleared`. Its justification is privacy maintenance — expunging derived field data for sensitive documents — not scan determinism, which the session-only cache already provides. In MCP it is a mutation-class tool (`pdfree_clear_cache`): registered in default mutation mode, omitted under `--read-only`, annotated non-read-only but not destructive (the cache regenerates).
+- Detection cancellation maps onto the existing `cancel_detection` engine call rather than only session teardown. Exit code 4 and the MCP publication-gate rules are unchanged.
+
+### Forms reconciliation
+
+The op union stays singular (`set_field_value`, `delete_field`, `confirm_field`). Conversion may lower homogeneous runs of form operations inside a batch to the native `SetValues`/`DeleteMany`/`ConfirmAll` edits as an optimization, but only if journal and undo behavior are identical either way; if implemented, both paths are tested. `CreateDetected` remains internal to detection install and is never a wire op.
+
+### Signature surface revisions
+
+- `place_visual_signature` accepts exactly the `SignatureMark` input model — empty, typed text, strokes, or image bytes — and rejects anything else.
+- Typed visual signatures are font-bound: the script fonts packaged with PDFree cover Latin scripts only, and placement fails for unsupported characters. `place_visual_signature` with a typed mark must surface that failure as a structured `invalid_input`-family error (the engine message is "The signature font does not contain this character. Draw or import the signature instead."), and the CLI/MCP documentation must state the coverage constraint. When font choice lands, the v1 wire op keeps using the default font; a font parameter is a separate, later schema decision.
+- `verify` builds on `SignatureIntegrity` as originally designed; extend it with the certificate detail model only after the signing-details PR merges, per above.
+
+### Implementation status at 2026-12-17
+
+All five engine additions (batch edit, coordinator-owned page raster, per-page navigation errors, unsupported-annotation counts, detection preview) are implemented on this branch and hardened through review (publication gates, per-document output cancellation, atomic PNG fallback, render-scale validation). `pdfree-protocol` and `pdfree-automation` exist with their test suites. Remaining after this branch: the `pdfree-cli` crate, the MCP server, and the GUI compatibility surface (Slint MCP is not yet enabled; the Slint pin at `=1.18.1` is still correct). The "baseline prerequisite" section above described the author's working tree on 2026-12-14, not a repository condition; treat it as historical.
+
+### What does not change
+
+The architecture and safety posture are unchanged: automation adapts the `Engine` coordinator and never opens documents independently for mutation; the JSON envelope, stable error codes, exit codes, 1-based pages, and identity formats stand; the MCP server is stdio-only with the same policy flags; GUI IPC stays opt-in, authenticated, and mode-gated; secrets never enter output or logs; verification remains `scripts/check.ps1` on Windows and `bash scripts/check-linux.sh` on Linux.
