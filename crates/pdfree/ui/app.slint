@@ -27,6 +27,8 @@ export struct FormText {
     close: string,
     language: string,
     help: string,
+    help_short: string,
+    help_toggle: string,
     check_form: string,
     check_form_name: string,
     cancel: string,
@@ -66,6 +68,7 @@ export struct FormText {
     delete_selected: string,
     select_for_delete: string,
     clear_selection: string,
+    show_all_fields: string,
     select_all_shown: string,
     apply_confirm: string,
     repeat: string,
@@ -108,6 +111,7 @@ export struct FormText {
     field_prefix: string,
     review_suffix: string,
     review_badge: string,
+    review_queue: string,
     value_for: string,
     password_for: string,
     move_field: string,
@@ -232,6 +236,7 @@ export global Icons {
     out property <string> chevron-down: "M6 9 L12 15 L18 9";
     out property <string> zoom-in: "M5 12 H19 M12 5 V19";
     out property <string> zoom-out: "M5 12 H19";
+    out property <string> help: "M12 3.5 A8.5 8.5 0 1 0 12 20.5 A8.5 8.5 0 1 0 12 3.5 Z M9.6 9.3 Q9.6 6.9 12 6.9 Q14.4 6.9 14.4 9.2 Q14.4 11.1 12.8 12 L12.1 12.5 V14.2 M12 16.6 V17.4";
 }
 
 // Custom lettering: squared PDF capitals, with a folded D and softer
@@ -323,7 +328,7 @@ component ToolButton inherits Rectangle {
     out property <bool> has-focus: fs.has-focus;
     property <color> fg: !root.enabled ? Theme.text-secondary.with-alpha(0.55) : root.tone == 3 || (root.tone == 4 && (touch.has-hover || touch.pressed)) ? Theme.page : root.checked ? Theme.accent : Theme.text-primary;
     property <color> state-fill: !root.enabled ? transparent : root.tone == 3 ? Theme.accent : root.tone == 4 && touch.pressed ? #a92130 : root.tone == 4 && touch.has-hover ? #c42b3a : touch.pressed ? Theme.control-pressed : touch.has-hover ? Theme.control-hover : root.checked || root.tone == 1 ? Theme.accent-soft : root.tone == 2 ? Theme.warning-background : transparent;
-    property <color> state-outline: fs.has-focus || root.checked || root.tone == 1 || root.tone == 3 ? Theme.accent : root.tone == 2 ? Theme.warning : root.outlined && root.enabled ? Theme.action-border : transparent;
+    property <color> state-outline: fs.has-focus || root.checked || root.tone == 1 || root.tone == 3 ? Theme.accent : root.tone == 2 ? Theme.warning : root.outlined ? (root.enabled ? Theme.action-border : Theme.action-border.with-alpha(0.45)) : transparent;
     animate state-fill, state-outline { duration: Theme.quick-motion; easing: ease-out; }
     min-height: 26px;
     min-width: root.compact ? 30px : 0px;
@@ -355,6 +360,8 @@ component ToolButton inherits Rectangle {
             color: root.fg;
             font-size: root.font-size;
             vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
         }
         if root.trailing-icon != "": Rectangle {
             width: 14px;
@@ -375,6 +382,57 @@ component ToolButton inherits Rectangle {
         clicked => { root.clicked(); }
     }
     Tooltip { text: @markdown("\{root.tooltip-text}"); }
+}
+
+// A color choice for new highlights. Checked state is exposed to assistive technology.
+component HighlightSwatch inherits Rectangle {
+    in property <color> swatch;
+    in property <bool> enabled: true;
+    in property <bool> checked: false;
+    in property <string> hint;
+    callback clicked();
+    out property <bool> has-focus: fs.has-focus;
+    // 26px matches the ToolButton minimum hit target.
+    width: 26px; height: 26px;
+    border-radius: 13px;
+    // The swatch is drawn as the color it leaves on the page: 40% opacity over white.
+    background: root.enabled ? root.swatch.mix(#ffffff, 60%) : root.swatch.mix(#ffffff, 80%);
+    // Selected: dark ring and dot, readable on every hue. Hover: a lighter ring.
+    border-width: root.checked ? 2px : 1px;
+    // Fixed dark ink: the theme text color is light in dark and high-contrast themes,
+    // which disappears against the pale swatch fill.
+    border-color: root.checked ? #1b1b1b : touch.has-hover ? Theme.text-secondary : Theme.action-border;
+    if root.checked: Rectangle {
+        width: 8px; height: 8px; border-radius: 4px;
+        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+        background: #1b1b1b;
+    }
+    // Keyboard focus is a separate accent halo outside the swatch.
+    if fs.has-focus: Rectangle {
+        x: -4px; y: -4px; width: parent.width + 8px; height: parent.height + 8px;
+        border-radius: parent.border-radius + 4px;
+        border-width: 2px; border-color: Theme.accent;
+    }
+    accessible-role: button;
+    accessible-label: root.hint;
+    accessible-enabled: root.enabled;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    fs := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if root.enabled && (event.text == " " || event.text == Key.Return) { root.clicked(); return accept; }
+            return reject;
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        clicked => { root.clicked(); }
+    }
+    Tooltip { text: @markdown("\{root.hint}"); }
 }
 
 // A row in a popup menu: icon, label and an optional shortcut hint.
@@ -753,9 +811,6 @@ export component AppWindow inherits Window {
     out property <length> form-browser-heading-height: 24px;
     // Exact height of all rows plus a small end margin.
     in-out property <length> form-browser-content-height: 0px;
-    // The Delete selected and Clear selection strip takes this space above
-    // the list.
-    property <length> form-browser-action-row-height: 40px;
     in-out property <length> form-browser-scroll-y: 0px;
     // Positive scroll offset to restore once, or -1 when unset. Restoring
     // focus after the row window changes makes the ScrollView reveal the
@@ -773,6 +828,11 @@ export component AppWindow inherits Window {
     in-out property <string> form-browser-summary;
     in-out property <int> form-browser-checked: 0;
     in-out property <string> form-browser-delete-label;
+    // The field list collapses to its filtered-empty state; the summary line
+    // becomes a state with a reset action instead of plain caption text.
+    in-out property <bool> form-browser-filtered-empty: false;
+    // The one-line help caption expands to the full keyboard notes on demand.
+    in-out property <bool> form-help-open: false;
     in-out property <int> form-browser-select-all-count: 0;
     in-out property <string> form-browser-select-all-label;
     callback form-browser-select(int, int, int);
@@ -825,6 +885,10 @@ export component AppWindow inherits Window {
     in-out property <string> move-to;
     in-out property <bool> annotation-list-visible: false;
     in-out property <bool> highlight-visible: false;
+    // Palette index of the open highlight, or -1 when it has a custom color.
+    in-out property <int> highlight-current: -1;
+    // Color for new highlights: 0 yellow, 1 green, 2 blue, 3 pink.
+    in-out property <int> highlight-color: 0;
     in-out property <bool> annotation-editable: false;
     in-out property <bool> dirty-document: false;
     in-out property <bool> can-undo: false;
@@ -869,6 +933,8 @@ export component AppWindow inherits Window {
         close: "Close form panel",
         language: "Language",
         help: "Click a field on the page and type. Tab moves to the next field. Ctrl+Shift+C checks the form.",
+        help_short: "Click a field on the page and type.",
+        help_toggle: "Keyboard help",
         check_form: "Check form",
         check_form_name: "Check form for missing or invalid fields",
         cancel: "Cancel",
@@ -905,6 +971,7 @@ export component AppWindow inherits Window {
         duplicate: "Duplicate",
         delete: "Delete",
         delete_this_field: "Delete this field",
+        show_all_fields: "Show all fields",
         apply_confirm: "Apply and confirm",
         repeat: "Copy layout to repeated rows",
         detect_fields: "Detect fields",
@@ -938,6 +1005,7 @@ export component AppWindow inherits Window {
         review_partial_many: "At least ",
         field_prefix: "Form field: ",
         review_suffix: "needs review",
+        review_queue: "Review queue",
         value_for: "Value for ",
         password_for: "Password for ",
         move_field: "Move field ",
@@ -996,7 +1064,7 @@ export component AppWindow inherits Window {
     // Toolbar tiers: wide shows every tool with a label; medium moves Manage pages and
     // Annotations into the More menu; labels are dropped before the default width.
     // Set from the window width in `changed width` (a binding would loop through layout).
-    property <bool> toolbar-wide: true;
+    out property <bool> toolbar-wide: true;
     property <bool> toolbar-labeled: true;
     property <bool> caption-compact: false;
     property <bool> map-wide: true;
@@ -1413,6 +1481,14 @@ export component AppWindow inherits Window {
                     if root.toolbar-wide: ToolButton { text: "Annotations"; icon: Icons.annotations; compact: !root.toolbar-labeled; accessible-label: "Annotations on this page"; enabled: root.ready && !root.file-busy; clicked => { root.action("annotation-list"); } }
                     Rectangle { width: 1px; background: Theme.border; }
                     ToolButton { text: "Highlight"; icon: Icons.highlight; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: "Highlight selection"; enabled: root.can-annotate && root.selection-single-page && root.selection-text != "" && !root.file-busy; clicked => { root.action("annotate-highlight"); } }
+                    if root.toolbar-wide: HorizontalLayout {
+                        // Hug the Highlight button instead of absorbing the toolbar's slack.
+                        horizontal-stretch: 0; spacing: 4px; alignment: center;
+                        HighlightSwatch { swatch: #ffd900; hint: "Highlight color: yellow"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 0; clicked => { root.highlight-color = 0; } }
+                        HighlightSwatch { swatch: #4dff4d; hint: "Highlight color: green"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 1; clicked => { root.highlight-color = 1; } }
+                        HighlightSwatch { swatch: #4d99ff; hint: "Highlight color: blue"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 2; clicked => { root.highlight-color = 2; } }
+                        HighlightSwatch { swatch: #ff66b3; hint: "Highlight color: pink"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 3; clicked => { root.highlight-color = 3; } }
+                    }
                     ToolButton { text: root.note-placement ? "Cancel note" : "Add note"; checkable: true; checked: root.note-placement; icon: root.note-placement ? Icons.close : Icons.add-note; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: root.note-placement ? "Cancel note" : "Add note"; enabled: root.can-annotate && !root.file-busy; clicked => { if root.note-placement { root.action("cancel-note"); } else { root.action("annotate-note"); } } }
                     Rectangle { width: 1px; background: Theme.border; }
                     ToolButton { text: "Undo"; icon: Icons.undo; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } hint: "Undo (Ctrl+Z)"; accessible-label: "Undo"; enabled: root.can-undo && !root.file-busy; clicked => { root.action("undo"); } }
@@ -1547,146 +1623,155 @@ export component AppWindow inherits Window {
                     VerticalLayout {
                         alignment: start;
                         padding: 12px; spacing: 8px;
-                        HorizontalLayout {
-                            Text { text: root.form-text.title; font-size: 20px; font-weight: 700; color: Theme.text-primary; vertical-alignment: center; horizontal-stretch: 1; accessible-role: AccessibleRole.text; }
-                            ToolButton { icon: Icons.close; compact: true; accessible-label: root.form-text.close; enabled: !root.file-busy; clicked => { root.action("form-close"); } }
-                        }
-                        Text { text: root.form-text.help; wrap: word-wrap; color: Theme.text-secondary; font-size: Theme.font-s; }
-                        if root.form-status != "": Text { text: root.form-status; wrap: word-wrap; color: Theme.text-secondary; accessible-live-region: AccessibleLiveness.polite; }
+                        // Everything above the field list lives in measured
+                        // blocks so the list can take the space that remains
+                        // instead of subtracting a guessed constant.
+                        chrome-above := VerticalLayout {
+                            spacing: 8px;
+                            HorizontalLayout {
+                                Text { text: root.form-text.title; font-size: 20px; font-weight: 700; color: Theme.text-primary; vertical-alignment: center; horizontal-stretch: 1; accessible-role: AccessibleRole.text; }
+                                ToolButton { icon: Icons.close; compact: true; accessible-label: root.form-text.close; enabled: !root.file-busy; clicked => { root.action("form-close"); } }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Text { text: root.form-text.help_short; wrap: word-wrap; color: Theme.text-secondary; font-size: Theme.font-s; vertical-alignment: center; horizontal-stretch: 1; }
+                                ToolButton { compact: true; icon: Icons.help; checkable: true; checked: root.form-help-open; accessible-label: root.form-text.help_toggle; clicked => { root.form-help-open = !root.form-help-open; } }
+                            }
+                            if root.form-help-open: Text { text: root.form-text.help; wrap: word-wrap; color: Theme.text-secondary; font-size: Theme.font-s; accessible-role: AccessibleRole.text; accessible-label: root.form-text.help; }
+                            if root.form-status != "": Text { text: root.form-status; wrap: word-wrap; color: Theme.text-secondary; accessible-live-region: AccessibleLiveness.polite; }
 
-                        HorizontalLayout {
-                            spacing: 4px;
-                            Text { text: root.form-text.language; color: Theme.text-secondary; vertical-alignment: center; }
-                            ComboBox {
-                                model: ["English", "Español"];
-                                current-index <=> root.form-locale;
-                                accessible-label: root.form-text.language;
-                                selected(value) => { root.action("form-language"); }
-                            }
-                        }
-                        // F6 creates this short-lived scope so the first control gets focus once.
-                        if root.form-panel-focus > 0: FocusScope {
-                            width: 0px; height: 0px;
-                            init => { root.form-panel-focus = 0; form-search.focus(); }
-                        }
-                        // The review queue keeps its own actions together and
-                        // above the field list, so a new queue is visible at once:
-                        // a caption hint, a batch confirmation, deletion, and its
-                        // own Previous/Next that stay inside the queue.
-                        if root.form-review-count > 0 || root.form-review-partial: VerticalLayout {
-                            spacing: 4px;
-                            Rectangle {
-                                height: 28px; background: Theme.warning-background; border-radius: Theme.radius-s;
-                                Text { x: 8px; width: parent.width - 16px; height: 100%; accessible-live-region: AccessibleLiveness.polite; text: root.form-review-partial ? (root.form-review-count == 1 ? root.form-text.review_partial_one : root.form-review-count > 0 ? root.form-text.review_partial_many + root.form-review-count + root.form-text.review_many : root.form-text.review_partial) : root.form-review-count == 1 ? root.form-text.review_one : root.form-review-count + root.form-text.review_many; color: Theme.warning; font-size: Theme.font-s; font-weight: 600; vertical-alignment: center; overflow: elide; }
-                            }
-                            if root.form-selected && root.form-review-suggestion != "": VerticalLayout {
+                            HorizontalLayout {
                                 spacing: 4px;
-                                Text {
-                                    text: root.form-review-suggestion
-                                        + (root.form-review-signature-empty-required
-                                            && (root.form-value != "" || root.form-review-suggestion-action == "")
-                                            ? " " + root.form-text.review_signature_requires_empty : "");
-                                    wrap: word-wrap; color: Theme.text-primary; font-size: Theme.font-s; font-weight: 600;
+                                Text { text: root.form-text.language; color: Theme.text-secondary; vertical-alignment: center; }
+                                ComboBox {
+                                    model: ["English", "Español"];
+                                    current-index <=> root.form-locale;
+                                    accessible-label: root.form-text.language;
+                                    selected(value) => { root.action("form-language"); }
                                 }
-                                if root.form-review-suggestion-action != ""
-                                    && (!root.form-review-signature-empty-required || root.form-value == ""): ToolButton {
-                                    text: root.form-review-suggestion-action;
-                                    accessible-label: root.form-review-suggestion-action + ". " + root.form-text.review_suggestion_note;
+                            }
+                            // F6 creates this short-lived scope so the first control gets focus once.
+                            if root.form-panel-focus > 0: FocusScope {
+                                width: 0px; height: 0px;
+                                init => { root.form-panel-focus = 0; form-search.focus(); }
+                            }
+                            // The review queue keeps its own actions together and
+                            // above the field list, so a new queue is visible at once:
+                            // a named scope, a batch confirmation, deletion, and its
+                            // own Previous/Next problem that stay inside the queue.
+                            if root.form-review-count > 0 || root.form-review-partial: VerticalLayout {
+                                spacing: 4px;
+                                Text { text: root.form-text.review_queue; font-weight: 700; color: Theme.text-primary; accessible-role: AccessibleRole.text; }
+                                Rectangle {
+                                    height: 28px; background: Theme.warning-background; border-radius: Theme.radius-s;
+                                    Text { x: 8px; width: parent.width - 16px; height: 100%; accessible-live-region: AccessibleLiveness.polite; text: root.form-review-partial ? (root.form-review-count == 1 ? root.form-text.review_partial_one : root.form-review-count > 0 ? root.form-text.review_partial_many + root.form-review-count + root.form-text.review_many : root.form-text.review_partial) : root.form-review-count == 1 ? root.form-text.review_one : root.form-review-count + root.form-text.review_many; color: Theme.warning; font-size: Theme.font-s; font-weight: 600; vertical-alignment: center; overflow: elide; }
+                                }
+                                if root.form-selected && root.form-review-suggestion != "": VerticalLayout {
+                                    spacing: 4px;
+                                    Text {
+                                        text: root.form-review-suggestion
+                                            + (root.form-review-signature-empty-required
+                                                && (root.form-value != "" || root.form-review-suggestion-action == "")
+                                                ? " " + root.form-text.review_signature_requires_empty : "");
+                                        wrap: word-wrap; color: Theme.text-primary; font-size: Theme.font-s; font-weight: 600;
+                                    }
+                                    if root.form-review-suggestion-action != ""
+                                        && (!root.form-review-signature-empty-required || root.form-value == ""): ToolButton {
+                                        text: root.form-review-suggestion-action;
+                                        tone: 3;
+                                        accessible-label: root.form-review-suggestion-action + ". " + root.form-text.review_suggestion_note;
+                                        horizontal-stretch: 1;
+                                        enabled: root.form-authorable && !root.file-busy;
+                                        clicked => { root.action("form-use-suggested"); }
+                                    }
+                                    Text { text: root.form-text.review_suggestion_note; wrap: word-wrap; color: Theme.text-secondary; font-size: Theme.font-s; }
+                                }
+                                if root.form-review-high-count > 0: ToolButton {
+                                    outlined: true;
+                                    text: root.form-review-confirm-label;
+                                    accessible-label: root.form-review-confirm-label;
                                     horizontal-stretch: 1;
-                                    enabled: root.form-authorable && !root.file-busy;
-                                    clicked => { root.action("form-use-suggested"); }
+                                    enabled: !root.file-busy;
+                                    clicked => { root.action("form-confirm-high"); }
                                 }
-                                Text { text: root.form-text.review_suggestion_note; wrap: word-wrap; color: Theme.text-secondary; font-size: Theme.font-s; }
-                            }
-                            if root.form-review-high-count > 0: ToolButton {
-                                text: root.form-review-confirm-label;
-                                accessible-label: root.form-review-confirm-label;
-                                horizontal-stretch: 1;
-                                tone: 1;
-                                enabled: !root.file-busy;
-                                clicked => { root.action("form-confirm-high"); }
-                            }
-                            if root.form-review-count > 0: HorizontalLayout {
-                                spacing: 4px;
-                                ToolButton { text: root.form-text.previous_problem; accessible-label: root.form-text.previous_problem; horizontal-stretch: 1; enabled: !root.file-busy; clicked => { root.action("form-review-previous"); } }
-                                ToolButton { text: root.form-text.next_problem; accessible-label: root.form-text.next_problem; horizontal-stretch: 1; enabled: !root.file-busy; clicked => { root.action("form-review-next"); } }
-                            }
-                            // A partial scan can report no review fields. Keep
-                            // ordinary field navigation in that state.
-                            if root.form-review-count == 0: HorizontalLayout {
-                                spacing: 4px;
-                                ToolButton { text: root.form-text.previous; accessible-label: root.form-text.previous; horizontal-stretch: 1; enabled: !root.file-busy; clicked => { root.action("form-previous"); } }
-                                ToolButton { text: root.form-text.next; accessible-label: root.form-text.next; horizontal-stretch: 1; enabled: !root.file-busy; clicked => { root.action("form-next"); } }
-                            }
-                            if root.form-selected: ToolButton {
-                                text: root.form-text.delete_this_field;
-                                accessible-label: root.form-text.delete_this_field + (root.form-label == "" ? "" : " " + root.form-label);
-                                horizontal-stretch: 1;
-                                tone: 2;
-                                enabled: root.form-authorable && !root.file-busy;
-                                clicked => { root.action("form-delete"); }
+                                if root.form-review-count > 0: HorizontalLayout {
+                                    spacing: 4px;
+                                    ToolButton { outlined: true; text: root.form-text.previous_problem; accessible-label: root.form-text.previous_problem; horizontal-stretch: 1; enabled: !root.file-busy; clicked => { root.action("form-review-previous"); } }
+                                    ToolButton { outlined: true; text: root.form-text.next_problem; accessible-label: root.form-text.next_problem; horizontal-stretch: 1; enabled: !root.file-busy; clicked => { root.action("form-review-next"); } }
+                                }
+                                if root.form-selected: ToolButton {
+                                    text: root.form-text.delete_this_field;
+                                    accessible-label: root.form-text.delete_this_field + (root.form-label == "" ? "" : " " + root.form-label);
+                                    horizontal-stretch: 1;
+                                    tone: 2;
+                                    enabled: root.form-authorable && !root.file-busy;
+                                    clicked => { root.action("form-delete"); }
+                                }
                             }
                         }
                         VerticalLayout {
                             spacing: 4px;
-                            Text { text: root.form-text.fields; font-weight: 700; color: Theme.text-primary; accessible-role: AccessibleRole.text; }
-                            form-search := LineEdit {
-                                accessible-label: root.form-text.field_search;
-                                placeholder-text: root.form-text.field_search_placeholder;
-                                text <=> root.form-browser-query;
-                                // The list rebuilds after a pause, not on
-                                // every keystroke. Escape clears at once.
-                                edited => { root.form-browser-query = self.text; root.action("form-browser-search"); }
-                                key-pressed(event) => {
-                                    if event.text == Key.Escape && root.form-browser-query != "" {
-                                        root.form-browser-query = "";
-                                        root.action("form-browser-refresh");
-                                        return accept;
+                            browser-controls := VerticalLayout {
+                                spacing: 4px;
+                                Text { text: root.form-text.fields; font-weight: 700; color: Theme.text-primary; accessible-role: AccessibleRole.text; }
+                                form-search := LineEdit {
+                                    accessible-label: root.form-text.field_search;
+                                    placeholder-text: root.form-text.field_search_placeholder;
+                                    text <=> root.form-browser-query;
+                                    // The list rebuilds after a pause, not on
+                                    // every keystroke. Escape clears at once.
+                                    edited => { root.form-browser-query = self.text; root.action("form-browser-search"); }
+                                    key-pressed(event) => {
+                                        if event.text == Key.Escape && root.form-browser-query != "" {
+                                            root.form-browser-query = "";
+                                            root.action("form-browser-refresh");
+                                            return accept;
+                                        }
+                                        return reject;
                                     }
-                                    return reject;
                                 }
-                            }
-                            HorizontalLayout {
-                                spacing: 4px;
-                                Text { text: root.form-text.field_filter; color: Theme.text-secondary; vertical-alignment: center; }
-                                ComboBox {
-                                    horizontal-stretch: 1;
-                                    model: [root.form-text.filter_all, root.form-text.filter_empty, root.form-text.filter_review, root.form-text.filter_required];
-                                    current-index <=> root.form-browser-filter;
-                                    accessible-label: root.form-text.field_filter;
-                                    selected(value) => { root.action("form-browser-refresh"); }
+                                HorizontalLayout {
+                                    spacing: 4px;
+                                    Text { text: root.form-text.field_filter; color: Theme.text-secondary; vertical-alignment: center; }
+                                    ComboBox {
+                                        horizontal-stretch: 1;
+                                        model: [root.form-text.filter_all, root.form-text.filter_empty, root.form-text.filter_review, root.form-text.filter_required];
+                                        current-index <=> root.form-browser-filter;
+                                        accessible-label: root.form-text.field_filter;
+                                        selected(value) => { root.action("form-browser-refresh"); }
+                                    }
                                 }
-                            }
-                            HorizontalLayout {
-                                spacing: 4px;
-                                Text { text: root.form-text.field_type; color: Theme.text-secondary; vertical-alignment: center; }
-                                ComboBox {
-                                    horizontal-stretch: 1;
-                                    model: root.form-kind-filter-labels;
-                                    current-index <=> root.form-browser-kind;
-                                    accessible-label: root.form-text.field_type;
-                                    selected(value) => { root.action("form-browser-refresh"); }
+                                HorizontalLayout {
+                                    spacing: 4px;
+                                    Text { text: root.form-text.field_type; color: Theme.text-secondary; vertical-alignment: center; }
+                                    ComboBox {
+                                        horizontal-stretch: 1;
+                                        model: root.form-kind-filter-labels;
+                                        current-index <=> root.form-browser-kind;
+                                        accessible-label: root.form-text.field_type;
+                                        selected(value) => { root.action("form-browser-refresh"); }
+                                    }
                                 }
-                            }
-                            HorizontalLayout {
-                                spacing: 4px;
-                                Text { text: root.form-text.group_by; color: Theme.text-secondary; vertical-alignment: center; }
-                                ComboBox {
-                                    horizontal-stretch: 1;
-                                    model: [root.form-text.group_page, root.form-text.group_section];
-                                    current-index <=> root.form-browser-group;
-                                    accessible-label: root.form-text.group_by;
-                                    selected(value) => { root.action("form-browser-refresh"); }
+                                HorizontalLayout {
+                                    spacing: 4px;
+                                    Text { text: root.form-text.group_by; color: Theme.text-secondary; vertical-alignment: center; }
+                                    ComboBox {
+                                        horizontal-stretch: 1;
+                                        model: [root.form-text.group_page, root.form-text.group_section];
+                                        current-index <=> root.form-browser-group;
+                                        accessible-label: root.form-text.group_by;
+                                        selected(value) => { root.action("form-browser-refresh"); }
+                                    }
                                 }
-                            }
-                            if root.form-browser-select-all-count > 0: HorizontalLayout {
-                                spacing: 4px;
-                                ToolButton { text: root.form-browser-select-all-label; accessible-label: root.form-browser-select-all-label; horizontal-stretch: 1; enabled: !root.file-busy; clicked => { root.action("form-browser-select-all"); } }
-                            }
-                            if root.form-browser-checked > 0: HorizontalLayout {
-                                spacing: 4px;
-                                ToolButton { text: root.form-browser-delete-label; accessible-label: root.form-browser-delete-label; accessible-live-region: AccessibleLiveness.polite; horizontal-stretch: 1; tone: 2; enabled: !root.file-busy; clicked => { root.action("form-delete-selected"); } }
-                                ToolButton { text: root.form-text.clear_selection; accessible-label: root.form-text.clear_selection; horizontal-stretch: 1; enabled: !root.file-busy; clicked => { root.action("form-browser-clear-selection"); } }
+                                if root.form-browser-select-all-count > 0: HorizontalLayout {
+                                    spacing: 4px;
+                                    ToolButton { outlined: true; text: root.form-browser-select-all-label; accessible-label: root.form-browser-select-all-label; horizontal-stretch: 1; enabled: !root.file-busy; clicked => { root.action("form-browser-select-all"); } }
+                                }
+                                if root.form-browser-checked > 0: HorizontalLayout {
+                                    spacing: 4px;
+                                    ToolButton { outlined: true; text: root.form-browser-delete-label; accessible-label: root.form-browser-delete-label; accessible-live-region: AccessibleLiveness.polite; horizontal-stretch: 1; tone: 2; enabled: !root.file-busy; clicked => { root.action("form-delete-selected"); } }
+                                    ToolButton { outlined: true; text: root.form-text.clear_selection; accessible-label: root.form-text.clear_selection; horizontal-stretch: 1; enabled: !root.file-busy; clicked => { root.action("form-browser-clear-selection"); } }
+                                }
                             }
                             if root.form-browser-rows.length > 0: ScrollView {
                                 width: 100%;
@@ -1719,12 +1804,20 @@ export component AppWindow inherits Window {
                                 opacity: root.file-busy ? 0.55 : 1.0;
                                 // The list creates only the rows that fit in
                                 // this viewport. A short list keeps its natural
-                                // height. A large catalog fills the panel height
-                                // that remains below the controls above it.
-                                // The reserve covers the title, help, status,
-                                // filters, and the review queue when it shows.
+                                // height. A large catalog takes the panel height
+                                // left after the chrome above it, the controls
+                                // and summary around it. The measured blocks
+                                // already account for every conditional strip,
+                                // so the small reserve only covers the panel
+                                // padding and the layout gaps around the
+                                // sections below. Preferred heights are
+                                // intrinsic, so reading them cannot loop back
+                                // through this list's own height.
                                 height: Math.min(
-                                    Math.max(120.0, form-scroll.height / 1px - (root.form-review-count > 0 || root.form-review-partial ? 590.0 : 410.0) - (root.form-browser-select-all-count > 0 ? root.form-browser-action-row-height / 1px : 0.0) - (root.form-browser-checked > 0 ? root.form-browser-action-row-height / 1px : 0.0)),
+                                    Math.max(
+                                        (form-scroll.height - chrome-above.preferred-height - browser-controls.preferred-height - browser-footer.preferred-height) / 1px - 40.0,
+                                        (root.form-browser-heading-height + 2 * root.form-browser-row-height) / 1px + 8.0
+                                    ),
                                     root.form-browser-content-height / 1px + 8.0
                                 ) * 1px;
                                 browser-viewport := Rectangle {
@@ -1746,13 +1839,13 @@ export component AppWindow inherits Window {
                                         accessible-role: AccessibleRole.text;
                                     }
                                     if row.kind == 1: Text {
-                                        x: 32px; y: 4px; width: parent.width - min(120px, parent.width * 0.42) - 48px; height: 18px;
+                                        x: 32px; y: 4px; width: parent.width - min(96px, parent.width * 0.30) - 48px; height: 18px;
                                         text: row.title; color: Theme.text-primary; font-size: Theme.font-s; font-weight: 600;
                                         overflow: elide;
                                     }
                                     if row.kind == 1: Text {
-                                        x: parent.width - min(120px, parent.width * 0.42) - 10px; y: 4px;
-                                        width: min(120px, parent.width * 0.42); height: 18px;
+                                        x: parent.width - min(96px, parent.width * 0.30) - 10px; y: 4px;
+                                        width: min(96px, parent.width * 0.30); height: 18px;
                                         text: row.value;
                                         color: row.blank ? Theme.warning : Theme.text-secondary;
                                         font-size: Theme.font-s;
@@ -1812,7 +1905,7 @@ export component AppWindow inherits Window {
                                     // Checking a row marks it for batch deletion without
                                     // changing the row that is open in the editor.
                                     if row.kind == 1 && row.deletable: CheckBox {
-                                        x: 6px; y: 12px; width: 22px; height: 22px;
+                                        x: 6px; y: 11px; width: 24px; height: 24px;
                                         checked: row.checked;
                                         enabled: !root.file-busy;
                                         accessible-label: root.form-text.select_for_delete + " " + row.title + ". " + row.detail;
@@ -1828,15 +1921,29 @@ export component AppWindow inherits Window {
                                     }
                                 }
                             }
-                            Text {
-                                text: root.form-browser-summary;
-                                wrap: word-wrap; color: Theme.text-secondary; font-size: Theme.font-s;
-                                accessible-role: AccessibleRole.text;
-                                accessible-live-region: AccessibleLiveness.polite;
-                            }
-                            if root.form-browser-rows.length > 0: Text {
-                                text: root.form-text.fields_zoom_hint;
-                                wrap: word-wrap; color: Theme.text-secondary; font-size: Theme.font-s;
+                            browser-footer := VerticalLayout {
+                                spacing: 4px;
+                                if root.form-browser-filtered-empty: HorizontalLayout {
+                                    spacing: 8px;
+                                    Text {
+                                        text: root.form-browser-summary;
+                                        wrap: word-wrap; color: Theme.text-primary; font-size: Theme.font-m;
+                                        vertical-alignment: center; horizontal-stretch: 1;
+                                        accessible-role: AccessibleRole.text;
+                                        accessible-live-region: AccessibleLiveness.polite;
+                                    }
+                                    ToolButton { outlined: true; text: root.form-text.show_all_fields; accessible-label: root.form-text.show_all_fields; enabled: !root.file-busy; clicked => { root.form-browser-query = ""; root.form-browser-filter = 0; root.form-browser-kind = 0; root.form-browser-scroll-y = 0px; root.action("form-browser-refresh"); root.form-panel-focus = 1; } }
+                                }
+                                if !root.form-browser-filtered-empty: Text {
+                                    text: root.form-browser-summary;
+                                    wrap: word-wrap; color: Theme.text-secondary; font-size: Theme.font-s;
+                                    accessible-role: AccessibleRole.text;
+                                    accessible-live-region: AccessibleLiveness.polite;
+                                }
+                                if root.form-browser-rows.length > 0: Text {
+                                    text: root.form-text.fields_zoom_hint;
+                                    wrap: word-wrap; color: Theme.text-secondary; font-size: Theme.font-s;
+                                }
                             }
                         }
                         // A multi-select list needs its option checkboxes near the
@@ -1917,11 +2024,11 @@ export component AppWindow inherits Window {
                         }
                         HorizontalLayout {
                             spacing: 4px;
-                            ToolButton { text: root.form-text.check_form; accessible-label: root.form-text.check_form_name; horizontal-stretch: 1; enabled: !root.file-busy && !root.form-checking && root.form-check-action == ""; clicked => { root.action("form-check"); } }
+                            ToolButton { outlined: true; text: root.form-text.check_form; accessible-label: root.form-text.check_form_name; horizontal-stretch: 1; enabled: !root.file-busy && !root.form-checking && root.form-check-action == ""; clicked => { root.action("form-check"); } }
                             // The check holds a save, print, or sign request. Cancel
                             // releases it, during the page scan or after the issues
                             // are shown, without running the request.
-                            if root.form-check-action != "": ToolButton { text: root.form-text.cancel; accessible-label: root.form-text.cancel_name; clicked => { root.action("form-check-cancel"); } }
+                            if root.form-check-action != "": ToolButton { outlined: true; text: root.form-text.cancel; accessible-label: root.form-text.cancel_name; clicked => { root.action("form-check-cancel"); } }
                         }
                         if root.form-check-summary != "": Text { text: root.form-check-summary; wrap: word-wrap; color: Theme.text-secondary; font-size: Theme.font-s; accessible-live-region: AccessibleLiveness.polite; }
                         if root.form-issues.length > 0: VerticalLayout {
@@ -3145,10 +3252,10 @@ export component AppWindow inherits Window {
                 Text { text: root.annotation-editable ? "Choose a color or delete this highlight." : "This highlight is read-only."; wrap: word-wrap; color: Theme.text-secondary; }
                 HorizontalLayout {
                     spacing: 8px;
-                    ToolButton { text: "Yellow"; enabled: root.annotation-editable && !root.file-busy; clicked => { root.action("highlight-yellow"); } }
-                    ToolButton { text: "Green"; enabled: root.annotation-editable && !root.file-busy; clicked => { root.action("highlight-green"); } }
-                    ToolButton { text: "Blue"; enabled: root.annotation-editable && !root.file-busy; clicked => { root.action("highlight-blue"); } }
-                    ToolButton { text: "Pink"; enabled: root.annotation-editable && !root.file-busy; clicked => { root.action("highlight-pink"); } }
+                    HighlightSwatch { swatch: #ffd900; hint: "Highlight color: yellow"; enabled: root.annotation-editable && !root.file-busy; checked: root.highlight-current == 0; clicked => { root.action("highlight-yellow"); } }
+                    HighlightSwatch { swatch: #4dff4d; hint: "Highlight color: green"; enabled: root.annotation-editable && !root.file-busy; checked: root.highlight-current == 1; clicked => { root.action("highlight-green"); } }
+                    HighlightSwatch { swatch: #4d99ff; hint: "Highlight color: blue"; enabled: root.annotation-editable && !root.file-busy; checked: root.highlight-current == 2; clicked => { root.action("highlight-blue"); } }
+                    HighlightSwatch { swatch: #ff66b3; hint: "Highlight color: pink"; enabled: root.annotation-editable && !root.file-busy; checked: root.highlight-current == 3; clicked => { root.action("highlight-pink"); } }
                 }
                 if root.file-message != "": Text { text: root.file-message; wrap: word-wrap; color: Theme.warning; font-size: 12px; }
                 HorizontalLayout {

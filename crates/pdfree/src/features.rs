@@ -65,11 +65,12 @@ impl ReaderTools {
         ui.set_page_text_body(body.into());
     }
 
-    pub fn selected_highlight(&self) -> Option<viewer_core::Annotation> {
+    pub fn selected_highlight(&self, rgb: [f32; 3]) -> Option<viewer_core::Annotation> {
         (self.selections.len() <= 1 && !self.selection.rects.is_empty()).then(|| {
             viewer_core::Annotation::Highlight {
                 page: self.selection_page,
                 rects: self.selection.rects.clone(),
+                rgb,
             }
         })
     }

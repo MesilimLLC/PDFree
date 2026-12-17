@@ -76,6 +76,7 @@ fn edits() -> Vec<Annotation> {
                 right: 220.,
                 bottom: 60.,
             }],
+            rgb: viewer_core::HIGHLIGHT_DEFAULT_RGB,
         },
         Annotation::Note {
             page: 0,

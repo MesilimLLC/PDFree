@@ -2,11 +2,15 @@
 use crate::TextRect;
 use std::{collections::VecDeque, sync::Arc};
 
+/// Default highlight color, used when a color is not chosen explicitly.
+pub const HIGHLIGHT_DEFAULT_RGB: [f32; 3] = [1.0, 0.85, 0.0];
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Annotation {
     Highlight {
         page: usize,
         rects: Vec<TextRect>,
+        rgb: [f32; 3],
     },
     Note {
         page: usize,
@@ -24,7 +28,13 @@ impl Annotation {
     }
     pub fn validate(&self) -> Result<(), String> {
         match self {
-            Self::Highlight { rects, .. } => {
+            Self::Highlight { rects, rgb, .. } => {
+                if rgb
+                    .iter()
+                    .any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))
+                {
+                    return Err("Highlight color is invalid.".into());
+                }
                 if rects.is_empty()
                     || rects.len() > 1_000
                     || rects.iter().any(|r| {

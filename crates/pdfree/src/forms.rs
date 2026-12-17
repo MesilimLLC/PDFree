@@ -120,6 +120,12 @@ fn browser_row_height(ui: &AppWindow, kind: i32) -> f32 {
     }
 }
 
+/// The floor used by the browser list layout: one heading, two field rows,
+/// and the same end margin the row model leaves after the last row.
+fn browser_min_visible_height(ui: &AppWindow) -> f32 {
+    ui.get_form_browser_heading_height() + 2. * ui.get_form_browser_row_height() + BROWSER_END_SPACE
+}
+
 /// Keep only the rows near the viewport. Each row keeps its own top and height,
 /// so compact headings do not change the scroll position of the fields.
 pub(crate) fn update_browser_window(ui: &AppWindow) {
@@ -1189,6 +1195,7 @@ impl State {
         ui.set_form_browser_select_all_count(0);
         ui.set_form_browser_select_all_label("".into());
         ui.set_form_browser_summary("".into());
+        ui.set_form_browser_filtered_empty(false);
         ui.set_can_form(false);
         ui.set_has_form(false);
         ui.set_can_edit_forms(false);
@@ -1504,14 +1511,8 @@ impl State {
         let copy = crate::i18n::text(locale);
         let all: Vec<FormField> = self.forms.browser.values().cloned().collect();
         let total = all.len();
-        let mut kind_counts = [0usize; FieldKind::ALL.len()];
-        for field in &all {
-            kind_counts[kind_index(field.spec.kind) as usize] += 1;
-        }
-        ui.set_form_kind_filter_labels(ModelRc::new(VecModel::from(
-            crate::i18n::kind_filter_labels(&copy, &kind_counts),
-        )));
-        let query = fold_text(ui.get_form_browser_query().trim());
+        let query_text = ui.get_form_browser_query().trim().to_string();
+        let query = fold_text(&query_text);
         let filter = ui.get_form_browser_filter();
         let answered_radio = if filter == 1 {
             answered_radio_groups(&all)
@@ -1525,10 +1526,13 @@ impl State {
                 .map(|(section, _)| section.to_string())
                 .unwrap_or_default()
         };
-        let mut shown = all
-            .into_iter()
-            .enumerate()
-            .filter(|(_, field)| {
+        // Type counts describe the rows available before the Type choice itself
+        // narrows them. They follow the search text and Show filter so the
+        // ComboBox cannot claim matches that the current list cannot show.
+        let mut kind_counts = [0usize; FieldKind::ALL.len()];
+        let mut before_kind = Vec::new();
+        for (index, field) in all.into_iter().enumerate() {
+            let matches_before_kind = {
                 let spec = &field.spec;
                 let label = field_label(&spec.label, &spec.name, copy.field_fallback.as_str());
                 let section = section_of(spec);
@@ -1537,14 +1541,24 @@ impl State {
                     || fold_text(&spec.name).contains(&query)
                     || fold_text(&section).contains(&query);
                 let matches_filter = match filter {
-                    1 => blank_for_empty_filter(field, &answered_radio),
+                    1 => blank_for_empty_filter(&field, &answered_radio),
                     2 => spec.review,
                     3 => spec.required,
                     _ => true,
                 };
-                let matches_kind = kind_matches_filter(spec.kind, kind_filter);
-                matches_query && matches_filter && matches_kind
-            })
+                matches_query && matches_filter
+            };
+            if matches_before_kind {
+                kind_counts[kind_index(field.spec.kind) as usize] += 1;
+                before_kind.push((index, field));
+            }
+        }
+        ui.set_form_kind_filter_labels(ModelRc::new(VecModel::from(
+            crate::i18n::kind_filter_labels(&copy, &kind_counts),
+        )));
+        let mut shown = before_kind
+            .into_iter()
+            .filter(|(_, field)| kind_matches_filter(field.spec.kind, kind_filter))
             .collect::<Vec<_>>();
         if group == 1 {
             shown.sort_by(|(_, a), (_, b)| {
@@ -1657,15 +1671,53 @@ impl State {
             });
             top += field_height;
         }
+        let empty_summary = || {
+            let mut constraints = Vec::new();
+            if !query_text.is_empty() {
+                constraints.push(format!("{} “{query_text}”", copy.field_search));
+            }
+            let filter_label = match filter {
+                1 => Some(copy.filter_empty.to_string()),
+                2 => Some(copy.filter_review.to_string()),
+                3 => Some(copy.filter_required.to_string()),
+                _ => None,
+            };
+            if let Some(label) = filter_label {
+                constraints.push(format!("{} “{label}”", copy.field_filter));
+            }
+            let type_label = if kind_filter == KIND_FILTER_SIGNATURES {
+                Some(copy.types_signatures.to_string())
+            } else if kind_filter > 0 {
+                FieldKind::ALL
+                    .get(kind_filter as usize - 1)
+                    .map(|kind| crate::i18n::kind_label(locale, *kind).to_string())
+            } else {
+                None
+            };
+            if let Some(label) = type_label {
+                constraints.push(format!("{} “{label}”", copy.field_type));
+            }
+            if constraints.is_empty() {
+                copy.fields_empty.to_string()
+            } else {
+                format!("{} {}", copy.fields_empty, constraints.join(" · "))
+            }
+        };
         let summary = if total == 0 && !self.forms.browser_loaded {
             copy.fields_loading.to_string()
         } else if total == 0 {
             copy.fields_none.to_string()
         } else if shown.is_empty() {
-            if self.forms.browser_loaded {
-                copy.fields_empty.to_string()
+            let empty = empty_summary();
+            if !self.forms.browser_loaded {
+                format!("{} · {}", empty, copy.fields_loading)
+            } else if self.forms.browser_partial {
+                format!(
+                    "{empty} {}",
+                    crate::i18n::status(locale, "The field list may be incomplete.")
+                )
             } else {
-                format!("{} · {}", copy.fields_empty, copy.fields_loading)
+                empty
             }
         } else {
             let word = field_word(&copy, total);
@@ -1722,6 +1774,12 @@ impl State {
             }
         }
         ui.set_form_browser_summary(summary.into());
+        ui.set_form_browser_filtered_empty(
+            self.forms.browser_loaded
+                && !self.forms.browser_partial
+                && total > 0
+                && shown.is_empty(),
+        );
         let checked = self.forms.browser_checked.len();
         ui.set_form_browser_checked(checked as i32);
         ui.set_form_browser_delete_label(
@@ -1778,7 +1836,7 @@ impl State {
                 reveal_browser_row(ui, index as i32);
                 // At the minimum list height the action row cannot change the
                 // height, so no deferred reveal can consume the target.
-                if ui.get_form_browser_visible_height() > 120.0 {
+                if ui.get_form_browser_visible_height() > browser_min_visible_height(ui) {
                     ui.set_form_browser_reveal_target(index as i32);
                 } else {
                     ui.set_form_browser_reveal_target(-1);
@@ -3162,6 +3220,7 @@ impl State {
                     ui.set_form_browser_window_first(-1);
                     ui.set_form_browser_window_last(-1);
                     ui.set_form_browser_summary("".into());
+                    ui.set_form_browser_filtered_empty(false);
                 }
             }
             "form-new" => {
