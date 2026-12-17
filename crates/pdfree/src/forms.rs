@@ -3104,7 +3104,12 @@ impl State {
                     ui.set_signature_visible(true);
                 }
             }
-            "form-sign-reset" => self.signature_reset(ui),
+            "form-sign-reset" => {
+                self.forms.signature_pad.clear();
+                self.forms.signature_image = None;
+                ui.set_signature_text("".into());
+                self.signature_render(ui);
+            }
             "form-sign-font" => {
                 let next =
                     (ui.get_signature_font() + 1) % viewer_core::SignatureFont::ALL.len() as i32;
@@ -4126,7 +4131,8 @@ impl State {
         }
     }
     fn signature_reset(&mut self, ui: &AppWindow) {
-        self.forms.signature_pad.clear();
+        self.forms.signature_pad.reset();
+        ui.set_signature_has_strokes(false);
         self.forms.signature_image = None;
         ui.set_signature_text("".into());
         ui.set_signature_preview(slint::Image::default());
@@ -4261,6 +4267,7 @@ impl State {
     fn signature_render(&mut self, ui: &AppWindow) {
         ui.set_signature_can_undo(self.forms.signature_pad.can_undo());
         ui.set_signature_can_redo(self.forms.signature_pad.can_redo());
+        ui.set_signature_has_strokes(!self.forms.signature_pad.strokes().is_empty());
         let mut pixels = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(420, 140);
         for pixel in pixels.make_mut_slice() {
             *pixel = slint::Rgba8Pixel {

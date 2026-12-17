@@ -395,13 +395,15 @@ component HighlightSwatch inherits Rectangle {
     in property <bool> enabled: true;
     in property <bool> checked: false;
     in property <string> hint;
+    // Percent opacity the highlight will have, so the swatch previews it.
+    in property <int> fill-percent: 40;
     callback clicked();
     out property <bool> has-focus: fs.has-focus;
     // 26px matches the ToolButton minimum hit target.
     width: 26px; height: 26px;
     border-radius: 13px;
-    // The swatch is drawn as the color it leaves on the page: 40% opacity over white.
-    background: root.enabled ? root.swatch.mix(#ffffff, 60%) : root.swatch.mix(#ffffff, 80%);
+    // The swatch is drawn as the color it leaves on the page: the chosen opacity over white.
+    background: root.enabled ? root.swatch.mix(#ffffff, 100% - root.fill-percent * 1%) : root.swatch.mix(#ffffff, 80%);
     // Selected: dark ring and dot, readable on every hue. Hover: a lighter ring.
     border-width: root.checked ? 2px : 1px;
     // Fixed dark ink: the theme text color is light in dark and high-contrast themes,
@@ -868,6 +870,7 @@ export component AppWindow inherits Window {
     in-out property <image> signature-preview;
     in-out property <bool> signature-can-undo: false;
     in-out property <bool> signature-can-redo: false;
+    in-out property <bool> signature-has-strokes: false;
     callback signature-pointer(float,float,int);
     in-out property <bool> digital-visible: false;
     in-out property <bool> digital-signing: false;
@@ -1498,12 +1501,12 @@ export component AppWindow inherits Window {
                     if root.toolbar-wide: HorizontalLayout {
                         // Hug the Highlight button instead of absorbing the toolbar's slack.
                         horizontal-stretch: 0; spacing: 4px; alignment: center;
-                        HighlightSwatch { swatch: #ffd900; hint: "Highlight color: yellow"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 0; clicked => { root.highlight-color = 0; } }
-                        HighlightSwatch { swatch: #4dff4d; hint: "Highlight color: green"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 1; clicked => { root.highlight-color = 1; } }
-                        HighlightSwatch { swatch: #4d99ff; hint: "Highlight color: blue"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 2; clicked => { root.highlight-color = 2; } }
-                        HighlightSwatch { swatch: #ff66b3; hint: "Highlight color: pink"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 3; clicked => { root.highlight-color = 3; } }
-                        ToolButton { text: ["25%", "40%", "60%", "100%"][root.highlight-opacity]; hover-hint(value) => { root.tool-hint = value; } hint: "Highlight opacity: " + ["25%", "40%", "60%", "100%"][root.highlight-opacity] + " (click to change)"; accessible-label: "Highlight opacity " + ["25%", "40%", "60%", "100%"][root.highlight-opacity]; enabled: root.can-annotate && !root.file-busy; clicked => { root.highlight-opacity = Math.mod(root.highlight-opacity + 1, 4); } }
+                        HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #ffd900; hint: "Highlight color: yellow"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 0; clicked => { root.highlight-color = 0; } }
+                        HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #4dff4d; hint: "Highlight color: green"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 1; clicked => { root.highlight-color = 1; } }
+                        HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #4d99ff; hint: "Highlight color: blue"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 2; clicked => { root.highlight-color = 2; } }
+                        HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #ff66b3; hint: "Highlight color: pink"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 3; clicked => { root.highlight-color = 3; } }
                     }
+                    ToolButton { text: root.toolbar-labeled ? "Opacity " + ["25%", "40%", "60%", "100%"][root.highlight-opacity] : ["25%", "40%", "60%", "100%"][root.highlight-opacity]; hover-hint(value) => { root.tool-hint = value; } hint: "Highlight opacity: " + ["25%", "40%", "60%", "100%"][root.highlight-opacity] + " (click to change)"; accessible-label: "Highlight opacity " + ["25%", "40%", "60%", "100%"][root.highlight-opacity]; enabled: root.can-annotate && !root.file-busy; clicked => { root.highlight-opacity = Math.mod(root.highlight-opacity + 1, 4); } }
                     ToolButton { text: root.note-placement ? "Cancel note" : "Add note"; checkable: true; checked: root.note-placement; icon: root.note-placement ? Icons.close : Icons.add-note; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: root.note-placement ? "Cancel note" : "Add note"; enabled: root.can-annotate && !root.file-busy; clicked => { if root.note-placement { root.action("cancel-note"); } else { root.action("annotate-note"); } } }
                     Rectangle { width: 1px; background: Theme.border; }
                     ToolButton { text: "Undo"; icon: Icons.undo; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } hint: "Undo (Ctrl+Z)"; accessible-label: "Undo"; enabled: root.can-undo && !root.file-busy; clicked => { root.action("undo"); } }
@@ -2618,7 +2621,7 @@ export component AppWindow inherits Window {
                                 return reject;
                             }
                         }
-                        Text { visible: !small-search.small; text: root.search-status; color: Theme.text-secondary; vertical-alignment: center; }
+                        Text { visible: !small-search.small; horizontal-stretch: 1; min-width: 0px; overflow: elide; text: root.search-status; color: Theme.text-secondary; vertical-alignment: center; }
                         ToolButton { text: "Previous"; icon: Icons.chevron-left; compact: small-search.small; accessible-label: "Previous match"; clicked => { root.action("search-previous"); } }
                         ToolButton { text: "Next"; icon: Icons.chevron-right; compact: small-search.small; accessible-label: "Next match"; clicked => { root.action("search-next"); } }
                         ToolButton { icon: Icons.close; compact: true; accessible-label: "Close search"; clicked => { root.action("search-close"); } }
@@ -3267,12 +3270,12 @@ export component AppWindow inherits Window {
                 Text { text: root.annotation-editable ? "Choose a color or delete this highlight." : "This highlight is read-only."; wrap: word-wrap; color: Theme.text-secondary; }
                 HorizontalLayout {
                     spacing: 8px;
-                    HighlightSwatch { swatch: #ffd900; hint: "Highlight color: yellow"; enabled: root.annotation-editable && !root.file-busy; checked: root.highlight-current == 0; clicked => { root.action("highlight-yellow"); } }
-                    HighlightSwatch { swatch: #4dff4d; hint: "Highlight color: green"; enabled: root.annotation-editable && !root.file-busy; checked: root.highlight-current == 1; clicked => { root.action("highlight-green"); } }
-                    HighlightSwatch { swatch: #4d99ff; hint: "Highlight color: blue"; enabled: root.annotation-editable && !root.file-busy; checked: root.highlight-current == 2; clicked => { root.action("highlight-blue"); } }
-                    HighlightSwatch { swatch: #ff66b3; hint: "Highlight color: pink"; enabled: root.annotation-editable && !root.file-busy; checked: root.highlight-current == 3; clicked => { root.action("highlight-pink"); } }
+                    HighlightSwatch { fill-percent: root.highlight-current-opacity; swatch: #ffd900; hint: "Highlight color: yellow"; enabled: root.annotation-editable && !root.file-busy; checked: root.highlight-current == 0; clicked => { root.action("highlight-yellow"); } }
+                    HighlightSwatch { fill-percent: root.highlight-current-opacity; swatch: #4dff4d; hint: "Highlight color: green"; enabled: root.annotation-editable && !root.file-busy; checked: root.highlight-current == 1; clicked => { root.action("highlight-green"); } }
+                    HighlightSwatch { fill-percent: root.highlight-current-opacity; swatch: #4d99ff; hint: "Highlight color: blue"; enabled: root.annotation-editable && !root.file-busy; checked: root.highlight-current == 2; clicked => { root.action("highlight-blue"); } }
+                    HighlightSwatch { fill-percent: root.highlight-current-opacity; swatch: #ff66b3; hint: "Highlight color: pink"; enabled: root.annotation-editable && !root.file-busy; checked: root.highlight-current == 3; clicked => { root.action("highlight-pink"); } }
                 }
-                Text { text: "Opacity " + root.highlight-current-opacity + "%"; color: Theme.text-secondary; font-size: 12px; }
+                Text { text: "Opacity " + root.highlight-current-opacity + "% (fixed once placed)"; color: Theme.text-secondary; font-size: 12px; }
                 if root.file-message != "": Text { text: root.file-message; wrap: word-wrap; color: Theme.warning; font-size: 12px; }
                 HorizontalLayout {
                     alignment: end; spacing: 8px;
@@ -3327,6 +3330,13 @@ export component AppWindow inherits Window {
                     width: 420px; height: 140px; background: Theme.page; border-width: 1px; border-color: Theme.border;
                     if root.signature-mode==0: Text { width: 100%; height: 100%; text: root.signature-text; font-family: root.signature-fonts[root.signature-font]; font-size: 48px; color: #0c2450; horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
                     if root.signature-mode!=0: Image { width: 100%; height: 100%; source: root.signature-preview; image-fit: contain; }
+                    if root.signature-mode==1 && !root.signature-has-strokes: Rectangle {
+                        y: parent.height * 0.7; width: parent.width - 40px; x: 20px; height: 1px; background: Theme.border;
+                    }
+                    if root.signature-mode==1 && !root.signature-has-strokes: Text {
+                        width: 100%; height: 100%; text: "Draw your signature here"; color: Theme.text-secondary; font-size: 12px;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
                     if root.signature-mode==1: TouchArea {
                         mouse-cursor: crosshair;
                         pointer-event(event) => { if event.button==PointerEventButton.left {if event.kind==PointerEventKind.down {root.signature-pointer(self.mouse-x/self.width,self.mouse-y/self.height,0);} if event.kind==PointerEventKind.up {root.signature-pointer(self.mouse-x/self.width,self.mouse-y/self.height,2);}} }
@@ -3336,7 +3346,7 @@ export component AppWindow inherits Window {
                 Text { text: root.form-status; wrap: word-wrap; color: Theme.warning; font-size: 12px; }
                 HorizontalLayout {
                     ToolButton { text: "Clear"; accessible-label: "Clear signature"; enabled: !root.file-busy; clicked => {root.action("form-sign-reset");} }
-                    if root.signature-mode==0: ToolButton { text: "Font: " + root.signature-fonts[root.signature-font]; accessible-label: "Change signature font, now " + root.signature-fonts[root.signature-font]; enabled: !root.file-busy; clicked => {root.action("form-sign-font");} }
+                    if root.signature-mode==0: ComboBox { model: root.signature-fonts; current-index <=> root.signature-font; enabled: !root.file-busy; accessible-label: "Signature font"; }
                     if root.signature-mode==1: ToolButton { text: "Undo"; accessible-label: "Undo last stroke"; enabled: !root.file-busy && root.signature-can-undo; clicked => {root.action("form-sign-undo");} }
                     if root.signature-mode==1: ToolButton { text: "Redo"; accessible-label: "Redo stroke"; enabled: !root.file-busy && root.signature-can-redo; clicked => {root.action("form-sign-redo");} }
                     Rectangle { horizontal-stretch: 1; }
