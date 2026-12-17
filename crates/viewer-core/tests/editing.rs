@@ -1,4 +1,4 @@
-use viewer_core::{Annotation, EditHistory, TextRect, validate_pdf_name};
+use viewer_core::{Annotation, EditHistory, HIGHLIGHT_DEFAULT_RGB, TextRect, validate_pdf_name};
 
 fn note(text: &str) -> Annotation {
     Annotation::Note {
@@ -40,7 +40,8 @@ fn history_limits_and_invalid_annotations_do_not_corrupt_the_current_state() {
                     top: 0.0,
                     right: 10.0,
                     bottom: 10.0
-                }]
+                }],
+                rgb: HIGHLIGHT_DEFAULT_RGB,
             }])
             .is_err()
     );

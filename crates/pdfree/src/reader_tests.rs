@@ -2595,7 +2595,13 @@ fn reader_flows_use_real_native_text_pointer_events_and_a_mock_clipboard() {
         .borrow_mut()
         .select_text(&ui, 0, from.left * scale, from.top * scale, 2);
     assert_eq!(ui.get_selection_text(), forward);
-    assert!(state.borrow().tools.selected_highlight().is_none());
+    assert!(
+        state
+            .borrow()
+            .tools
+            .selected_highlight(viewer_core::HIGHLIGHT_DEFAULT_RGB)
+            .is_none()
+    );
     crate::capture::snapshot(&ui, "navigation-cross-page-selection").unwrap();
     // Dispatch a captured drag across the two facing pages, rather than bypassing TouchArea.
     state.borrow_mut().action(&ui, "view-facing");

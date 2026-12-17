@@ -353,6 +353,41 @@ component ToolButton inherits Rectangle {
     Tooltip { text: @markdown("\{root.tooltip-text}"); }
 }
 
+// A color choice for new highlights. Checked state is exposed to assistive technology.
+component HighlightSwatch inherits Rectangle {
+    in property <color> swatch;
+    in property <bool> enabled: true;
+    in property <bool> checked: false;
+    in property <string> hint;
+    callback clicked();
+    out property <bool> has-focus: fs.has-focus;
+    width: 22px; height: 22px;
+    border-radius: 11px;
+    border-width: fs.has-focus || root.checked ? 2px : 1px;
+    border-color: fs.has-focus || root.checked ? Theme.accent : Theme.action-border;
+    background: root.enabled ? root.swatch : root.swatch.with-alpha(0.35);
+    accessible-role: button;
+    accessible-label: root.hint;
+    accessible-enabled: root.enabled;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    fs := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if root.enabled && (event.text == " " || event.text == Key.Return) { root.clicked(); return accept; }
+            return reject;
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        clicked => { root.clicked(); }
+    }
+    Tooltip { text: @markdown("\{root.hint}"); }
+}
+
 // A row in a popup menu: icon, label and an optional shortcut hint.
 component MenuItem inherits Rectangle {
     in property <string> text;
@@ -769,6 +804,8 @@ export component AppWindow inherits Window {
     in-out property <string> move-to;
     in-out property <bool> annotation-list-visible: false;
     in-out property <bool> highlight-visible: false;
+    // Color for new highlights: 0 yellow, 1 green, 2 blue, 3 pink.
+    in-out property <int> highlight-color: 0;
     in-out property <bool> annotation-editable: false;
     in-out property <bool> dirty-document: false;
     in-out property <bool> can-undo: false;
@@ -1219,6 +1256,13 @@ export component AppWindow inherits Window {
                     if root.toolbar-wide: ToolButton { text: "Annotations"; icon: Icons.annotations; compact: !root.toolbar-labeled; accessible-label: "Annotations on this page"; enabled: root.ready && !root.file-busy; clicked => { root.action("annotation-list"); } }
                     Rectangle { width: 1px; background: Theme.border; }
                     ToolButton { text: "Highlight"; icon: Icons.highlight; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: "Highlight selection"; enabled: root.can-annotate && root.selection-single-page && root.selection-text != "" && !root.file-busy; clicked => { root.action("annotate-highlight"); } }
+                    if root.toolbar-wide: HorizontalLayout {
+                        spacing: 4px; alignment: center;
+                        HighlightSwatch { y: (parent.height - self.height) / 2; swatch: #ffd900; hint: "Highlight color: yellow"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 0; clicked => { root.highlight-color = 0; } }
+                        HighlightSwatch { y: (parent.height - self.height) / 2; swatch: #4dff4d; hint: "Highlight color: green"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 1; clicked => { root.highlight-color = 1; } }
+                        HighlightSwatch { y: (parent.height - self.height) / 2; swatch: #4d99ff; hint: "Highlight color: blue"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 2; clicked => { root.highlight-color = 2; } }
+                        HighlightSwatch { y: (parent.height - self.height) / 2; swatch: #ff66b3; hint: "Highlight color: pink"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 3; clicked => { root.highlight-color = 3; } }
+                    }
                     ToolButton { text: root.note-placement ? "Cancel note" : "Add note"; checkable: true; checked: root.note-placement; icon: root.note-placement ? Icons.close : Icons.add-note; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: root.note-placement ? "Cancel note" : "Add note"; enabled: root.can-annotate && !root.file-busy; clicked => { if root.note-placement { root.action("cancel-note"); } else { root.action("annotate-note"); } } }
                     Rectangle { width: 1px; background: Theme.border; }
                     ToolButton { text: "Undo"; icon: Icons.undo; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } hint: "Undo (Ctrl+Z)"; accessible-label: "Undo"; enabled: root.can-undo && !root.file-busy; clicked => { root.action("undo"); } }
