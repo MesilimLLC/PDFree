@@ -348,32 +348,21 @@ fn kind_name(kind: FieldKind, copy: &FormText) -> SharedString {
 }
 
 /// One ordered list for the Type ComboBox: each kind in `FieldKind::ALL` order,
-/// framed by All types and All signatures. Counts follow `FieldKind::ALL`.
+/// framed by All types and All signatures. Only kinds carry a count — a total
+/// on an aggregate reads as a count of types, not of fields.
 pub(crate) fn kind_filter_labels(
     copy: &FormText,
     counts: &[usize; FieldKind::ALL.len()],
 ) -> Vec<SharedString> {
-    let total: usize = counts.iter().sum();
-    let signatures = FieldKind::ALL
-        .iter()
-        .enumerate()
-        .filter(|(_, kind)| {
-            matches!(
-                kind,
-                FieldKind::VisualSignature | FieldKind::DigitalSignature
-            )
-        })
-        .map(|(index, _)| counts[index])
-        .sum::<usize>();
     let mut labels = Vec::with_capacity(FieldKind::ALL.len() + 2);
-    labels.push(format!("{} ({total})", copy.types_all).into());
+    labels.push(copy.types_all.clone());
     labels.extend(
         FieldKind::ALL
             .iter()
             .enumerate()
             .map(|(index, kind)| format!("{} ({})", kind_name(*kind, copy), counts[index]).into()),
     );
-    labels.push(format!("{} ({signatures})", copy.types_signatures).into());
+    labels.push(copy.types_signatures.clone());
     labels
 }
 
@@ -384,6 +373,8 @@ pub fn text(locale: Locale) -> FormText {
             close: "Cerrar el panel del formulario".into(),
             language: "Idioma".into(),
             help: "Haga clic en un campo de la página y escriba. En una lista, Tab y las flechas mueven entre opciones. En otros campos, Tab pasa al campo siguiente. F6 cambia entre la página y este panel. Ctrl+Mayús+C comprueba el formulario.".into(),
+            help_short: "Haga clic en un campo y escriba.".into(),
+            help_toggle: "Ayuda de teclado".into(),
             check_form: "Comprobar formulario".into(),
             check_form_name: "Comprobar campos obligatorios o no válidos".into(),
             cancel: "Cancelar".into(),
@@ -423,6 +414,7 @@ pub fn text(locale: Locale) -> FormText {
             delete_selected: "Eliminar seleccionados".into(),
             select_for_delete: "Seleccionar para eliminar".into(),
             clear_selection: "Borrar selección".into(),
+            show_all_fields: "Mostrar todos los campos".into(),
             select_all_shown: "Seleccionar los campos visibles".into(),
             apply_confirm: "Aplicar y confirmar".into(),
             repeat: "Copiar diseño a filas repetidas".into(),
@@ -465,6 +457,7 @@ pub fn text(locale: Locale) -> FormText {
             field_prefix: "Campo del formulario: ".into(),
             review_suffix: "necesita revisión".into(),
             review_badge: "Revisar".into(),
+            review_queue: "Cola de revisión".into(),
             value_for: "Valor de ".into(),
             password_for: "Contraseña de ".into(),
             move_field: "Mover campo ".into(),
@@ -513,6 +506,8 @@ pub fn text(locale: Locale) -> FormText {
             close: "Close form panel".into(),
             language: "Language".into(),
             help: "Click a field on the page and type. In a list, Tab and the arrow keys move between choices. Elsewhere, Tab moves to the next field. F6 moves between the page and this panel. Ctrl+Shift+C checks the form.".into(),
+            help_short: "Click a field on the page and type.".into(),
+            help_toggle: "Keyboard help".into(),
             check_form: "Check form".into(),
             check_form_name: "Check form for missing or invalid fields".into(),
             cancel: "Cancel".into(),
@@ -552,6 +547,7 @@ pub fn text(locale: Locale) -> FormText {
             delete_selected: "Delete selected".into(),
             select_for_delete: "Select for deletion".into(),
             clear_selection: "Clear selection".into(),
+            show_all_fields: "Show all fields".into(),
             select_all_shown: "Select all shown".into(),
             apply_confirm: "Apply and confirm".into(),
             repeat: "Copy layout to repeated rows".into(),
@@ -594,6 +590,7 @@ pub fn text(locale: Locale) -> FormText {
             field_prefix: "Form field: ".into(),
             review_suffix: "needs review".into(),
             review_badge: "Review".into(),
+            review_queue: "Review queue".into(),
             value_for: "Value for ".into(),
             password_for: "Password for ".into(),
             move_field: "Move field ".into(),
@@ -656,11 +653,9 @@ mod tests {
         for locale in UI_LOCALES {
             let copy = text(locale);
             let counts: [usize; FieldKind::ALL.len()] = std::array::from_fn(|index| index + 1);
-            let total: usize = counts.iter().sum();
-            let signatures = counts[counts.len() - 2] + counts[counts.len() - 1];
             let labels = kind_filter_labels(&copy, &counts);
             assert_eq!(labels.len(), FieldKind::ALL.len() + 2);
-            assert_eq!(labels[0].as_str(), format!("{} ({total})", copy.types_all));
+            assert_eq!(labels[0].as_str(), copy.types_all.as_str());
             for (i, kind) in FieldKind::ALL.iter().enumerate() {
                 assert_eq!(
                     labels[i + 1].as_str(),
@@ -669,7 +664,7 @@ mod tests {
             }
             assert_eq!(
                 labels.last().unwrap().as_str(),
-                format!("{} ({signatures})", copy.types_signatures)
+                copy.types_signatures.as_str()
             );
         }
     }
