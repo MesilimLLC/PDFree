@@ -8,10 +8,13 @@ mod digital_signatures;
 mod editing;
 mod files;
 mod forms;
+mod signature_cert;
 mod visual_signatures;
 pub use digital_signatures::{
-    SecretPassword, SignatureIntegrity, SigningRequest, verify_signature,
+    SecretPassword, SignatureDetails, SignatureIntegrity, SigningDetails, SigningRequest,
+    verify_signature,
 };
+pub use signature_cert::CertificateInfo;
 mod navigation;
 mod raster;
 mod reader;
@@ -118,6 +121,11 @@ struct FileCommand {
     action: FileCommandAction,
 }
 enum FileCommandAction {
+    /// Read-only: verify one signature field of the open, saved file.
+    Inspect {
+        revision: u64,
+        field: i32,
+    },
     Sign {
         revision: u64,
         request: SigningRequest,
@@ -190,6 +198,11 @@ pub enum FormValuesMode {
 }
 #[derive(Debug)]
 pub enum Event {
+    SignatureInspected {
+        document: u64,
+        operation: u64,
+        integrity: SignatureIntegrity,
+    },
     Signed {
         document: u64,
         operation: u64,
@@ -674,6 +687,21 @@ impl Engine {
             document,
             operation,
             action: FileCommandAction::Sign { revision, request },
+        })
+    }
+    /// Verify a signature field of the open file without changing it. The
+    /// worker owns the document password, so encrypted files work too.
+    pub fn inspect_signature(
+        &self,
+        document: u64,
+        revision: u64,
+        operation: u64,
+        field: i32,
+    ) -> bool {
+        self.file(FileCommand {
+            document,
+            operation,
+            action: FileCommandAction::Inspect { revision, field },
         })
     }
     pub fn cancel_signing(&self) {

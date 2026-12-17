@@ -681,6 +681,41 @@ pub(super) fn run(
             }
         }
         if let Some(command) = desired.file {
+            if let FileCommandAction::Inspect { revision, field } = &command.action {
+                let result = (|| {
+                    if command.document != document_id
+                        || *revision != journal.as_ref().map_or(0, |h| h.revision())
+                        || journal.as_ref().is_some_and(|h| h.dirty())
+                    {
+                        return Err(
+                            "Save and review your edits before checking a signature.".to_string()
+                        );
+                    }
+                    crate::digital_signatures::verify_signature(
+                        &source_path,
+                        *field,
+                        session_password.as_deref(),
+                    )
+                })();
+                shared.file_busy.store(false, Ordering::Release);
+                emit(
+                    &shared,
+                    &events,
+                    match result {
+                        Ok(integrity) => Event::SignatureInspected {
+                            document: command.document,
+                            operation: command.operation,
+                            integrity,
+                        },
+                        Err(message) => Event::FileError {
+                            document: command.document,
+                            operation: command.operation,
+                            message,
+                        },
+                    },
+                );
+                continue;
+            }
             if let FileCommandAction::Sign { revision, request } = &command.action {
                 let result = (|| {
                     if command.document != document_id
@@ -994,7 +1029,10 @@ pub(super) fn run(
                 };
                 match action {
                     FileCommandAction::Save => unreachable!(),
-                    FileCommandAction::Edit { .. } | FileCommandAction::Detect {..} | FileCommandAction::Sign{..} => unreachable!(),
+                    FileCommandAction::Edit { .. }
+                    | FileCommandAction::Detect { .. }
+                    | FileCommandAction::Sign { .. }
+                    | FileCommandAction::Inspect { .. } => unreachable!(),
                     FileCommandAction::Extract {
                         revision,
                         target,

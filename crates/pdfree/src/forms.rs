@@ -906,6 +906,33 @@ enum Confirmation {
     InFlight(Vec<FieldRef>),
 }
 
+/// `D:20261216231500Z` as `2026-12-16 23:15:00 UTC`; anything else is shown as
+/// written, so an odd date stays visible instead of being hidden.
+fn pdf_date_text(raw: &str) -> String {
+    let digits = raw.strip_prefix("D:").unwrap_or(raw);
+    let numeric: String = digits.chars().take_while(char::is_ascii_digit).collect();
+    if numeric.len() >= 14 && digits[numeric.len()..].starts_with(['Z', '+', '-'])
+        || numeric.len() == 14
+    {
+        let n = &numeric;
+        let zone = &digits[14..];
+        let zone = if zone == "Z" || zone.is_empty() {
+            " UTC".to_string()
+        } else {
+            format!(" ({zone})")
+        };
+        return format!(
+            "{}-{}-{} {}:{}:{}{zone}",
+            &n[0..4],
+            &n[4..6],
+            &n[6..8],
+            &n[8..10],
+            &n[10..12],
+            &n[12..14]
+        );
+    }
+    raw.to_string()
+}
 #[derive(Default)]
 pub(crate) struct Forms {
     pub(super) records: BTreeMap<usize, Vec<FormField>>,
@@ -979,6 +1006,10 @@ pub(crate) struct Forms {
     // issue cannot retarget signing at another field.
     certificate_request: Option<u64>,
     certificate_target: Option<FieldRef>,
+    // Signature details: the DER certificate shown in the dialog, and a
+    // pending request for the export save dialog.
+    inspected_certificate: Option<Vec<u8>>,
+    certificate_export_request: bool,
     // Values file exchange: a pending file dialog, the export target, and the
     // import text waiting for the whole-document field list.
     values_dialog: Option<ValuesDialog>,
@@ -2283,6 +2314,104 @@ impl State {
     pub fn take_certificate_request(&mut self) -> Option<u64> {
         self.forms.certificate_request.take()
     }
+    /// The window loop asks for the certificate export path, because a native
+    /// file dialog must run outside the UI callback.
+    pub fn take_certificate_export_request(&mut self) -> Option<(u64, PathBuf)> {
+        if !std::mem::take(&mut self.forms.certificate_export_request) {
+            return None;
+        }
+        let source = self.document.path.clone().unwrap_or_default();
+        Some((
+            self.document.document,
+            source.with_file_name(format!(
+                "{}-signer.cer",
+                source.file_stem().unwrap_or_default().to_string_lossy()
+            )),
+        ))
+    }
+    pub fn certificate_export_result(
+        &mut self,
+        ui: &AppWindow,
+        document: u64,
+        path: Option<PathBuf>,
+    ) {
+        let (Some(path), Some(der)) = (path, self.forms.inspected_certificate.as_ref()) else {
+            return;
+        };
+        if document != self.document.document {
+            return;
+        }
+        let path = path.with_extension("cer");
+        let message = match std::fs::write(&path, der) {
+            Ok(()) => format!(
+                "Exported the signer's public certificate to {}. It contains no private key.",
+                path.display()
+            ),
+            Err(e) => format!("Could not export the certificate: {e}"),
+        };
+        ui.set_file_message(message.into());
+    }
+    fn inspect_signature(&mut self, ui: &AppWindow) {
+        let Some(field) = self.selected_form().map(|f| f.id.field) else {
+            return;
+        };
+        if ui.get_dirty_document() {
+            self.form_error(
+                ui,
+                "Save and review your edits before checking a signature.",
+            );
+            return;
+        }
+        self.editor.operation += 1;
+        if self.engine.inspect_signature(
+            self.document.document,
+            self.editor.revision,
+            self.editor.operation,
+            field,
+        ) {
+            ui.set_file_busy(true);
+            ui.set_file_message("Checking the signature…".into());
+        }
+    }
+    fn show_signature_details(
+        &mut self,
+        ui: &AppWindow,
+        integrity: &pdf_engine::SignatureIntegrity,
+    ) {
+        let d = &integrity.details;
+        let mut lines = vec![format!("Signer: {}", integrity.signer)];
+        let mut add = |label: &str, value: &str| {
+            if !value.is_empty() {
+                lines.push(format!("{label}: {value}"));
+            }
+        };
+        add("Reason", &d.reason);
+        add("Location", &d.location);
+        add("Contact", &d.contact);
+        add(
+            "Signed (as the signer states)",
+            &pdf_date_text(&d.signing_time),
+        );
+        if let Some(c) = &d.certificate {
+            add("Certificate subject", &c.subject);
+            add("Issued by", &c.issuer);
+            add("Serial number", &c.serial);
+            add("Valid from", &c.not_before);
+            add("Valid until", &c.not_after);
+            add("SHA-256 fingerprint", &c.sha256);
+        } else {
+            add("Certificate", "Could not be read from this signature.");
+        }
+        ui.set_signature_detail_lines(ModelRc::new(VecModel::from(
+            lines
+                .into_iter()
+                .map(slint::SharedString::from)
+                .collect::<Vec<_>>(),
+        )));
+        self.forms.inspected_certificate = d.certificate.as_ref().map(|c| c.der.clone());
+        ui.set_signature_details_can_export(self.forms.inspected_certificate.is_some());
+        ui.set_signature_details_visible(true);
+    }
     /// The window loop asks for the values file path, because a native file
     /// dialog must run outside the UI callback.
     pub fn take_values_dialog(&mut self) -> Option<(u64, ValuesDialog, PathBuf)> {
@@ -3085,6 +3214,16 @@ impl State {
                 self.forms.certificate_target = None;
             }
             "form-digital-apply" => self.apply_digital_signature(ui),
+            "form-signature-details" => self.inspect_signature(ui),
+            "form-signature-details-close" => {
+                ui.set_signature_details_visible(false);
+                self.forms.inspected_certificate = None;
+            }
+            "form-signature-cert-export" => {
+                if self.forms.inspected_certificate.is_some() {
+                    self.forms.certificate_export_request = true;
+                }
+            }
             "form-sign-type" | "form-sign-draw" => {
                 if let Some(f) = self.selected_form()
                     && f.spec.kind == FieldKind::VisualSignature
@@ -4181,6 +4320,11 @@ impl State {
         };
         self.forms.certificate_target = None;
         let password = pdf_engine::SecretPassword::new(ui.get_digital_password().to_string());
+        let details = pdf_engine::SigningDetails {
+            reason: ui.get_digital_reason().to_string(),
+            location: ui.get_digital_location().to_string(),
+            contact: ui.get_digital_contact().to_string(),
+        };
         ui.set_digital_password("".into());
         ui.set_digital_visible(false);
         self.editor.operation += 1;
@@ -4193,6 +4337,7 @@ impl State {
                 certificate,
                 target,
                 password,
+                details,
             },
         );
         if ok {
@@ -4550,6 +4695,16 @@ impl State {
                 };
                 self.cache_message(ui, message);
                 false
+            }
+            Event::SignatureInspected {
+                document,
+                operation,
+                integrity,
+            } if *document == self.document.document && *operation == self.editor.operation => {
+                ui.set_file_busy(false);
+                ui.set_file_message("".into());
+                self.show_signature_details(ui, integrity);
+                true
             }
             Event::Signed {
                 document,
