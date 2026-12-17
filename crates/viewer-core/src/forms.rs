@@ -104,6 +104,8 @@ pub struct FormField {
     pub export_value: String,
     pub editable: bool,
     pub signable: bool,
+    /// A signature field that already holds a signature value.
+    pub signed: bool,
     pub authorable: bool,
     pub reason: String,
     pub detection: Option<DetectionConfidence>,

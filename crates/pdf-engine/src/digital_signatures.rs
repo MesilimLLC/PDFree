@@ -1,4 +1,5 @@
 //! Incremental PDF signing. Private keys are imported into ephemeral platform memory.
+use crate::signature_cert::CertificateInfo;
 use mupdf::pdf::PdfDocument;
 #[cfg(target_os = "linux")]
 use std::os::unix::fs::OpenOptionsExt;
@@ -68,12 +69,87 @@ pub struct SigningRequest {
     pub certificate: PathBuf,
     pub target: PathBuf,
     pub password: SecretPassword,
+    pub details: SigningDetails,
+}
+/// Optional text the signer attaches to the signature. All of it is a claim
+/// by the signer, not something the certificate proves.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SigningDetails {
+    pub reason: String,
+    pub location: String,
+    pub contact: String,
+}
+const MAX_DETAIL: usize = 200;
+impl SigningDetails {
+    /// Check the limits without keeping the trimmed copy, so a dialog can
+    /// refuse bad text before it discards the password.
+    pub fn validate(&self) -> Result<()> {
+        self.validated().map(|_| ())
+    }
+    fn validated(&self) -> Result<Self> {
+        let clean = |label: &str, value: &str| -> Result<String> {
+            let value = value.trim();
+            if value.chars().count() > MAX_DETAIL {
+                return Err(format!("{label} must be at most {MAX_DETAIL} characters."));
+            }
+            if value.chars().any(char::is_control) {
+                return Err(format!("{label} cannot contain control characters."));
+            }
+            // These would collide with the placeholders the signer locates by scanning.
+            if value.contains("[0 2147483647 2147483647 2147483647]")
+                || value.contains(&format!("<{}", "0".repeat(64)))
+            {
+                return Err(format!("{label} contains a reserved byte-range text."));
+            }
+            Ok(value.to_string())
+        };
+        Ok(Self {
+            reason: clean("Reason", &self.reason)?,
+            location: clean("Location", &self.location)?,
+            contact: clean("Contact", &self.contact)?,
+        })
+    }
+}
+/// What a reader can learn from a signature without trusting it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SignatureDetails {
+    pub reason: String,
+    pub location: String,
+    pub contact: String,
+    /// The signer's own `/M` claim, shown as written.
+    pub signing_time: String,
+    pub certificate: Option<CertificateInfo>,
 }
 #[derive(Clone, Debug)]
 pub struct SignatureIntegrity {
     pub signer: String,
     pub integrity_verified: bool,
     pub certificate_trust_evaluated: bool,
+    pub details: SignatureDetails,
+}
+/// `D:YYYYMMDDHHmmSSZ` for the current UTC time.
+fn pdf_date_now() -> Result<String> {
+    let seconds = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_err(err)?
+        .as_secs();
+    let (days, rest) = ((seconds / 86_400) as i64, seconds % 86_400);
+    // Civil-from-days (proleptic Gregorian), after Howard Hinnant.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    Ok(format!(
+        "D:{year:04}{month:02}{day:02}{:02}{:02}{:02}Z",
+        rest / 3_600,
+        rest % 3_600 / 60,
+        rest % 60
+    ))
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SourceStamp {
@@ -174,7 +250,12 @@ fn unique_match(bytes: &[u8], needle: &[u8]) -> Result<usize> {
     }
     Ok(first)
 }
-fn reserve(doc: &mut PdfDocument, id: FieldRef, signer: &str) -> Result<()> {
+fn reserve(
+    doc: &mut PdfDocument,
+    id: FieldRef,
+    signer: &str,
+    details: &SigningDetails,
+) -> Result<()> {
     let mut field = doc.new_indirect(id.field, 0).map_err(err)?;
     if let Some(value) = field.get_dict_inheritable("V").map_err(err)?
         && !value.is_null().map_err(err)?
@@ -190,6 +271,20 @@ fn reserve(doc: &mut PdfDocument, id: FieldRef, signer: &str) -> Result<()> {
     signature
         .dict_put("Name", doc.new_string(signer).map_err(err)?)
         .map_err(err)?;
+    signature
+        .dict_put("M", doc.new_string(&pdf_date_now()?).map_err(err)?)
+        .map_err(err)?;
+    for (key, value) in [
+        ("Reason", &details.reason),
+        ("Location", &details.location),
+        ("ContactInfo", &details.contact),
+    ] {
+        if !value.is_empty() {
+            signature
+                .dict_put(key, doc.new_string(value).map_err(err)?)
+                .map_err(err)?;
+        }
+    }
     field
         .dict_put("V", doc.add_object(&signature).map_err(err)?)
         .map_err(err)?;
@@ -268,12 +363,13 @@ pub(crate) fn sign(
                 .into(),
         );
     }
+    let details = request.details.validated()?;
     let certificate = PrivateBytes(read_bounded(&request.certificate, 4 * 1024 * 1024)?);
     let signer = platform::Signer::new(&certificate.0, &request.password)?;
     if !current() {
         return Err("Signing cancelled.".into());
     }
-    reserve(&mut doc, request.field, signer.name())?;
+    reserve(&mut doc, request.field, signer.name(), &details)?;
     let parent = request
         .target
         .parent()
@@ -389,7 +485,7 @@ pub fn verify_signature(
         .map_err(err)?
         .get_dict_inheritable("V")
         .map_err(err)?
-        .ok_or("No signature value")?;
+        .ok_or("This signature field has not been signed.")?;
     let range = signature
         .get_dict("ByteRange")
         .map_err(err)?
@@ -450,10 +546,29 @@ pub fn verify_signature(
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| "Certificate signer".into());
     }
+    let text = |key: &str| -> String {
+        signature
+            .get_dict(key)
+            .ok()
+            .flatten()
+            .and_then(|value| value.as_string().ok())
+            .map(|value| value.chars().filter(|c| !c.is_control()).collect())
+            .unwrap_or_default()
+    };
+    let certificate =
+        crate::signature_cert::signer_certificate(&cms[..end], |der| platform::digest(der).ok())
+            .ok();
     Ok(SignatureIntegrity {
         signer,
         integrity_verified: true,
         certificate_trust_evaluated: false,
+        details: SignatureDetails {
+            reason: text("Reason"),
+            location: text("Location"),
+            contact: text("ContactInfo"),
+            signing_time: text("M"),
+            certificate,
+        },
     })
 }
 

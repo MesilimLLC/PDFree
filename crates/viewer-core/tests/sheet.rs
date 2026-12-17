@@ -49,6 +49,7 @@ fn field(
         export_value: "Yes".into(),
         editable: true,
         signable: true,
+        signed: false,
         authorable: true,
         reason: String::new(),
         detection: None,

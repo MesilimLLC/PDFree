@@ -356,6 +356,7 @@ mod tests {
             export_value: String::new(),
             editable: true,
             signable: false,
+            signed: false,
             authorable: true,
             reason: String::new(),
             detection: None,
