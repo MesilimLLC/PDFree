@@ -8697,22 +8697,15 @@ fn field_browser_filtered_empty_restores_constraints_and_search_focus() {
         });
         slint::platform::update_timers_and_animations();
     };
-    settle();
+    wait(&mut state.borrow_mut(), &ui, |_, u| !u.get_file_busy());
+    for _ in 0..5 {
+        settle();
+    }
     let clear = ElementHandle::find_by_accessible_label(&ui, "Show all fields")
         .next()
         .expect("the filtered-empty state must offer Show all fields");
-    let origin = clear.absolute_position();
-    let size = clear.size();
-    let center =
-        slint::LogicalPosition::new(origin.x + size.width / 2.0, origin.y + size.height / 2.0);
-    ui.window().dispatch_event(WindowEvent::PointerPressed {
-        position: center,
-        button: PointerEventButton::Left,
-    });
-    ui.window().dispatch_event(WindowEvent::PointerReleased {
-        position: center,
-        button: PointerEventButton::Left,
-    });
+    assert_eq!(clear.accessible_enabled(), Some(true));
+    clear.invoke_accessible_default_action();
 
     assert_eq!(ui.get_form_browser_query(), "");
     assert_eq!(ui.get_form_browser_filter(), 0);
@@ -8728,6 +8721,16 @@ fn field_browser_filtered_empty_restores_constraints_and_search_focus() {
     }
     press_key(&ui, "z".into());
     assert_eq!(ui.get_form_browser_query(), "z");
+
+    ui.set_form_browser_query("zzz".into());
+    state.borrow_mut().forms.test_mark_partial_scan();
+    refresh();
+    assert!(browser_field_rows(&ui).is_empty());
+    assert!(!ui.get_form_browser_filtered_empty());
+    assert_eq!(
+        ui.get_form_browser_summary(),
+        "No fields match. Search fields “zzz” The field list may be incomplete."
+    );
 }
 
 #[test]

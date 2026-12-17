@@ -1709,10 +1709,15 @@ impl State {
             copy.fields_none.to_string()
         } else if shown.is_empty() {
             let empty = empty_summary();
-            if self.forms.browser_loaded {
-                empty
-            } else {
+            if !self.forms.browser_loaded {
                 format!("{} · {}", empty, copy.fields_loading)
+            } else if self.forms.browser_partial {
+                format!(
+                    "{empty} {}",
+                    crate::i18n::status(locale, "The field list may be incomplete.")
+                )
+            } else {
+                empty
             }
         } else {
             let word = field_word(&copy, total);
@@ -1770,7 +1775,10 @@ impl State {
         }
         ui.set_form_browser_summary(summary.into());
         ui.set_form_browser_filtered_empty(
-            self.forms.browser_loaded && total > 0 && shown.is_empty(),
+            self.forms.browser_loaded
+                && !self.forms.browser_partial
+                && total > 0
+                && shown.is_empty(),
         );
         let checked = self.forms.browser_checked.len();
         ui.set_form_browser_checked(checked as i32);
