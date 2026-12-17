@@ -432,7 +432,8 @@ AnnotationResult {
 FormsResult { revision, fields: [FormFieldResult] }
 FormFieldResult {
   id, page, field_xref, widget_xref, name, label, kind, rect,
-  required, read_only, options, group, review, date_format, decimals,
+  required, read_only, options, group, review, date_format, number_format,
+  currency, decimals,
   value: FormValueWire, export_values, export_value,
   editable, signable, authorable, reason, detection?, password, multi_select
 }

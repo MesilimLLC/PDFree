@@ -371,7 +371,7 @@ fn convert_operation(
                 EditCommand::Blank {
                     at: *after_page as usize,
                 },
-                vec![(*after_page + 1).max(1)],
+                vec![after_page.saturating_add(1).max(1)],
                 false,
             ))
         }

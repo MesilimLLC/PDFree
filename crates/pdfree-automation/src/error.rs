@@ -99,12 +99,14 @@ impl AutoError {
     pub fn engine_message(message: impl Into<String>) -> Self {
         let message = message.into();
         let lower = message.to_ascii_lowercase();
-        if lower.starts_with("this pdf does not permit ") {
+        if lower.starts_with("this pdf does not permit ")
+            || lower.starts_with("an imported pdf does not permit ")
+        {
             Self::permission_denied(message)
         } else if lower == "output already exists"
             || lower.starts_with("output already exists:")
             || lower == "that filename already exists. choose a new name."
-            || lower == "a split output already exists; no files were created."
+            || lower == "a split output already exists; no files were created"
         {
             Self::output_exists(message)
         } else if lower.starts_with("document revision changed")
@@ -172,9 +174,21 @@ mod tests {
     }
 
     #[test]
+    fn permission_denials_keep_their_code_for_document_and_imported_sources() {
+        assert_eq!(
+            AutoError::engine_message("This PDF does not permit copying").code,
+            ERR_PERMISSION_DENIED
+        );
+        assert_eq!(
+            AutoError::engine_message("An imported PDF does not permit copying").code,
+            ERR_PERMISSION_DENIED
+        );
+    }
+
+    #[test]
     fn known_output_conflicts_and_document_cancellation_keep_their_codes() {
         assert_eq!(
-            AutoError::engine_message("A split output already exists; no files were created.").code,
+            AutoError::engine_message("A split output already exists; no files were created").code,
             ERR_OUTPUT_EXISTS
         );
         assert_eq!(

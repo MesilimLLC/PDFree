@@ -274,6 +274,7 @@ impl AutomationSession {
                     if lower.contains("recovery copy")
                         || lower.contains("rollback failed")
                         || lower.contains("file is at")
+                        || lower.contains("file remains at")
                     {
                         return Err(self.outcome_unknown_error(
                             AutoError::engine_message(message),

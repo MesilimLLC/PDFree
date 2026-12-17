@@ -152,6 +152,8 @@ pub struct FormFieldResult {
     pub group: String,
     pub review: bool,
     pub date_format: String,
+    pub number_format: String,
+    pub currency: String,
     pub decimals: u8,
     pub value: FormValueWire,
     pub export_values: Vec<String>,

@@ -450,6 +450,8 @@ impl AutomationSession {
                                 group: field.spec.group.clone(),
                                 review: field.spec.review,
                                 date_format: field.spec.date_format.clone(),
+                                number_format: field.spec.number_format.clone(),
+                                currency: field.spec.currency.clone(),
                                 decimals: field.spec.decimals,
                                 value: form_value_wire(&field.value, field.password),
                                 export_values: field.export_values.clone(),
