@@ -157,6 +157,20 @@ pub fn issue_summary(
     text
 }
 
+fn spanish_detection_scope(scope: &str) -> String {
+    if scope == "whole document" {
+        "todo el documento".to_string()
+    } else if scope == "selected pages" {
+        "páginas seleccionadas".to_string()
+    } else if let Some(page) = scope.strip_prefix("page ") {
+        format!("página {page}")
+    } else if let Some(pages) = scope.strip_prefix("pages ") {
+        format!("páginas {pages}")
+    } else {
+        scope.to_string()
+    }
+}
+
 /// Translate status and validation messages that the form worker or validator
 /// produces. Unknown text passes through unchanged, so an error is never lost.
 pub fn status(locale: Locale, message: &str) -> String {
@@ -197,6 +211,9 @@ pub fn status(locale: Locale, message: &str) -> String {
         "No high-confidence fields need review." => {
             "Ningún campo de alta confianza necesita revisión.".into()
         }
+        "No high-confidence fields on loaded pages need review." => {
+            "Ningún campo de alta confianza en las páginas cargadas necesita revisión.".into()
+        }
         "Select one or more fields to delete." => {
             "Seleccione uno o más campos para eliminar.".into()
         }
@@ -233,16 +250,25 @@ pub fn status(locale: Locale, message: &str) -> String {
                 .strip_prefix("Scanning ")
                 .and_then(|message| message.strip_suffix(" locally…"))
                 .unwrap_or_default();
-            let scope = if scope == "whole document" {
-                "todo el documento".to_string()
-            } else if let Some(page) = scope.strip_prefix("page ") {
-                format!("página {page}")
-            } else if let Some(pages) = scope.strip_prefix("pages ") {
-                format!("páginas {pages}")
+            format!(
+                "Reconociendo campos localmente… ({})",
+                spanish_detection_scope(scope)
+            )
+        }
+        _ if message.starts_with("Scanning ") && message.ends_with(" pages.") => {
+            let progress = message
+                .strip_prefix("Scanning ")
+                .and_then(|message| message.strip_suffix(" pages."))
+                .and_then(|message| message.rsplit_once(':'));
+            if let Some((scope, count)) = progress {
+                format!(
+                    "Reconociendo campos localmente… ({}: {} páginas)",
+                    spanish_detection_scope(scope),
+                    count.trim()
+                )
             } else {
-                scope.to_string()
-            };
-            format!("Reconociendo campos localmente… ({scope})")
+                message.to_string()
+            }
         }
         "Recognizing fields locally… Cancel before installation to leave the PDF unchanged." => {
             "Reconociendo campos localmente… Cancele antes de la instalación para no modificar el PDF.".into()
@@ -366,6 +392,8 @@ pub fn text(locale: Locale) -> FormText {
             continue_to: "Continuar con ".into(),
             previous: "Anterior".into(),
             next: "Siguiente".into(),
+            previous_problem: "Problema anterior".into(),
+            next_problem: "Problema siguiente".into(),
             no_field_selected: "Ningún campo seleccionado".into(),
             first_field: "Ir al primer campo".into(),
             add_field: "Añadir un campo".into(),
@@ -391,9 +419,11 @@ pub fn text(locale: Locale) -> FormText {
             apply_properties: "Aplicar propiedades".into(),
             duplicate: "Duplicar".into(),
             delete: "Eliminar".into(),
+            delete_this_field: "Eliminar este campo".into(),
             delete_selected: "Eliminar seleccionados".into(),
             select_for_delete: "Seleccionar para eliminar".into(),
             clear_selection: "Borrar selección".into(),
+            select_all_shown: "Seleccionar los campos visibles".into(),
             apply_confirm: "Aplicar y confirmar".into(),
             repeat: "Copiar diseño a filas repetidas".into(),
             detect_fields: "Detectar campos".into(),
@@ -410,7 +440,7 @@ pub fn text(locale: Locale) -> FormText {
             confirm_high: "Confirmar alta confianza".into(),
             confirm_high_loaded: "Confirmar alta confianza en páginas cargadas".into(),
             cancel_detection: "Cancelar detección".into(),
-            clear_cache: "Borrar caché".into(),
+            clear_cache: "Borrar caché de detección".into(),
             values_file: "Archivo de valores".into(),
             values_help: "Use un archivo CSV para exportar o importar los valores de los campos rellenables. La columna Nombre es la clave estable.".into(),
             export_values: "Exportar valores".into(),
@@ -491,6 +521,8 @@ pub fn text(locale: Locale) -> FormText {
             continue_to: "Continue to ".into(),
             previous: "Previous".into(),
             next: "Next".into(),
+            previous_problem: "Previous problem".into(),
+            next_problem: "Next problem".into(),
             no_field_selected: "No field selected".into(),
             first_field: "Go to first field".into(),
             add_field: "Add a field".into(),
@@ -516,9 +548,11 @@ pub fn text(locale: Locale) -> FormText {
             apply_properties: "Apply properties".into(),
             duplicate: "Duplicate".into(),
             delete: "Delete".into(),
+            delete_this_field: "Delete this field".into(),
             delete_selected: "Delete selected".into(),
             select_for_delete: "Select for deletion".into(),
             clear_selection: "Clear selection".into(),
+            select_all_shown: "Select all shown".into(),
             apply_confirm: "Apply and confirm".into(),
             repeat: "Copy layout to repeated rows".into(),
             detect_fields: "Detect fields".into(),
@@ -535,7 +569,7 @@ pub fn text(locale: Locale) -> FormText {
             confirm_high: "Confirm high confidence".into(),
             confirm_high_loaded: "Confirm high confidence on loaded pages".into(),
             cancel_detection: "Cancel detection".into(),
-            clear_cache: "Clear cache".into(),
+            clear_cache: "Clear detection cache".into(),
             values_file: "Values file".into(),
             values_help: "Use a CSV file to export or import the values of fillable fields. The Name column is the stable key.".into(),
             export_values: "Export values".into(),

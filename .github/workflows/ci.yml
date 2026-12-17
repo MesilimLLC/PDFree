@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, 'pr/**']
+    branches: [main]
   pull_request:
     branches: [main, 'pr/**', 'freebuff/**']
   workflow_dispatch:

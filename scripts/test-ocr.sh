@@ -55,6 +55,10 @@ PY
     while IFS=$'\t' read -r model_name model_code model_url model_sha; do
         [[ "$model_url" == https://* && "$model_sha" =~ ^[0-9a-f]{64}$ ]] || exit 1
         model="$ocr_dir/tessdata/$model_code.traineddata"
+        if [[ -e "$model" && ! -f "$model" ]]; then
+            echo "$model_name model destination is not a regular file: $model" >&2
+            exit 1
+        fi
         have=
         if [[ -f "$model" ]]; then
             have=$(hash_file "$model")
@@ -65,6 +69,7 @@ PY
             [[ $(hash_file "$temporary") == "$model_sha" ]] || { echo "$model_name model checksum mismatch." >&2; exit 1; }
             mv -f -- "$temporary" "$model"
             temporary=
+            [[ -f "$model" ]] || { echo "$model_name model destination is not a regular file: $model" >&2; exit 1; }
         fi
         model_count=$((model_count + 1))
     done < "$model_rows_file"
@@ -134,6 +139,18 @@ mkdir -p "$ocr_dir/tessdata"
 if [[ -L "$ocr_dir/tesseract" || ! -e "$ocr_dir/tesseract" ]]; then
     ln -sfn "$ocr_dir/env/bin/tesseract" "$ocr_dir/tesseract"
 fi
+# Whatever worker the suite executes must be the pinned release. A
+# pre-existing regular file is kept by the symlink step above, so check
+# the resolved worker rather than the env binary it may not point to.
+worker_version=$("$ocr_dir/tesseract" --version 2>/dev/null | head -n 1 || true)
+case "$worker_version" in
+    "tesseract 5.5.0"*) ;;
+    *)
+        echo "The OCR worker is '$worker_version', expected Tesseract 5.5.0." >&2
+        echo "Remove $ocr_dir/tesseract or set PDFREE_OCR_DIR to a clean directory." >&2
+        exit 1
+        ;;
+esac
 if [[ -L "$ocr_dir/tessdata/configs" ]]; then
     ln -sfn "$ocr_dir/env/share/tessdata/configs" "$ocr_dir/tessdata/configs"
 elif [[ ! -d "$ocr_dir/tessdata/configs" ]]; then
@@ -178,6 +195,10 @@ while IFS=$'\t' read -r model_name model_code model_url model_sha; do
         exit 1
     fi
     model="$ocr_dir/tessdata/$model_code.traineddata"
+    if [[ -e "$model" && ! -f "$model" ]]; then
+        echo "$model_name model destination is not a regular file: $model" >&2
+        exit 1
+    fi
     have=
     if [[ -f "$model" ]]; then
         have=$(hash_file "$model")
@@ -193,6 +214,10 @@ while IFS=$'\t' read -r model_name model_code model_url model_sha; do
         fi
         mv -f -- "$temporary" "$model"
         temporary=
+        if [[ ! -f "$model" ]]; then
+            echo "$model_name model destination is not a regular file: $model" >&2
+            exit 1
+        fi
     fi
     model_count=$((model_count + 1))
 done <<< "$model_rows"

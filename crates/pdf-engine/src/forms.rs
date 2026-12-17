@@ -414,7 +414,15 @@ fn suppress(doc: &PdfDocument, f: &FormField) -> Result<()> {
     Ok(())
 }
 pub(crate) fn page(doc: &PdfDocument, index: usize) -> Result<Vec<FormField>> {
-    let (signed, xfa, calculated) = security(doc)?;
+    let security = security(doc)?;
+    page_with_security(doc, index, security)
+}
+
+fn page_with_security(
+    doc: &PdfDocument,
+    index: usize,
+    (signed, xfa, calculated): (bool, bool, bool),
+) -> Result<Vec<FormField>> {
     let native = doc.load_pdf_page(index as i32).map_err(err)?;
     let b = native.bounds().map_err(err)?;
     let mut result = vec![];
@@ -1294,10 +1302,40 @@ pub(crate) fn apply(doc: &mut PdfDocument, edit: &FormEdit) -> Result<usize> {
                     crate::constants::MAX_SHEET_FIELDS
                 ));
             }
+            // Validate the batch one page at a time before writing. Reading a
+            // page also checks document security, so locating each widget on
+            // its own would repeat the form-tree walk for every confirmed
+            // field.
+            let security = security(doc)?;
+            let page_count = doc.page_count().map_err(err)? as usize;
+            let mut by_page: std::collections::BTreeMap<usize, Vec<FieldRef>> =
+                std::collections::BTreeMap::new();
+            for id in ids {
+                if id.field <= 0 || id.widget <= 0 || id.page >= page_count {
+                    return Err("Invalid field reference.".into());
+                }
+                by_page.entry(id.page).or_default().push(id);
+            }
+            let mut validated = Vec::new();
+            for (page, ids) in by_page {
+                let fields = page_with_security(doc, page, security)?;
+                for id in ids {
+                    let field = fields
+                        .iter()
+                        .find(|field| field.id == id)
+                        .ok_or("Field no longer exists; select it again.")?;
+                    if !field.authorable {
+                        return Err("This field cannot be changed.".into());
+                    }
+                    validated.push(id);
+                }
+            }
             // One command clears every mark, so the batch is one undo step.
             let mut page = 0;
-            for id in ids {
-                page = clear_review(doc, id)?;
+            for id in validated {
+                let mut o = doc.new_indirect(id.widget, 0).map_err(err)?;
+                put_int(doc, &mut o, "PDFreeReview", 0)?;
+                page = id.page;
             }
             Ok(page)
         }
@@ -1476,8 +1514,10 @@ pub(crate) fn apply(doc: &mut PdfDocument, edit: &FormEdit) -> Result<usize> {
             Ok(spec.page)
         }
         FormEdit::Delete(id) => {
-            let page = delete_field(doc, *id)?;
-            regenerate(doc)?;
+            let (page, regenerate_needed) = delete_field(doc, *id)?;
+            if regenerate_needed {
+                regenerate(doc)?;
+            }
             Ok(page)
         }
         FormEdit::DeleteMany(ids) => {
@@ -1493,17 +1533,49 @@ pub(crate) fn apply(doc: &mut PdfDocument, edit: &FormEdit) -> Result<usize> {
             }
             // One command deletes the whole selection, so it is one undo step.
             let mut page = 0;
+            let mut regenerate_needed = false;
             for id in ids {
-                page = delete_field(doc, id)?;
+                let (deleted_page, needs_regeneration) = delete_field(doc, id)?;
+                page = deleted_page;
+                regenerate_needed |= needs_regeneration;
             }
             // One regeneration for the whole batch, not one per field.
-            regenerate(doc)?;
+            if regenerate_needed {
+                regenerate(doc)?;
+            }
             Ok(page)
         }
     }
 }
 
-fn delete_field(doc: &mut PdfDocument, id: FieldRef) -> Result<usize> {
+/// Remove one annotation reference from its page. Widget and managed Stamp
+/// deletion share this PDF structure even though their field semantics differ.
+pub(crate) fn remove_annotation(doc: &PdfDocument, page: usize, widget: i32) -> Result<()> {
+    let mut page = doc.find_page(page as i32).map_err(err)?;
+    let mut annots = page
+        .get_dict("Annots")
+        .map_err(err)?
+        .ok_or("Missing page annotations")?;
+    for i in (0..annots.len().map_err(err)?).rev() {
+        if annots
+            .get_array(i as i32)
+            .map_err(err)?
+            .ok_or("Invalid annotation")?
+            .as_indirect()
+            .map_err(err)?
+            == widget
+        {
+            annots.array_delete(i as i32).map_err(err)?;
+        }
+    }
+    page.dict_put("Annots", annots).map_err(err)?;
+    Ok(())
+}
+
+/// Delete one authorable field. Return its page and whether the remaining
+/// widgets need an appearance refresh. A visual signature is only an
+/// annotation with appearance streams, so deleting it skips that pass.
+fn delete_field(doc: &mut PdfDocument, id: FieldRef) -> Result<(usize, bool)> {
     let f = locate(doc, id)?;
     if !f.authorable {
         return Err("Only simple editable fields can be deleted.".into());
@@ -1543,12 +1615,12 @@ fn delete_field(doc: &mut PdfDocument, id: FieldRef) -> Result<usize> {
         if kids.len().map_err(err)? == 0 {
             remove_root_field(doc, id.field)?;
         }
-        crate::visual_signatures::delete(doc, &f)?;
-        return Ok(f.spec.page);
+        remove_annotation(doc, f.spec.page, id.widget)?;
+        return Ok((f.spec.page, true));
     }
     if f.spec.kind == FieldKind::VisualSignature {
         crate::visual_signatures::delete(doc, &f)?;
-        return Ok(f.spec.page);
+        return Ok((f.spec.page, false));
     }
     let mut form = font_resources(doc)?;
     let mut fields = form
@@ -1568,25 +1640,8 @@ fn delete_field(doc: &mut PdfDocument, id: FieldRef) -> Result<usize> {
         }
     }
     form.dict_put("Fields", fields).map_err(err)?;
-    let mut p = doc.find_page(f.spec.page as i32).map_err(err)?;
-    let mut annots = p
-        .get_dict("Annots")
-        .map_err(err)?
-        .ok_or("Missing page annotations")?;
-    for i in (0..annots.len().map_err(err)?).rev() {
-        if annots
-            .get_array(i as i32)
-            .map_err(err)?
-            .ok_or("Invalid annotation")?
-            .as_indirect()
-            .map_err(err)?
-            == id.widget
-        {
-            annots.array_delete(i as i32).map_err(err)?;
-        }
-    }
-    p.dict_put("Annots", annots).map_err(err)?;
-    Ok(f.spec.page)
+    remove_annotation(doc, f.spec.page, id.widget)?;
+    Ok((f.spec.page, true))
 }
 fn appearances(doc: &PdfDocument, id: FieldRef) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
     let widget = doc.new_indirect(id.widget, 0).map_err(err)?;

@@ -289,23 +289,5 @@ pub(crate) fn update(doc: &mut PdfDocument, f: &FormField, s: &FieldSpec) -> Res
     Ok(())
 }
 pub(crate) fn delete(doc: &PdfDocument, f: &FormField) -> Result<()> {
-    let mut page = doc.find_page(f.spec.page as i32).map_err(err)?;
-    let mut annots = page
-        .get_dict("Annots")
-        .map_err(err)?
-        .ok_or("Missing annotations")?;
-    for i in (0..annots.len().map_err(err)?).rev() {
-        if annots
-            .get_array(i as i32)
-            .map_err(err)?
-            .ok_or("Invalid annotation")?
-            .as_indirect()
-            .map_err(err)?
-            == f.id.widget
-        {
-            annots.array_delete(i as i32).map_err(err)?;
-        }
-    }
-    page.dict_put("Annots", annots).map_err(err)?;
-    Ok(())
+    crate::forms::remove_annotation(doc, f.spec.page, f.id.widget)
 }
