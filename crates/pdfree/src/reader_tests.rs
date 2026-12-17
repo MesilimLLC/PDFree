@@ -7155,6 +7155,21 @@ fn review_queue_suggests_types_and_confirms_high_confidence_fields() {
         ui.get_form_review_confirm_label(),
         "Confirm high confidence (1)"
     );
+    let mut buffer = vec![slint::Rgb8Pixel::default(); 1180 * 850];
+    let mut render = || {
+        ui.window().request_redraw();
+        window.draw_if_needed(|renderer| {
+            renderer.render(&mut buffer, 1180);
+        });
+        slint::platform::update_timers_and_animations();
+    };
+    render();
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, "Confirm high confidence (1)")
+            .next()
+            .is_some(),
+        "a positive batch count must show the confirmation action"
+    );
     let index = |name: &str| {
         state
             .borrow()
@@ -7297,6 +7312,13 @@ fn review_queue_suggests_types_and_confirms_high_confidence_fields() {
             && u.get_form_review_count() == 3
     });
     assert_eq!(ui.get_form_review_high_count(), 0);
+    render();
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, "Confirm high confidence")
+            .next()
+            .is_none(),
+        "a zero batch count must hide the confirmation action"
+    );
     // The suggestion sets the type and clears the mark in one action. A
     // corrected label from the panel survives that action.
     ui.invoke_form_select(index("start_date"));
@@ -7751,7 +7773,11 @@ fn field_browser_handles_a_large_catalog_with_accent_folded_search() {
     assert_eq!(ui.get_form_browser_summary(), "2000 fields");
     std::thread::sleep(Duration::from_millis(200));
     state.borrow_mut().tick(&ui);
-    assert_eq!(ui.get_form_browser_summary(), "No fields match.");
+    assert_eq!(
+        ui.get_form_browser_summary(),
+        "No fields match. Search fields “zzz”"
+    );
+    assert!(ui.get_form_browser_filtered_empty());
 
     // Keyboard focus can pass rows that the virtualized list has not created.
     // The list scrolls by the smallest amount that keeps the focused row whole.
@@ -8273,9 +8299,28 @@ fn field_browser_searches_filters_groups_and_zooms_to_a_field() {
     ui.set_form_browser_kind(kind_filter(viewer_core::FieldKind::Checkbox));
     refresh();
     assert!(fields().is_empty());
-    assert_eq!(ui.get_form_browser_summary(), "No fields match.");
+    assert_eq!(
+        ui.get_form_browser_summary(),
+        "No fields match. Type “Checkbox”"
+    );
+    assert!(ui.get_form_browser_filtered_empty());
+
+    // A catalog that is still loading is not a filtered-empty state yet:
+    // the rows may only be missing because later pages have not arrived.
+    state.borrow_mut().forms.browser_loaded = false;
+    refresh();
+    assert!(!ui.get_form_browser_filtered_empty());
+    assert_eq!(
+        ui.get_form_browser_summary(),
+        "No fields match. Type “Checkbox” · Loading fields…"
+    );
+    state.borrow_mut().forms.browser_loaded = true;
+    refresh();
+    assert!(ui.get_form_browser_filtered_empty());
+
     ui.set_form_browser_kind(0);
     refresh();
+    assert!(!ui.get_form_browser_filtered_empty());
 
     // Page grouping remains available from the Group by control.
     ui.set_form_browser_group(0);
@@ -8288,6 +8333,12 @@ fn field_browser_searches_filters_groups_and_zooms_to_a_field() {
     let email = rows();
     assert_eq!(email.len(), 2);
     assert_eq!(email[1].title, "Account · Email");
+    let labels = ui.get_form_kind_filter_labels();
+    assert_eq!(
+        labels.row_data(1).unwrap().as_str(),
+        "Text (1)",
+        "Type counts must follow the active search before the Type choice"
+    );
 
     // Search matches the stable field name and section, not only the label.
     ui.set_form_browser_query("member_phone".into());
@@ -8315,6 +8366,12 @@ fn field_browser_searches_filters_groups_and_zooms_to_a_field() {
     let review = fields();
     assert_eq!(review.len(), 1);
     assert!(review[0].title.contains("Email"));
+    let labels = ui.get_form_kind_filter_labels();
+    assert_eq!(
+        labels.row_data(1).unwrap().as_str(),
+        "Text (1)",
+        "Type counts must follow the active Show filter"
+    );
 
     ui.set_form_browser_filter(3);
     refresh();
@@ -8511,8 +8568,9 @@ fn field_browser_searches_filters_groups_and_zooms_to_a_field() {
     state.borrow_mut().form_refresh(&ui, &[0, 1]);
     refresh();
     let text_filter = kind_filter(viewer_core::FieldKind::Text) as usize;
-    // The type label counts the whole catalog, not the filtered rows. Wait for
-    // the catalog rebuild after the edit and for the Text rows it must show.
+    // Type labels count the rows that pass search and Show before the Type
+    // choice itself. Wait for the catalog rebuild after the edit and for the
+    // Text rows it must show.
     wait(&mut state.borrow_mut(), &ui, |_, u| {
         let labels = u.get_form_kind_filter_labels();
         labels
@@ -8593,6 +8651,192 @@ fn field_browser_searches_filters_groups_and_zooms_to_a_field() {
     assert_eq!(digital[0].title, "Digital signature");
     ui.set_form_browser_query("".into());
     ui.set_form_browser_kind(0);
+}
+
+#[test]
+fn field_browser_filtered_empty_restores_constraints_and_search_focus() {
+    let (window, ui, state) = browser_three_field_form(true);
+    let kind_filter = |kind: viewer_core::FieldKind| {
+        viewer_core::FieldKind::ALL
+            .iter()
+            .position(|other| *other == kind)
+            .unwrap() as i32
+            + 1
+    };
+    let refresh = || state.borrow_mut().action(&ui, "form-browser-refresh");
+
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy() && s.forms.records.values().flatten().count() == 0
+    });
+    state.borrow_mut().navigate(&ui, 0);
+    state.borrow_mut().form_refresh(&ui, &[0, 1]);
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy()
+            && s.forms.records.values().flatten().count() == 3
+            && u.get_form_browser_rows().row_count() == 6
+            && u.get_form_browser_summary() == "3 fields"
+    });
+
+    ui.set_form_browser_scroll_y(-20.);
+    ui.set_form_browser_query("zzz".into());
+    ui.set_form_browser_filter(2);
+    ui.set_form_browser_kind(kind_filter(viewer_core::FieldKind::Checkbox));
+    refresh();
+    assert!(browser_field_rows(&ui).is_empty());
+    assert!(ui.get_form_browser_filtered_empty());
+    assert_eq!(
+        ui.get_form_browser_summary(),
+        "No fields match. Search fields “zzz” · Show “Needs review” · Type “Checkbox”"
+    );
+
+    let mut buffer = vec![slint::Rgb8Pixel::default(); 1180 * 850];
+    let mut settle = || {
+        ui.window().request_redraw();
+        window.draw_if_needed(|renderer| {
+            renderer.render(&mut buffer, 1180);
+        });
+        slint::platform::update_timers_and_animations();
+    };
+    settle();
+    let clear = ElementHandle::find_by_accessible_label(&ui, "Show all fields")
+        .next()
+        .expect("the filtered-empty state must offer Show all fields");
+    let origin = clear.absolute_position();
+    let size = clear.size();
+    let center =
+        slint::LogicalPosition::new(origin.x + size.width / 2.0, origin.y + size.height / 2.0);
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position: center,
+        button: PointerEventButton::Left,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position: center,
+        button: PointerEventButton::Left,
+    });
+
+    assert_eq!(ui.get_form_browser_query(), "");
+    assert_eq!(ui.get_form_browser_filter(), 0);
+    assert_eq!(ui.get_form_browser_kind(), 0);
+    assert_eq!(ui.get_form_browser_scroll_y(), 0.);
+    assert!(!ui.get_form_browser_filtered_empty());
+    assert_eq!(ui.get_form_browser_summary(), "3 fields");
+
+    // The one-shot panel focus hook must put keyboard input back in Search,
+    // not leave it on a button that disappeared with the empty state.
+    for _ in 0..5 {
+        settle();
+    }
+    press_key(&ui, "z".into());
+    assert_eq!(ui.get_form_browser_query(), "z");
+}
+
+#[test]
+fn browser_checked_action_respects_the_measured_minimum_list_height() {
+    let (window, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    let row = browser_field_rows(&ui)
+        .into_iter()
+        .next()
+        .expect("a deletable field row");
+
+    ui.window().dispatch_event(WindowEvent::Resized {
+        size: slint::LogicalSize::new(700., 360.),
+    });
+    let mut buffer = vec![slint::Rgb8Pixel::default(); 700 * 360];
+    let mut settle = || {
+        ui.window().request_redraw();
+        window.draw_if_needed(|renderer| {
+            renderer.render(&mut buffer, 700);
+        });
+        slint::platform::update_timers_and_animations();
+    };
+    let floor = ui.get_form_browser_heading_height() + 2. * ui.get_form_browser_row_height() + 8.;
+    for _ in 0..10 {
+        settle();
+        if (ui.get_form_browser_visible_height() - floor).abs() < 0.5 {
+            break;
+        }
+    }
+    assert!(
+        (ui.get_form_browser_visible_height() - floor).abs() < 0.5,
+        "the short panel must sit at the measured floor: visible {}, floor {floor}",
+        ui.get_form_browser_visible_height()
+    );
+
+    ui.invoke_form_browser_toggle(row.page, row.field, row.widget);
+    assert_eq!(ui.get_form_browser_checked(), 1);
+    assert_eq!(
+        ui.get_form_browser_reveal_target(),
+        -1,
+        "a list already at its floor must not keep a deferred reveal target"
+    );
+    for _ in 0..5 {
+        settle();
+    }
+    assert!(
+        (ui.get_form_browser_visible_height() - floor).abs() < 0.5,
+        "the checked-action row must not change the floor height: visible {}, floor {floor}",
+        ui.get_form_browser_visible_height()
+    );
+}
+
+#[test]
+fn form_help_toggle_reveals_and_hides_keyboard_help() {
+    let (window, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    let help_text = "Click a field on the page and type. In a list, Tab and the arrow keys move between choices. Elsewhere, Tab moves to the next field. F6 moves between the page and this panel. Ctrl+Shift+C checks the form.";
+    let mut buffer = vec![slint::Rgb8Pixel::default(); 1180 * 850];
+    let mut settle = || {
+        ui.window().request_redraw();
+        window.draw_if_needed(|renderer| {
+            renderer.render(&mut buffer, 1180);
+        });
+        slint::platform::update_timers_and_animations();
+    };
+    let click = |label: &str| {
+        let button = ElementHandle::find_by_accessible_label(&ui, label)
+            .next()
+            .unwrap_or_else(|| panic!("the {label} button must be in the UI"));
+        let origin = button.absolute_position();
+        let size = button.size();
+        let center =
+            slint::LogicalPosition::new(origin.x + size.width / 2.0, origin.y + size.height / 2.0);
+        ui.window().dispatch_event(WindowEvent::PointerPressed {
+            position: center,
+            button: PointerEventButton::Left,
+        });
+        ui.window().dispatch_event(WindowEvent::PointerReleased {
+            position: center,
+            button: PointerEventButton::Left,
+        });
+    };
+
+    settle();
+    assert!(!ui.get_form_help_open());
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, help_text)
+            .next()
+            .is_none(),
+        "the full keyboard help must start hidden"
+    );
+    click("Keyboard help");
+    settle();
+    assert!(ui.get_form_help_open());
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, help_text)
+            .next()
+            .is_some(),
+        "the help toggle must reveal the full keyboard help"
+    );
+    click("Keyboard help");
+    settle();
+    assert!(!ui.get_form_help_open());
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, help_text)
+            .next()
+            .is_none(),
+        "the help toggle must hide the full keyboard help again"
+    );
 }
 
 #[test]

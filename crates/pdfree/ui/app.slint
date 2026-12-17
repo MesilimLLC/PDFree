@@ -68,7 +68,7 @@ export struct FormText {
     delete_selected: string,
     select_for_delete: string,
     clear_selection: string,
-    clear_search: string,
+    show_all_fields: string,
     select_all_shown: string,
     apply_confirm: string,
     repeat: string,
@@ -112,8 +112,6 @@ export struct FormText {
     review_suffix: string,
     review_badge: string,
     review_queue: string,
-    review_previous_problem: string,
-    review_next_problem: string,
     value_for: string,
     password_for: string,
     move_field: string,
@@ -330,7 +328,7 @@ component ToolButton inherits Rectangle {
     out property <bool> has-focus: fs.has-focus;
     property <color> fg: !root.enabled ? Theme.text-secondary.with-alpha(0.55) : root.tone == 3 || (root.tone == 4 && (touch.has-hover || touch.pressed)) ? Theme.page : root.checked ? Theme.accent : Theme.text-primary;
     property <color> state-fill: !root.enabled ? transparent : root.tone == 3 ? Theme.accent : root.tone == 4 && touch.pressed ? #a92130 : root.tone == 4 && touch.has-hover ? #c42b3a : touch.pressed ? Theme.control-pressed : touch.has-hover ? Theme.control-hover : root.checked || root.tone == 1 ? Theme.accent-soft : root.tone == 2 ? Theme.warning-background : transparent;
-    property <color> state-outline: fs.has-focus || root.checked || root.tone == 1 || root.tone == 3 ? Theme.accent : root.tone == 2 ? Theme.warning : root.outlined && root.enabled ? Theme.action-border : transparent;
+    property <color> state-outline: fs.has-focus || root.checked || root.tone == 1 || root.tone == 3 ? Theme.accent : root.tone == 2 ? Theme.warning : root.outlined ? (root.enabled ? Theme.action-border : Theme.action-border.with-alpha(0.45)) : transparent;
     animate state-fill, state-outline { duration: Theme.quick-motion; easing: ease-out; }
     min-height: 26px;
     min-width: root.compact ? 30px : 0px;
@@ -362,6 +360,8 @@ component ToolButton inherits Rectangle {
             color: root.fg;
             font-size: root.font-size;
             vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
         }
         if root.trailing-icon != "": Rectangle {
             width: 14px;
@@ -778,10 +778,12 @@ export component AppWindow inherits Window {
     in-out property <int> form-browser-checked: 0;
     in-out property <string> form-browser-delete-label;
     // The field list collapses to its filtered-empty state; the summary line
-    // becomes a state with a Clear search action instead of plain caption text.
+    // becomes a state with a reset action instead of plain caption text.
     in-out property <bool> form-browser-filtered-empty: false;
     // The one-line help caption expands to the full keyboard notes on demand.
     in-out property <bool> form-help-open: false;
+    in-out property <int> form-browser-select-all-count: 0;
+    in-out property <string> form-browser-select-all-label;
     callback form-browser-select(int, int, int);
     callback form-browser-toggle(int, int, int);
     callback form-browser-step(int, int);
@@ -913,8 +915,8 @@ export component AppWindow inherits Window {
         apply_properties: "Apply properties",
         duplicate: "Duplicate",
         delete: "Delete",
-        clear_search: "Clear search",
         delete_this_field: "Delete this field",
+        show_all_fields: "Show all fields",
         apply_confirm: "Apply and confirm",
         repeat: "Copy layout to repeated rows",
         detect_fields: "Detect fields",
@@ -949,8 +951,6 @@ export component AppWindow inherits Window {
         field_prefix: "Form field: ",
         review_suffix: "needs review",
         review_queue: "Review queue",
-        review_previous_problem: "Previous problem",
-        review_next_problem: "Next problem",
         value_for: "Value for ",
         password_for: "Password for ",
         move_field: "Move field ",
@@ -1574,7 +1574,7 @@ export component AppWindow inherits Window {
                                 Text { text: root.form-text.help_short; wrap: word-wrap; color: Theme.text-secondary; font-size: Theme.font-s; vertical-alignment: center; horizontal-stretch: 1; }
                                 ToolButton { compact: true; icon: Icons.help; checkable: true; checked: root.form-help-open; accessible-label: root.form-text.help_toggle; clicked => { root.form-help-open = !root.form-help-open; } }
                             }
-                            if root.form-help-open: Text { text: root.form-text.help; wrap: word-wrap; color: Theme.text-secondary; font-size: Theme.font-s; }
+                            if root.form-help-open: Text { text: root.form-text.help; wrap: word-wrap; color: Theme.text-secondary; font-size: Theme.font-s; accessible-role: AccessibleRole.text; accessible-label: root.form-text.help; }
                             if root.form-status != "": Text { text: root.form-status; wrap: word-wrap; color: Theme.text-secondary; accessible-live-region: AccessibleLiveness.polite; }
 
                             HorizontalLayout {
@@ -1623,24 +1623,28 @@ export component AppWindow inherits Window {
                                     }
                                     Text { text: root.form-text.review_suggestion_note; wrap: word-wrap; color: Theme.text-secondary; font-size: Theme.font-s; }
                                 }
-                                HorizontalLayout {
-                                    spacing: 4px;
-                                    if root.form-review-high-count > 0: ToolButton { outlined: true; text: root.form-review-confirm-label; accessible-label: root.form-review-confirm-label; horizontal-stretch: 1; enabled: !root.file-busy; clicked => { root.action("form-confirm-high"); } }
-                                    ToolButton { outlined: true; text: root.form-text.delete; accessible-label: root.form-label == "" ? root.form-text.delete : root.form-text.delete + " " + root.form-label; horizontal-stretch: 1; enabled: root.form-selected && root.form-authorable && !root.file-busy; clicked => { root.action("form-delete"); } }
+                                if root.form-review-high-count > 0: ToolButton {
+                                    outlined: true;
+                                    text: root.form-review-confirm-label;
+                                    accessible-label: root.form-review-confirm-label;
+                                    horizontal-stretch: 1;
+                                    tone: 1;
+                                    enabled: !root.file-busy;
+                                    clicked => { root.action("form-confirm-high"); }
                                 }
                                 if root.form-review-count > 0: HorizontalLayout {
                                     spacing: 4px;
-                                    ToolButton { outlined: true; text: root.form-text.review_previous_problem; accessible-label: root.form-text.review_previous_problem; horizontal-stretch: 1; enabled: !root.file-busy; clicked => { root.action("form-review-previous"); } }
-                                    ToolButton { outlined: true; text: root.form-text.review_next_problem; accessible-label: root.form-text.review_next_problem; horizontal-stretch: 1; enabled: !root.file-busy; clicked => { root.action("form-review-next"); } }
+                                    ToolButton { outlined: true; text: root.form-text.previous_problem; accessible-label: root.form-text.previous_problem; horizontal-stretch: 1; enabled: !root.file-busy; clicked => { root.action("form-review-previous"); } }
+                                    ToolButton { outlined: true; text: root.form-text.next_problem; accessible-label: root.form-text.next_problem; horizontal-stretch: 1; enabled: !root.file-busy; clicked => { root.action("form-review-next"); } }
                                 }
-                            }
-                            if root.form-selected: ToolButton {
-                                text: root.form-text.delete_this_field;
-                                accessible-label: root.form-text.delete_this_field + (root.form-label == "" ? "" : " " + root.form-label);
-                                horizontal-stretch: 1;
-                                tone: 2;
-                                enabled: root.form-authorable && !root.file-busy;
-                                clicked => { root.action("form-delete"); }
+                                if root.form-selected: ToolButton {
+                                    text: root.form-text.delete_this_field;
+                                    accessible-label: root.form-text.delete_this_field + (root.form-label == "" ? "" : " " + root.form-label);
+                                    horizontal-stretch: 1;
+                                    tone: 2;
+                                    enabled: root.form-authorable && !root.file-busy;
+                                    clicked => { root.action("form-delete"); }
+                                }
                             }
                         }
                         VerticalLayout {
@@ -1697,20 +1701,15 @@ export component AppWindow inherits Window {
                                         selected(value) => { root.action("form-browser-refresh"); }
                                     }
                                 }
+                                if root.form-browser-select-all-count > 0: HorizontalLayout {
+                                    spacing: 4px;
+                                    ToolButton { outlined: true; text: root.form-browser-select-all-label; accessible-label: root.form-browser-select-all-label; horizontal-stretch: 1; enabled: !root.file-busy; clicked => { root.action("form-browser-select-all"); } }
+                                }
                                 if root.form-browser-checked > 0: HorizontalLayout {
                                     spacing: 4px;
-                                    ToolButton { outlined: true; text: root.form-browser-delete-label; accessible-label: root.form-browser-delete-label; accessible-live-region: AccessibleLiveness.polite; horizontal-stretch: 1; enabled: !root.file-busy; clicked => { root.action("form-delete-selected"); } }
+                                    ToolButton { outlined: true; text: root.form-browser-delete-label; accessible-label: root.form-browser-delete-label; accessible-live-region: AccessibleLiveness.polite; horizontal-stretch: 1; tone: 2; enabled: !root.file-busy; clicked => { root.action("form-delete-selected"); } }
                                     ToolButton { outlined: true; text: root.form-text.clear_selection; accessible-label: root.form-text.clear_selection; horizontal-stretch: 1; enabled: !root.file-busy; clicked => { root.action("form-browser-clear-selection"); } }
                                 }
-                            }
-                            if root.form-browser-select-all-count > 0: HorizontalLayout {
-                                spacing: 4px;
-                                ToolButton { text: root.form-browser-select-all-label; accessible-label: root.form-browser-select-all-label; horizontal-stretch: 1; enabled: !root.file-busy; clicked => { root.action("form-browser-select-all"); } }
-                            }
-                            if root.form-browser-checked > 0: HorizontalLayout {
-                                spacing: 4px;
-                                ToolButton { text: root.form-browser-delete-label; accessible-label: root.form-browser-delete-label; accessible-live-region: AccessibleLiveness.polite; horizontal-stretch: 1; tone: 2; enabled: !root.file-busy; clicked => { root.action("form-delete-selected"); } }
-                                ToolButton { text: root.form-text.clear_selection; accessible-label: root.form-text.clear_selection; horizontal-stretch: 1; enabled: !root.file-busy; clicked => { root.action("form-browser-clear-selection"); } }
                             }
                             if root.form-browser-rows.length > 0: ScrollView {
                                 width: 100%;
@@ -1778,13 +1777,13 @@ export component AppWindow inherits Window {
                                         accessible-role: AccessibleRole.text;
                                     }
                                     if row.kind == 1: Text {
-                                        x: 32px; y: 4px; width: parent.width - min(120px, parent.width * 0.42) - 48px; height: 18px;
+                                        x: 32px; y: 4px; width: parent.width - min(96px, parent.width * 0.30) - 48px; height: 18px;
                                         text: row.title; color: Theme.text-primary; font-size: Theme.font-s; font-weight: 600;
                                         overflow: elide;
                                     }
                                     if row.kind == 1: Text {
-                                        x: parent.width - min(120px, parent.width * 0.42) - 10px; y: 4px;
-                                        width: min(120px, parent.width * 0.42); height: 18px;
+                                        x: parent.width - min(96px, parent.width * 0.30) - 10px; y: 4px;
+                                        width: min(96px, parent.width * 0.30); height: 18px;
                                         text: row.value;
                                         color: row.blank ? Theme.warning : Theme.text-secondary;
                                         font-size: Theme.font-s;
@@ -1871,7 +1870,7 @@ export component AppWindow inherits Window {
                                         accessible-role: AccessibleRole.text;
                                         accessible-live-region: AccessibleLiveness.polite;
                                     }
-                                    ToolButton { outlined: true; text: root.form-text.clear_search; accessible-label: root.form-text.clear_search; enabled: !root.file-busy; clicked => { root.form-browser-query = ""; root.form-browser-filter = 0; root.form-browser-kind = 0; root.form-browser-scroll-y = 0px; root.action("form-browser-refresh"); } }
+                                    ToolButton { outlined: true; text: root.form-text.show_all_fields; accessible-label: root.form-text.show_all_fields; enabled: !root.file-busy; clicked => { root.form-browser-query = ""; root.form-browser-filter = 0; root.form-browser-kind = 0; root.form-browser-scroll-y = 0px; root.action("form-browser-refresh"); root.form-panel-focus = 1; } }
                                 }
                                 if !root.form-browser-filtered-empty: Text {
                                     text: root.form-browser-summary;
@@ -1963,11 +1962,11 @@ export component AppWindow inherits Window {
                         }
                         HorizontalLayout {
                             spacing: 4px;
-                            ToolButton { text: root.form-text.check_form; accessible-label: root.form-text.check_form_name; horizontal-stretch: 1; enabled: !root.file-busy && !root.form-checking && root.form-check-action == ""; clicked => { root.action("form-check"); } }
+                            ToolButton { outlined: true; text: root.form-text.check_form; accessible-label: root.form-text.check_form_name; horizontal-stretch: 1; enabled: !root.file-busy && !root.form-checking && root.form-check-action == ""; clicked => { root.action("form-check"); } }
                             // The check holds a save, print, or sign request. Cancel
                             // releases it, during the page scan or after the issues
                             // are shown, without running the request.
-                            if root.form-check-action != "": ToolButton { text: root.form-text.cancel; accessible-label: root.form-text.cancel_name; clicked => { root.action("form-check-cancel"); } }
+                            if root.form-check-action != "": ToolButton { outlined: true; text: root.form-text.cancel; accessible-label: root.form-text.cancel_name; clicked => { root.action("form-check-cancel"); } }
                         }
                         if root.form-check-summary != "": Text { text: root.form-check-summary; wrap: word-wrap; color: Theme.text-secondary; font-size: Theme.font-s; accessible-live-region: AccessibleLiveness.polite; }
                         if root.form-issues.length > 0: VerticalLayout {
