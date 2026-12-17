@@ -1248,6 +1248,10 @@ pub(super) fn run(
                                 }
                                 if !shared.current_document(command.document) {
                                     Err("Document changed before rename completed".into())
+                                } else if shared.output_cancel.load(Ordering::Acquire) {
+                                    // Cancellation wins before the source moves:
+                                    // nothing is published.
+                                    Err("File operation cancelled; no output was published.".into())
                                 } else {
                                     // Release all page/document handles before Windows moves the open file.
                                     lists.clear();

@@ -1030,6 +1030,12 @@ pub(crate) fn split(
         }
     }
     let mut stages = Vec::new();
+    // Staging writes only invisible temporary files, so it deliberately does
+    // not consult the cancellation flag: split has exactly one cancellation
+    // boundary, the gate below, checked after all staging completes and
+    // before the first output publishes. ExportStage removes every staged
+    // file on drop when the gate rejects publication.
+    let staging = AtomicBool::new(false);
     for pages in [
         (0..=after).collect::<Vec<_>>(),
         ((after + 1)..count).collect::<Vec<_>>(),
@@ -1039,7 +1045,7 @@ pub(crate) fn split(
             std::process::id(),
             EXPORT_ID.fetch_add(1, Ordering::Relaxed)
         ));
-        let staged = extract(doc, source, password, &path, &pages, &current, cancel)?;
+        let staged = extract(doc, source, password, &path, &pages, &current, &staging)?;
         stages.push(ExportStage(staged));
     }
     // Cancellation is checked once before any output publishes: after the
@@ -1161,7 +1167,14 @@ mod tests {
         assert!(!target.exists(), "no output may be published");
 
         let split_outcome = split(&doc, &source, None, &directory, 0, || true, &cancelled);
-        assert!(split_outcome.is_err(), "the split must not publish either");
+        // Staging does not consult the flag, so this error can only come from
+        // split's own pre-publication gate.
+        assert!(
+            split_outcome
+                .unwrap_err()
+                .contains("cancelled; no output was published"),
+            "the split must fail at its own pre-publication gate"
+        );
         assert!(!directory.join("source-part-1.pdf").exists());
         assert!(!directory.join("source-part-2.pdf").exists());
 
