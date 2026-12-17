@@ -27,12 +27,13 @@ pub struct CertificateInfo {
 fn time(value: &Time) -> String {
     let t = value.to_date_time();
     format!(
-        "{:04}-{:02}-{:02} {:02}:{:02} UTC",
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
         t.year(),
         t.month(),
         t.day(),
         t.hour(),
-        t.minutes()
+        t.minutes(),
+        t.seconds()
     )
 }
 
@@ -68,7 +69,7 @@ pub(crate) fn signer_certificate(
         .iter()
         .next()
         .ok_or("The signature names no signer.")?;
-    let found = data
+    let certificates: Vec<&Certificate> = data
         .certificates
         .as_ref()
         .ok_or("The signature embeds no certificates.")?
@@ -78,8 +79,25 @@ pub(crate) fn signer_certificate(
             CertificateChoices::Certificate(cert) => Some(cert),
             _ => None,
         })
-        .find(|cert| matches(cert, &signer.sid))
-        .ok_or("The signer certificate is not embedded in the signature.")?;
+        .collect();
+    let missing = || "The signer certificate is not embedded in the signature.".to_string();
+    let found = match certificates.iter().find(|cert| matches(cert, &signer.sid)) {
+        Some(cert) => *cert,
+        // An issuer encoded differently from the certificate's own still
+        // names the same signer when exactly one certificate has its serial.
+        None => match &signer.sid {
+            SignerIdentifier::IssuerAndSerialNumber(i) => {
+                let mut same = certificates
+                    .iter()
+                    .filter(|c| c.tbs_certificate.serial_number == i.serial_number);
+                match (same.next(), same.next()) {
+                    (Some(only), None) => *only,
+                    _ => return Err(missing()),
+                }
+            }
+            _ => return Err(missing()),
+        },
+    };
     let der = found.to_der().map_err(|e| e.to_string())?;
     let sha256 = fingerprint(&der)
         .map(|hash| {

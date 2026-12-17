@@ -569,6 +569,11 @@ fn page_with_security(
                 }
             }
         }
+        let has_signature = kind == FieldKind::DigitalSignature
+            && match f.get_dict_inheritable("V").map_err(err)? {
+                Some(value) => !value.is_null().map_err(err)?,
+                None => false,
+            };
         result.push(FormField {
             id: FieldRef {
                 field: f.as_indirect().map_err(err)?,
@@ -579,6 +584,7 @@ fn page_with_security(
             value,
             export_values: exports,
             export_value,
+            signed: has_signature,
             signable: kind == FieldKind::DigitalSignature
                 && reason == "Digital signature field"
                 && f.get_dict_inheritable("SV").map_err(err)?.is_none()

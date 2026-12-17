@@ -232,7 +232,13 @@ fn run(encrypted: bool) {
         cert.subject
     );
     assert_eq!(cert.der.first(), Some(&0x30));
-    assert!(cert.not_before.ends_with("UTC") && cert.not_after.ends_with("UTC"));
+    assert!(
+        cert.not_before.len() == "2026-12-16 23:15:00 UTC".len()
+            && cert.not_before.ends_with(" UTC"),
+        "{}",
+        cert.not_before
+    );
+    assert!(cert.not_after.len() == cert.not_before.len() && cert.not_after.ends_with(" UTC"));
     assert_eq!(cert.sha256.matches(':').count(), 31);
     assert_eq!(integrity.details, verified.details);
     #[cfg(target_os = "linux")]
@@ -305,6 +311,19 @@ fn run(encrypted: bool) {
     };
     assert!(info.signed);
     assert!(!info.can_form && !info.can_annotate && !info.can_edit);
+    // The button's path: the worker verifies the open, saved file and answers
+    // with the same details a direct verification gives.
+    assert!(e.inspect_signature(2, 0, 20, field.id.field));
+    match wait(&e, |v| matches!(v, Event::SignatureInspected { .. })) {
+        Event::SignatureInspected { integrity, .. } => {
+            assert!(integrity.integrity_verified);
+            assert_eq!(integrity.details, verified.details);
+        }
+        _ => unreachable!(),
+    }
+    // A stale revision is refused rather than describing another document.
+    assert!(e.inspect_signature(2, 99, 21, field.id.field));
+    assert!(failure(21).contains("Save and review"));
     drop(e);
     let resolved = std::fs::canonicalize(&dir).unwrap();
     assert!(resolved.starts_with(std::fs::canonicalize(std::env::temp_dir()).unwrap()));

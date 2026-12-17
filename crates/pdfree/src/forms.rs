@@ -910,25 +910,23 @@ enum Confirmation {
 /// written, so an odd date stays visible instead of being hidden.
 fn pdf_date_text(raw: &str) -> String {
     let digits = raw.strip_prefix("D:").unwrap_or(raw);
-    let numeric: String = digits.chars().take_while(char::is_ascii_digit).collect();
-    if numeric.len() >= 14 && digits[numeric.len()..].starts_with(['Z', '+', '-'])
-        || numeric.len() == 14
-    {
-        let n = &numeric;
-        let zone = &digits[14..];
-        let zone = if zone == "Z" || zone.is_empty() {
-            " UTC".to_string()
-        } else {
-            format!(" ({zone})")
+    let numeric = digits.bytes().take_while(u8::is_ascii_digit).count();
+    let zone = &digits[numeric..];
+    if numeric == 14 && (zone.is_empty() || zone == "Z" || zone.starts_with(['+', '-'])) {
+        // Only Z means UTC; no zone at all is not claimed to be anything.
+        let zone = match zone {
+            "" => String::new(),
+            "Z" => " UTC".to_string(),
+            other => format!(" ({other})"),
         };
         return format!(
             "{}-{}-{} {}:{}:{}{zone}",
-            &n[0..4],
-            &n[4..6],
-            &n[6..8],
-            &n[8..10],
-            &n[10..12],
-            &n[12..14]
+            &digits[0..4],
+            &digits[4..6],
+            &digits[6..8],
+            &digits[8..10],
+            &digits[10..12],
+            &digits[12..14]
         );
     }
     raw.to_string()
@@ -1194,6 +1192,12 @@ impl State {
         ui.set_digital_visible(false);
         ui.set_digital_signing(false);
         ui.set_digital_password("".into());
+        ui.set_digital_reason("".into());
+        ui.set_digital_location("".into());
+        ui.set_digital_contact("".into());
+        ui.set_signature_details_visible(false);
+        ui.set_signature_details_can_export(false);
+        ui.set_signature_detail_lines(ModelRc::default());
         ui.set_document_signed(false);
         ui.set_form_mode(0);
         ui.set_form_selected(false);
@@ -2342,6 +2346,12 @@ impl State {
             return;
         }
         let path = path.with_extension("cer");
+        if let Err(message) =
+            validate_export_destination(self.document.path.as_deref(), &path, "cer")
+        {
+            ui.set_file_message(message.into());
+            return;
+        }
         let message = match std::fs::write(&path, der) {
             Ok(()) => format!(
                 "Exported the signer's public certificate to {}. It contains no private key.",
@@ -2400,7 +2410,10 @@ impl State {
             add("Valid until", &c.not_after);
             add("SHA-256 fingerprint", &c.sha256);
         } else {
-            add("Certificate", "Could not be read from this signature.");
+            add(
+                "Certificate",
+                "The signature matched this file, but its certificate could not be read for display.",
+            );
         }
         ui.set_signature_detail_lines(ModelRc::new(VecModel::from(
             lines
@@ -3209,6 +3222,9 @@ impl State {
             "form-digital-cancel" => {
                 ui.set_digital_visible(false);
                 ui.set_digital_password("".into());
+                ui.set_digital_reason("".into());
+                ui.set_digital_location("".into());
+                ui.set_digital_contact("".into());
                 self.forms.certificate = None;
                 self.forms.signed_target = None;
                 self.forms.certificate_target = None;
@@ -3217,6 +3233,7 @@ impl State {
             "form-signature-details" => self.inspect_signature(ui),
             "form-signature-details-close" => {
                 ui.set_signature_details_visible(false);
+                ui.set_file_message("".into());
                 self.forms.inspected_certificate = None;
             }
             "form-signature-cert-export" => {
@@ -4047,6 +4064,7 @@ impl State {
         ui.set_form_editable(f.editable);
         ui.set_form_authorable(f.authorable);
         ui.set_form_signable(f.signable);
+        ui.set_form_signed(f.signed);
         ui.set_form_choice_labels(ModelRc::new(VecModel::from(
             f.spec
                 .options
@@ -4310,6 +4328,17 @@ impl State {
         if !self.certificate_can_import(ui) {
             return;
         }
+        // Refuse bad text while the dialog still holds the certificate and
+        // password, so the reader fixes one field instead of starting over.
+        let details = pdf_engine::SigningDetails {
+            reason: ui.get_digital_reason().to_string(),
+            location: ui.get_digital_location().to_string(),
+            contact: ui.get_digital_contact().to_string(),
+        };
+        if let Err(message) = details.validate() {
+            self.form_error(ui, &message);
+            return;
+        }
         let (Some(f), Some(certificate), Some(target)) = (
             self.selected_form(),
             self.forms.certificate.take(),
@@ -4320,12 +4349,10 @@ impl State {
         };
         self.forms.certificate_target = None;
         let password = pdf_engine::SecretPassword::new(ui.get_digital_password().to_string());
-        let details = pdf_engine::SigningDetails {
-            reason: ui.get_digital_reason().to_string(),
-            location: ui.get_digital_location().to_string(),
-            contact: ui.get_digital_contact().to_string(),
-        };
         ui.set_digital_password("".into());
+        ui.set_digital_reason("".into());
+        ui.set_digital_location("".into());
+        ui.set_digital_contact("".into());
         ui.set_digital_visible(false);
         self.editor.operation += 1;
         let ok = self.engine.sign(
@@ -4704,6 +4731,10 @@ impl State {
                 ui.set_file_busy(false);
                 ui.set_file_message("".into());
                 self.show_signature_details(ui, integrity);
+                // Work a Forms event deferred while the check ran.
+                self.apply_pending_selection(ui, None);
+                self.apply_browser_focus_pending(ui);
+                self.resume_pending_action(ui);
                 true
             }
             Event::Signed {
@@ -6026,6 +6057,7 @@ mod field_map_tests {
             export_value: String::new(),
             editable: true,
             signable: false,
+            signed: false,
             authorable: false,
             reason: String::new(),
             detection: None,
@@ -6117,6 +6149,7 @@ mod field_map_tests {
             export_value: label.into(),
             editable: true,
             signable: false,
+            signed: false,
             authorable: false,
             reason: String::new(),
             detection: None,
@@ -6194,6 +6227,7 @@ mod field_map_tests {
             export_value: String::new(),
             editable: true,
             signable: false,
+            signed: false,
             authorable: false,
             reason: String::new(),
             detection: None,
@@ -6240,6 +6274,7 @@ mod field_map_tests {
             export_value: "Yes".into(),
             editable: true,
             signable: false,
+            signed: false,
             authorable: true,
             reason: String::new(),
             detection: None,
@@ -6250,5 +6285,27 @@ mod field_map_tests {
         assert_eq!(decoded[0].date_format, "DD.MM.YYYY");
         assert_eq!(decoded[0].number_format, "1.234,56");
         assert_eq!(decoded[0].currency, "EUR");
+    }
+
+    #[test]
+    fn pdf_dates_format_only_when_well_formed() {
+        assert_eq!(
+            pdf_date_text("D:20261216231500Z"),
+            "2026-12-16 23:15:00 UTC"
+        );
+        assert_eq!(pdf_date_text("D:20261216231500"), "2026-12-16 23:15:00");
+        assert_eq!(
+            pdf_date_text("D:20261216231500-08'00'"),
+            "2026-12-16 23:15:00 (-08'00')"
+        );
+        for odd in [
+            "D:20261216231500X",
+            "D:2026",
+            "D:202612162315001Z",
+            "",
+            "yesterday",
+        ] {
+            assert_eq!(pdf_date_text(odd), odd);
+        }
     }
 }

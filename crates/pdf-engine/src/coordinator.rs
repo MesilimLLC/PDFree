@@ -691,6 +691,16 @@ pub(super) fn run(
                             "Save and review your edits before checking a signature.".to_string()
                         );
                     }
+                    // Describe the bytes that were opened, not whatever is on disk now.
+                    let stamp = source_stamp
+                        .as_ref()
+                        .ok_or("The original PDF file is unavailable")?;
+                    if crate::digital_signatures::SourceStamp::read(&source_path)? != *stamp {
+                        return Err(
+                            "The PDF changed outside PDFree. Reopen it before checking its signature."
+                                .to_string(),
+                        );
+                    }
                     crate::digital_signatures::verify_signature(
                         &source_path,
                         *field,

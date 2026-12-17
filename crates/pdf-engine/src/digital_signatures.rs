@@ -81,6 +81,11 @@ pub struct SigningDetails {
 }
 const MAX_DETAIL: usize = 200;
 impl SigningDetails {
+    /// Check the limits without keeping the trimmed copy, so a dialog can
+    /// refuse bad text before it discards the password.
+    pub fn validate(&self) -> Result<()> {
+        self.validated().map(|_| ())
+    }
     fn validated(&self) -> Result<Self> {
         let clean = |label: &str, value: &str| -> Result<String> {
             let value = value.trim();
@@ -89,6 +94,10 @@ impl SigningDetails {
             }
             if value.chars().any(char::is_control) {
                 return Err(format!("{label} cannot contain control characters."));
+            }
+            // These would collide with the placeholders the signer locates by scanning.
+            if value.contains("2147483647") || value.contains(&"0".repeat(64)) {
+                return Err(format!("{label} contains a reserved number sequence."));
             }
             Ok(value.to_string())
         };
@@ -474,7 +483,7 @@ pub fn verify_signature(
         .map_err(err)?
         .get_dict_inheritable("V")
         .map_err(err)?
-        .ok_or("No signature value")?;
+        .ok_or("This signature field has not been signed.")?;
     let range = signature
         .get_dict("ByteRange")
         .map_err(err)?

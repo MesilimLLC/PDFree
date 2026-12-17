@@ -711,6 +711,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let mut dialog = rfd::FileDialog::new()
                         .set_title("Export signer certificate")
                         .add_filter("Certificate", &["cer"]);
+                    if let Some(folder) = suggested.parent().filter(|p| !p.as_os_str().is_empty()) {
+                        dialog = dialog.set_directory(folder);
+                    }
                     if let Some(name) = suggested.file_name() {
                         dialog = dialog.set_file_name(name.to_string_lossy());
                     }
