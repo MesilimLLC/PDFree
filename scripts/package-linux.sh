@@ -32,6 +32,10 @@ install -D -m 0644 "$root/THIRD_PARTY_NOTICES.md" \
     "$package_root/usr/share/doc/pdfree/THIRD_PARTY_NOTICES.md"
 install -D -m 0644 "$root/assets/signatures/OFL.txt" \
     "$package_root/usr/share/doc/pdfree/Caveat-OFL.txt"
+for license in "$root"/assets/signatures/OFL-*.txt; do
+    install -D -m 0644 "$license" \
+        "$package_root/usr/share/doc/pdfree/signature-fonts/$(basename "$license")"
+done
 
 mkdir -p "$package_root/DEBIAN"
 cat > "$package_root/DEBIAN/control" <<EOF
