@@ -541,21 +541,34 @@ impl AutomationSession {
         // no-replace step so cancellation is checked at the publication
         // boundary rather than only while waiting for the raster event.
         static RENDER_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let temp = output.with_file_name(format!(
-            ".pdfree-render-{}-{}.tmp",
-            std::process::id(),
-            RENDER_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)
-            .map_err(|error| {
-                AutoError::engine(format!(
-                    "could not create PNG output {}: {error}",
-                    output.display()
-                ))
-            })?;
+        // A temp left by a crashed process can collide after PID reuse, so
+        // retry with a fresh name on AlreadyExists.
+        let mut attempts = 0;
+        let (temp, file) = loop {
+            let temp = output.with_file_name(format!(
+                ".pdfree-render-{}-{}.tmp",
+                std::process::id(),
+                RENDER_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temp)
+            {
+                Ok(file) => break (temp, file),
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::AlreadyExists && attempts < 16 =>
+                {
+                    attempts += 1;
+                }
+                Err(error) => {
+                    return Err(AutoError::engine(format!(
+                        "could not create PNG output {}: {error}",
+                        output.display()
+                    )));
+                }
+            }
+        };
         let write_result = (|| -> Result<(), String> {
             let mut encoder = png::Encoder::new(file, pixels.width, pixels.height);
             encoder.set_color(png::ColorType::Rgba);
@@ -580,10 +593,23 @@ impl AutomationSession {
         let published = match std::fs::hard_link(&temp, output) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Err(error),
-            // Some filesystems cannot hard-link; fall back to a rename guarded
-            // by an existence check.
-            Err(_) if std::fs::symlink_metadata(output).is_err() => std::fs::rename(&temp, output),
-            Err(error) => Err(error),
+            // Some filesystems cannot hard-link. Claim the destination with an
+            // exclusive create (atomic, never replaces), then copy the bytes
+            // in; remove the claim again if the copy fails.
+            Err(_) => std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(output)
+                .and_then(|mut claimed| {
+                    let mut source = std::fs::File::open(&temp)?;
+                    std::io::copy(&mut source, &mut claimed)?;
+                    claimed.sync_all()
+                })
+                .inspect_err(|error| {
+                    if error.kind() != std::io::ErrorKind::AlreadyExists {
+                        let _ = std::fs::remove_file(output);
+                    }
+                }),
         };
         let _ = std::fs::remove_file(&temp);
         published.map_err(|error| {

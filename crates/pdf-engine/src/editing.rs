@@ -1034,12 +1034,11 @@ pub(crate) fn split(
         }
     }
     let mut stages = Vec::new();
-    // Staging writes only invisible temporary files, so it deliberately does
-    // not consult the cancellation flag: split has exactly one cancellation
-    // boundary, the gate below, checked after all staging completes and
-    // before the first output publishes. ExportStage removes every staged
-    // file on drop when the gate rejects publication.
-    let staging = AtomicBool::new(false);
+    // Staging writes only invisible temporary files, so cancelling here is
+    // safe: ExportStage removes every staged file on drop. The real token is
+    // passed so a cancel during a large split is observed promptly; the gate
+    // below still guards cancellation that arrives after staging.
+    let staging = cancel;
     for pages in [
         (0..=after).collect::<Vec<_>>(),
         ((after + 1)..count).collect::<Vec<_>>(),
@@ -1049,7 +1048,7 @@ pub(crate) fn split(
             std::process::id(),
             EXPORT_ID.fetch_add(1, Ordering::Relaxed)
         ));
-        let staged = extract(doc, source, password, &path, &pages, &current, &staging)?;
+        let staged = extract(doc, source, password, &path, &pages, &current, staging)?;
         stages.push(ExportStage(staged));
     }
     // Cancellation and document validity are both checked once, at this single
