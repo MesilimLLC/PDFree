@@ -1068,6 +1068,7 @@ pub(super) fn run(
                                 &target,
                                 &pages,
                                 || shared.current_document(command.document),
+                                &shared.output_cancel,
                             )
                             .map(|p| (p, FileAction::Extract))
                         }
@@ -1082,6 +1083,7 @@ pub(super) fn run(
                                 session_password.as_deref(),
                                 &target,
                                 || shared.current_document(command.document),
+                                &shared.output_cancel,
                             )
                             .map(|p| (p, FileAction::Print))
                         }
@@ -1101,6 +1103,7 @@ pub(super) fn run(
                                 &directory,
                                 after,
                                 || shared.current_document(command.document),
+                                &shared.output_cancel,
                             )
                             .map(|p| (p, FileAction::Split))
                         }
@@ -1138,6 +1141,7 @@ pub(super) fn run(
                                 &target,
                                 if journal.is_some() { &[] } else { &annotations },
                                 || shared.current_document(command.document),
+                                &shared.output_cancel,
                             );
                             match saved {
                                 Err(message)=>Err(message),
@@ -1171,6 +1175,7 @@ pub(super) fn run(
                             &name,
                             &annotations,
                             || shared.current_document(command.document),
+                            &shared.output_cancel,
                         ) {
                             Err(e) => Err(e),
                             Ok(prepared) => {
@@ -1187,6 +1192,11 @@ pub(super) fn run(
                                 }
                                 if !shared.current_document(command.document) {
                                     Err("Document changed before rename completed".into())
+                                } else if shared.output_cancel.load(Ordering::Acquire) {
+                                    // Cancellation wins before the source moves:
+                                    // nothing is published and the prepared
+                                    // staging file cleans itself up on drop.
+                                    Err("File operation cancelled; no output was published.".into())
                                 } else {
                                     lists.clear();
                                     drop(document.take());

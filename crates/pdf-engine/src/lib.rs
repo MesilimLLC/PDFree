@@ -427,6 +427,7 @@ struct Desired {
 struct Shared {
     sign_cancel: AtomicBool,
     detect_cancel: AtomicBool,
+    output_cancel: AtomicBool,
     content: AtomicU64,
     desired: Mutex<Desired>,
     document: AtomicU64,
@@ -495,6 +496,7 @@ impl Engine {
             content: AtomicU64::new(0),
             detect_cancel: AtomicBool::new(false),
             sign_cancel: AtomicBool::new(false),
+            output_cancel: AtomicBool::new(false),
             desired: Mutex::new(Desired::default()),
             document: AtomicU64::new(0),
             active: AtomicBool::new(false),
@@ -557,6 +559,7 @@ impl Engine {
             // previous document. The cancel flag only guards the run that
             // was active when the user requested it.
             self.shared.detect_cancel.store(false, Ordering::Release);
+            self.shared.output_cancel.store(false, Ordering::Release);
         }
         desired.open = Some(Open {
             document,
@@ -762,6 +765,16 @@ impl Engine {
     pub fn cancel_signing(&self) {
         self.shared.sign_cancel.store(true, Ordering::Release);
     }
+    /// Ask in-flight file operations to stop before publishing output.
+    /// Operations that already passed the publication gate still complete and
+    /// report their committed output; there is no way to retract a published
+    /// file. The flag is never reset within a document's lifetime: a
+    /// cancelled automation session is poisoned and can issue no further
+    /// commands, and opening a new document starts without cancellation.
+    pub fn cancel_output(&self) {
+        self.shared.output_cancel.store(true, Ordering::Release);
+        let _ = self.wake.try_send(());
+    }
     pub fn save_as(
         &self,
         document: u64,
@@ -944,6 +957,7 @@ mod request_tests {
                 content: AtomicU64::new(0),
                 detect_cancel: AtomicBool::new(false),
                 sign_cancel: AtomicBool::new(false),
+                output_cancel: AtomicBool::new(false),
                 desired: Mutex::new(Desired::default()),
                 document: AtomicU64::new(1),
                 active: AtomicBool::new(true),

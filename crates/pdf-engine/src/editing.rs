@@ -10,7 +10,7 @@ use mupdf::{
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use viewer_core::{Annotation, PageSize, TextRect};
 fn error(e: impl std::fmt::Display) -> String {
@@ -948,6 +948,7 @@ pub(crate) fn extract(
     target: &Path,
     pages: &[usize],
     current: impl Fn() -> bool,
+    cancel: &AtomicBool,
 ) -> Result<PathBuf, String> {
     export_rights(doc)?;
     let pages = selected(pages, doc.page_count().map_err(error)? as usize)?;
@@ -961,7 +962,7 @@ pub(crate) fn extract(
     copy.write_to_with_options(&mut bytes, options)
         .map_err(error)?;
     let copy = restore(&bytes, password)?;
-    files::save(&copy, source, password, target, &[], current)
+    files::save(&copy, source, password, target, &[], current, cancel)
 }
 fn print_rights(doc: &PdfDocument) -> Result<(), String> {
     info(doc)?;
@@ -979,16 +980,17 @@ pub(crate) fn print_copy(
     password: Option<&str>,
     target: &Path,
     current: impl Fn() -> bool,
+    cancel: &AtomicBool,
 ) -> Result<PathBuf, String> {
     print_rights(doc)?;
     let mut copy = restore(&serialize(doc)?, password)?;
     #[cfg(target_os = "linux")]
     {
-        files::publish_unencrypted(doc, &mut copy, source, target, current)
+        files::publish_unencrypted(doc, &mut copy, source, target, current, cancel)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        files::publish(doc, &mut copy, source, password, target, current)
+        files::publish(doc, &mut copy, source, password, target, current, cancel)
     }
 }
 
@@ -1006,6 +1008,7 @@ pub(crate) fn split(
     directory: &Path,
     after: usize,
     current: impl Fn() -> bool,
+    cancel: &AtomicBool,
 ) -> Result<PathBuf, String> {
     export_rights(doc)?;
     let count = doc.page_count().map_err(error)? as usize;
@@ -1036,8 +1039,14 @@ pub(crate) fn split(
             std::process::id(),
             EXPORT_ID.fetch_add(1, Ordering::Relaxed)
         ));
-        let staged = extract(doc, source, password, &path, &pages, &current)?;
+        let staged = extract(doc, source, password, &path, &pages, &current, cancel)?;
         stages.push(ExportStage(staged));
+    }
+    // Cancellation is checked once before any output publishes: after the
+    // first move the operation is committed and both parts must publish
+    // together, so no further cancellation checks happen inside the loop.
+    if cancel.load(Ordering::Acquire) {
+        return Err("File operation cancelled; no output was published.".into());
     }
     let mut published = Vec::new();
     for (stage, target) in stages.iter().zip(&targets) {
@@ -1115,6 +1124,57 @@ mod tests {
             target.load_page(2).unwrap().bounds().unwrap().width(),
             500.0
         );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn cancelled_publication_gate_leaves_no_output() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "pdfree-cancel-test-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        let source = directory.join("source.pdf");
+        let mut blank = PdfDocument::new();
+        blank.new_page((100.0, 200.0)).unwrap();
+        blank.new_page((100.0, 200.0)).unwrap();
+        let mut bytes = Vec::new();
+        blank
+            .write_to_with_options(&mut bytes, files::options())
+            .unwrap();
+        std::fs::write(&source, bytes).unwrap();
+        let doc = files::open(&source, None).unwrap();
+
+        let cancelled = AtomicBool::new(true);
+        let target = directory.join("copy.pdf");
+        let outcome = files::save(&doc, &source, None, &target, &[], || true, &cancelled);
+        assert!(
+            outcome
+                .unwrap_err()
+                .contains("cancelled; no output was published"),
+            "the save must report cancellation at the gate"
+        );
+        assert!(!target.exists(), "no output may be published");
+
+        let split_outcome = split(&doc, &source, None, &directory, 0, || true, &cancelled);
+        assert!(split_outcome.is_err(), "the split must not publish either");
+        assert!(!directory.join("source-part-1.pdf").exists());
+        assert!(!directory.join("source-part-2.pdf").exists());
+
+        let open_flag = AtomicBool::new(false);
+        let control = files::save(&doc, &source, None, &target, &[], || true, &open_flag);
+        assert!(
+            control.is_ok(),
+            "the same save succeeds when the gate is not cancelled"
+        );
+        assert!(target.exists());
+        // The document holds the source file open; Windows cannot remove a
+        // directory while any file inside it is still open.
+        drop(doc);
         std::fs::remove_dir_all(directory).unwrap();
     }
 

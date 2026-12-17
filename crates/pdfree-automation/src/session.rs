@@ -171,6 +171,7 @@ impl AutomationSession {
         self.inner.cancelled.store(true, Ordering::Release);
         self.inner.engine.cancel_detection();
         self.inner.engine.cancel_signing();
+        self.inner.engine.cancel_output();
     }
 
     pub fn is_cancelled(&self) -> bool {
@@ -249,8 +250,20 @@ impl AutomationSession {
         operation: u64,
     ) -> Result<(PathBuf, FileAction), AutoError> {
         let deadline = self.deadline()?;
+        // File operations always resolve at the engine's publication gate:
+        // either cancellation wins and the operation errors before anything is
+        // published, or publication wins and the committed output path exists.
+        // Preempting this wait on cancellation would hide that outcome, so the
+        // terminal event is always drained; only timeout or disconnect can
+        // leave the outcome unknown.
+        let never_cancelled = AtomicBool::new(false);
         loop {
-            let event = match self.recv_event(deadline) {
+            let event = match receive_event(
+                &self.inner.events,
+                self.inner.document,
+                deadline,
+                &never_cancelled,
+            ) {
                 Ok(event) => event,
                 Err(error) => {
                     return Err(self.outcome_unknown_error(error, "file operation"));

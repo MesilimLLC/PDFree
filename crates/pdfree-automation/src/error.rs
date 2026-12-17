@@ -120,6 +120,7 @@ impl AutoError {
             || lower == "field detection cancelled; no fields were created."
             || lower == "signing cancelled."
             || lower == "signing cancelled; no output was published."
+            || lower == "file operation cancelled; no output was published."
         {
             Self::new(ERR_CANCELLED, message, true)
         } else if lower == "field name already exists."
