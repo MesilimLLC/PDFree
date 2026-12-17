@@ -766,6 +766,16 @@ fn highlights_are_created_with_the_chosen_color() {
         annotations[1].rgb,
         viewer_core::HIGHLIGHT_DEFAULT_RGB
     ));
+    // The embedded color must also round-trip through the annotation model, not only the native read.
+    for (native, expected) in annotations
+        .iter()
+        .zip([green, viewer_core::HIGHLIGHT_DEFAULT_RGB])
+    {
+        let viewer_core::Annotation::Highlight { rgb, .. } = &native.annotation else {
+            panic!("expected a highlight annotation");
+        };
+        assert!(close(*rgb, expected));
+    }
     drop(e);
     cleanup(dir);
 }

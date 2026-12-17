@@ -45,6 +45,21 @@ fn history_limits_and_invalid_annotations_do_not_corrupt_the_current_state() {
             }])
             .is_err()
     );
+    // A color channel outside 0..=1 is rejected before any state changes.
+    assert!(
+        history
+            .push(vec![Annotation::Highlight {
+                page: 0,
+                rects: vec![TextRect {
+                    left: 1.0,
+                    top: 1.0,
+                    right: 10.0,
+                    bottom: 10.0
+                }],
+                rgb: [1.5, 0.0, 0.0],
+            }])
+            .is_err()
+    );
     assert!(history.push(vec![note("x"); 2001]).is_err());
     for i in 0..250 {
         history.push(vec![note(&i.to_string())]).unwrap();

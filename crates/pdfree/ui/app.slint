@@ -385,17 +385,24 @@ component HighlightSwatch inherits Rectangle {
     in property <string> hint;
     callback clicked();
     out property <bool> has-focus: fs.has-focus;
-    width: 22px; height: 22px;
-    border-radius: 11px;
-    // Keyboard focus is an accent ring; the selected color is a dark ring plus a center dot,
-    // so the two stay distinguishable when they fall on different swatches.
-    border-width: fs.has-focus || root.checked ? 2px : 1px;
-    border-color: fs.has-focus ? Theme.accent : root.checked ? Theme.text-primary : Theme.action-border;
-    background: root.enabled ? root.swatch : root.swatch.with-alpha(0.35);
+    // 26px matches the ToolButton minimum hit target.
+    width: 26px; height: 26px;
+    border-radius: 13px;
+    // The swatch is drawn as the color it leaves on the page: 40% opacity over white.
+    background: root.enabled ? root.swatch.mix(#ffffff, 60%) : root.swatch.mix(#ffffff, 80%);
+    // Selected: dark ring and dot, readable on every hue. Hover: a lighter ring.
+    border-width: root.checked ? 2px : 1px;
+    border-color: root.checked ? Theme.text-primary : touch.has-hover ? Theme.text-secondary : Theme.action-border;
     if root.checked: Rectangle {
         width: 8px; height: 8px; border-radius: 4px;
         x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
-        background: Theme.page;
+        background: Theme.text-primary;
+    }
+    // Keyboard focus is a separate accent halo outside the swatch.
+    if fs.has-focus: Rectangle {
+        x: -4px; y: -4px; width: parent.width + 8px; height: parent.height + 8px;
+        border-radius: parent.border-radius + 4px;
+        border-width: 2px; border-color: Theme.accent;
     }
     accessible-role: button;
     accessible-label: root.hint;
@@ -867,6 +874,8 @@ export component AppWindow inherits Window {
     in-out property <string> move-to;
     in-out property <bool> annotation-list-visible: false;
     in-out property <bool> highlight-visible: false;
+    // Palette index of the open highlight, or -1 when it has a custom color.
+    in-out property <int> highlight-current: -1;
     // Color for new highlights: 0 yellow, 1 green, 2 blue, 3 pink.
     in-out property <int> highlight-color: 0;
     in-out property <bool> annotation-editable: false;
@@ -1458,11 +1467,12 @@ export component AppWindow inherits Window {
                     Rectangle { width: 1px; background: Theme.border; }
                     ToolButton { text: "Highlight"; icon: Icons.highlight; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: "Highlight selection"; enabled: root.can-annotate && root.selection-single-page && root.selection-text != "" && !root.file-busy; clicked => { root.action("annotate-highlight"); } }
                     if root.toolbar-wide: HorizontalLayout {
-                        spacing: 4px; alignment: center;
-                        HighlightSwatch { y: (parent.height - self.height) / 2; swatch: #ffd900; hint: "Highlight color: yellow"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 0; clicked => { root.highlight-color = 0; } }
-                        HighlightSwatch { y: (parent.height - self.height) / 2; swatch: #4dff4d; hint: "Highlight color: green"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 1; clicked => { root.highlight-color = 1; } }
-                        HighlightSwatch { y: (parent.height - self.height) / 2; swatch: #4d99ff; hint: "Highlight color: blue"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 2; clicked => { root.highlight-color = 2; } }
-                        HighlightSwatch { y: (parent.height - self.height) / 2; swatch: #ff66b3; hint: "Highlight color: pink"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 3; clicked => { root.highlight-color = 3; } }
+                        // Hug the Highlight button instead of absorbing the toolbar's slack.
+                        horizontal-stretch: 0; spacing: 4px; alignment: center;
+                        HighlightSwatch { swatch: #ffd900; hint: "Highlight color: yellow"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 0; clicked => { root.highlight-color = 0; } }
+                        HighlightSwatch { swatch: #4dff4d; hint: "Highlight color: green"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 1; clicked => { root.highlight-color = 1; } }
+                        HighlightSwatch { swatch: #4d99ff; hint: "Highlight color: blue"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 2; clicked => { root.highlight-color = 2; } }
+                        HighlightSwatch { swatch: #ff66b3; hint: "Highlight color: pink"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 3; clicked => { root.highlight-color = 3; } }
                     }
                     ToolButton { text: root.note-placement ? "Cancel note" : "Add note"; checkable: true; checked: root.note-placement; icon: root.note-placement ? Icons.close : Icons.add-note; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: root.note-placement ? "Cancel note" : "Add note"; enabled: root.can-annotate && !root.file-busy; clicked => { if root.note-placement { root.action("cancel-note"); } else { root.action("annotate-note"); } } }
                     Rectangle { width: 1px; background: Theme.border; }
@@ -3196,10 +3206,10 @@ export component AppWindow inherits Window {
                 Text { text: root.annotation-editable ? "Choose a color or delete this highlight." : "This highlight is read-only."; wrap: word-wrap; color: Theme.text-secondary; }
                 HorizontalLayout {
                     spacing: 8px;
-                    ToolButton { text: "Yellow"; enabled: root.annotation-editable && !root.file-busy; clicked => { root.action("highlight-yellow"); } }
-                    ToolButton { text: "Green"; enabled: root.annotation-editable && !root.file-busy; clicked => { root.action("highlight-green"); } }
-                    ToolButton { text: "Blue"; enabled: root.annotation-editable && !root.file-busy; clicked => { root.action("highlight-blue"); } }
-                    ToolButton { text: "Pink"; enabled: root.annotation-editable && !root.file-busy; clicked => { root.action("highlight-pink"); } }
+                    HighlightSwatch { swatch: #ffd900; hint: "Highlight color: yellow"; enabled: root.annotation-editable && !root.file-busy; checked: root.highlight-current == 0; clicked => { root.action("highlight-yellow"); } }
+                    HighlightSwatch { swatch: #4dff4d; hint: "Highlight color: green"; enabled: root.annotation-editable && !root.file-busy; checked: root.highlight-current == 1; clicked => { root.action("highlight-green"); } }
+                    HighlightSwatch { swatch: #4d99ff; hint: "Highlight color: blue"; enabled: root.annotation-editable && !root.file-busy; checked: root.highlight-current == 2; clicked => { root.action("highlight-blue"); } }
+                    HighlightSwatch { swatch: #ff66b3; hint: "Highlight color: pink"; enabled: root.annotation-editable && !root.file-busy; checked: root.highlight-current == 3; clicked => { root.action("highlight-pink"); } }
                 }
                 if root.file-message != "": Text { text: root.file-message; wrap: word-wrap; color: Theme.warning; font-size: 12px; }
                 HorizontalLayout {

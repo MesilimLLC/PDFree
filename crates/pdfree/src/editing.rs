@@ -828,7 +828,8 @@ impl State {
                 ui.set_note_visible(true);
                 ui.invoke_focus_note();
             }
-            Annotation::Highlight { .. } => {
+            Annotation::Highlight { rgb, .. } => {
+                ui.set_highlight_current(highlight_index(rgb));
                 ui.set_highlight_visible(true);
                 ui.invoke_focus_modal();
             }
@@ -1361,6 +1362,18 @@ fn highlight_rgb(index: i32) -> [f32; 3] {
     }
 }
 
+/// Palette index for a stored highlight color, or -1 for a custom color.
+fn highlight_index(rgb: [f32; 3]) -> i32 {
+    (0..4)
+        .find(|&i| {
+            highlight_rgb(i)
+                .iter()
+                .zip(rgb)
+                .all(|(a, b)| (a - b).abs() < 0.01)
+        })
+        .unwrap_or(-1)
+}
+
 #[cfg(test)]
 mod highlight_palette_tests {
     use super::{HIGHLIGHT_DEFAULT_RGB, highlight_rgb};
@@ -1375,5 +1388,14 @@ mod highlight_palette_tests {
         }
         assert_eq!(highlight_rgb(-1), HIGHLIGHT_DEFAULT_RGB);
         assert_eq!(highlight_rgb(99), HIGHLIGHT_DEFAULT_RGB);
+    }
+
+    #[test]
+    fn stored_colors_map_back_to_palette_indices() {
+        use super::highlight_index;
+        for i in 0..4 {
+            assert_eq!(highlight_index(highlight_rgb(i)), i);
+        }
+        assert_eq!(highlight_index([0.5, 0.5, 0.5]), -1);
     }
 }
