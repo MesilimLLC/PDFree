@@ -33,7 +33,7 @@ The portable ZIP remains available. If you use it instead, extract it to a folde
 
 ## Linux installation
 
-Download the matching `PDFree-<version>-linux-ubuntu24.04-x86_64.deb` or `PDFree-<version>-linux-debian13-x86_64.deb` package and install it with `sudo apt install ./PDFree-<version>-linux-<distro>-x86_64.deb`. The package registers PDFree in the desktop application menu and as an **Open With** choice for PDFs; it does not change the current default PDF app. It uses XDG Portal dialogs, `xdg-open` for web links, CUPS (`cups-client`) for printing, distro Tesseract with English language data for offline OCR, and system OpenSSL for certificate signing.
+Download the matching `PDFree-<version>-linux-ubuntu24.04-x86_64.deb` or `PDFree-<version>-linux-debian13-x86_64.deb` package and install it with `sudo apt install ./PDFree-<version>-linux-<distro>-x86_64.deb`. The package registers PDFree in the desktop application menu and as an **Open With** choice for PDFs; it does not change the current default PDF app. It uses XDG Portal dialogs, `xdg-open` for web links, CUPS (`cups-client`) for printing, distro Tesseract with English and Spanish language data for offline OCR, and system OpenSSL for certificate signing.
 
 ## Releasing
 

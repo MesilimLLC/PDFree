@@ -11,8 +11,10 @@
 use crate::constants::{DETECTION_CACHE_FILE_BYTES, DETECTION_DISK_CACHE_BYTES};
 use std::{
     collections::HashMap,
-    fs::{self, File},
+    fs,
+    io::Read as IoRead,
     path::{Path, PathBuf},
+    sync::{LazyLock, Mutex},
     time::{Duration, SystemTime},
 };
 use viewer_core::{DetectedField, DetectionConfidence, FieldKind, FieldSpec, TextRect};
@@ -27,6 +29,14 @@ const VERSION: u32 = 2;
 const ANALYSIS_BUILD: &str = env!("PDFREE_DETECTION_BUILD");
 const FILE_ROOT: &str = "pdfree-detection-";
 const TEMP_PREFIX: &str = "pdfree-detection-tmp-";
+const GENERATION_FILE: &str = "pdfree-detection-generation.bin";
+
+fn cache_file_name(name: &str) -> bool {
+    name.starts_with(TEMP_PREFIX)
+        || name
+            .strip_prefix(FILE_ROOT)
+            .is_some_and(|rest| rest.starts_with('v') && rest.ends_with(".bin"))
+}
 
 pub(crate) struct ClearReport {
     pub(crate) files: usize,
@@ -53,6 +63,7 @@ pub(crate) struct DiskCache {
     dir: PathBuf,
     limit: u64,
     model: String,
+    scan_generation: u64,
 }
 
 impl DiskCache {
@@ -60,7 +71,8 @@ impl DiskCache {
         let cache = Self {
             dir,
             limit: DETECTION_DISK_CACHE_BYTES,
-            model: model_identity(),
+            model: String::new(),
+            scan_generation: 0,
         };
         // Enforce the limit and remove stale temporary files at startup too,
         // not only after a successful write.
@@ -73,17 +85,67 @@ impl DiskCache {
         Self {
             dir,
             limit,
-            model: model_identity(),
+            model: String::new(),
+            scan_generation: 0,
         }
     }
 
     fn path(&self, digest: &[u8; 32], language: &str) -> Result<PathBuf, String> {
         let language = language_code(language)?;
         Ok(self.dir.join(format!(
-            "{FILE_ROOT}v{VERSION}-{ANALYSIS_BUILD}-{}-{}-{language}.bin",
-            self.model,
-            hex(digest)
+            "{FILE_ROOT}v{VERSION}-{ANALYSIS_BUILD}-{:016x}-{}-{language}-g{}.bin",
+            stable_hash(&self.model),
+            hex(digest),
+            self.scan_generation
         )))
+    }
+
+    pub(crate) fn with_model(&self, model: &str, scan_generation: u64) -> Self {
+        Self {
+            dir: self.dir.clone(),
+            limit: self.limit,
+            model: model.into(),
+            scan_generation,
+        }
+    }
+
+    /// The shared clear generation. Reading it for every scan and again at
+    /// every write is cheap compared with OCR, and avoids a process-local
+    /// snapshot going stale while detection runs.
+    pub(crate) fn current_generation(&self) -> u64 {
+        let path = self.dir.join(GENERATION_FILE);
+        let Ok(meta) = fs::metadata(&path) else {
+            return 0;
+        };
+        if !meta.is_file() || meta.len() > 64 {
+            return 0;
+        }
+        fs::read_to_string(path)
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// Invalidate scans that started before a clear. The generation file is
+    /// replaced atomically before cache files are removed; writers also check
+    /// it after replacing their generation-specific file. Each clear writes a
+    /// unique token rather than incrementing a counter: two processes clearing
+    /// at once cannot collide on the same successor, and every in-flight scan
+    /// keeps a stale generation either way.
+    fn advance_generation(&self) -> std::io::Result<()> {
+        static CLEAR_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let sequence = CLEAR_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let next = (SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(1, |elapsed| elapsed.as_nanos() as u64)
+            ^ (u64::from(std::process::id()) << 32)
+            ^ sequence)
+            | 1;
+        replace_private(
+            &self.dir,
+            &self.dir.join(GENERATION_FILE),
+            next.to_string().as_bytes(),
+        )
     }
 
     /// Load page results for one source. A missing, corrupt, oversized or
@@ -93,7 +155,7 @@ impl DiskCache {
         let Ok(path) = self.path(digest, language) else {
             return PageResults::new();
         };
-        let Ok(file) = File::open(&path) else {
+        let Ok(file) = fs::File::open(&path) else {
             return PageResults::new();
         };
         let Ok(meta) = file.metadata() else {
@@ -142,46 +204,19 @@ impl DiskCache {
         if bytes.len() as u64 > DETECTION_CACHE_FILE_BYTES {
             return;
         }
-        if create_private_dir(&self.dir).is_err() {
+        // Validate before and after the replace. The generation-specific file
+        // name means a post-clear scan cannot collide with this stale write;
+        // if the clear won the race, remove this file rather than leaving
+        // cleared field descriptions behind.
+        if self.current_generation() != self.scan_generation {
             return;
         }
-        let temp = self.dir.join(format!(
-            "{TEMP_PREFIX}{}-{}.tmp",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .map_or(0, |time| time.as_nanos())
-        ));
-        if write_private(&temp, &bytes).is_err() {
-            let _ = fs::remove_file(&temp);
+        if replace_private(&self.dir, &path, &bytes).is_err() {
             return;
         }
-        // Unix rename replaces the destination atomically. Windows does not
-        // replace it, so move the old file aside and restore it if the new
-        // file cannot take its place.
-        #[cfg(windows)]
-        {
-            let backup = temp.with_extension("bak");
-            let _ = fs::remove_file(&backup);
-            let had_old = path.exists();
-            if had_old && fs::rename(&path, &backup).is_err() {
-                let _ = fs::remove_file(&temp);
-                return;
-            }
-            if fs::rename(&temp, &path).is_err() {
-                if had_old {
-                    let _ = fs::rename(&backup, &path);
-                }
-                let _ = fs::remove_file(&temp);
-                return;
-            }
-            if had_old {
-                let _ = fs::remove_file(&backup);
-            }
-        }
-        #[cfg(not(windows))]
-        if fs::rename(&temp, &path).is_err() {
-            let _ = fs::remove_file(&temp);
+        if self.current_generation() != self.scan_generation {
+            let _ = fs::remove_file(&path);
+            return;
         }
         self.prune();
     }
@@ -189,9 +224,13 @@ impl DiskCache {
     /// Remove every cache file, including files from older formats. Other
     /// files in the directory are left alone.
     pub(crate) fn clear(&self) -> Result<ClearReport, String> {
+        let generation_error = self.advance_generation().err();
         let entries = match fs::read_dir(&self.dir) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if generation_error.is_some() {
+                    return Err("Could not invalidate earlier detection scans.".into());
+                }
                 return Ok(ClearReport {
                     files: 0,
                     bytes: 0,
@@ -211,7 +250,7 @@ impl DiskCache {
                 continue;
             };
             let name = entry.file_name().to_string_lossy().into_owned();
-            if !name.starts_with(FILE_ROOT) && !name.starts_with(TEMP_PREFIX) {
+            if !cache_file_name(&name) {
                 continue;
             }
             let size = entry.metadata().map(|meta| meta.len()).unwrap_or(0);
@@ -222,6 +261,9 @@ impl DiskCache {
                 }
                 Err(_) => report.failed += 1,
             }
+        }
+        if generation_error.is_some() {
+            return Err("Could not invalidate earlier detection scans.".into());
         }
         Ok(report)
     }
@@ -236,11 +278,7 @@ impl DiskCache {
         let mut total = 0u64;
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            let cache_file = name.starts_with(TEMP_PREFIX)
-                || name
-                    .strip_prefix(FILE_ROOT)
-                    .is_some_and(|rest| rest.starts_with('v') && rest.ends_with(".bin"));
-            if !cache_file {
+            if !cache_file_name(&name) {
                 continue;
             }
             let Ok(meta) = entry.metadata() else {
@@ -255,8 +293,7 @@ impl DiskCache {
                     .ok()
                     .and_then(|time| time.elapsed().ok())
                     .is_some_and(|age| age > Duration::from_secs(60 * 60));
-                if stale {
-                    let _ = fs::remove_file(entry.path());
+                if stale && fs::remove_file(entry.path()).is_ok() {
                     continue;
                 }
             }
@@ -281,6 +318,98 @@ impl DiskCache {
     }
 }
 
+#[cfg(windows)]
+mod windows_private {
+    use std::mem::size_of;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE};
+    use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SetNamedSecurityInfoW};
+    use windows_sys::Win32::Security::{
+        ACCESS_ALLOWED_ACE, ACL, ACL_REVISION, AddAccessAllowedAceEx, CONTAINER_INHERIT_ACE,
+        DACL_SECURITY_INFORMATION, GetLengthSid, GetTokenInformation, InitializeAcl,
+        OBJECT_INHERIT_ACE, PROTECTED_DACL_SECURITY_INFORMATION, TOKEN_QUERY, TOKEN_USER,
+        TokenUser,
+    };
+    use windows_sys::Win32::Storage::FileSystem::FILE_ALL_ACCESS;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    /// Replace the object's DACL with one entry for the current user, so
+    /// other local accounts cannot read cached document metadata. A directory
+    /// gets an inheritable entry; a file gets an explicit entry.
+    pub(super) fn protect(path: &Path, directory: bool) -> std::io::Result<()> {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let result = protect_with_token(path, directory, token);
+        unsafe {
+            CloseHandle(token);
+        }
+        result
+    }
+
+    fn protect_with_token(path: &Path, directory: bool, token: HANDLE) -> std::io::Result<()> {
+        let mut length = 0u32;
+        unsafe {
+            GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut length);
+        }
+        if length == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut info = vec![0u64; length.div_ceil(8) as usize];
+        if unsafe {
+            GetTokenInformation(
+                token,
+                TokenUser,
+                info.as_mut_ptr().cast(),
+                length,
+                &mut length,
+            )
+        } == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        let user = unsafe { &*info.as_ptr().cast::<TOKEN_USER>() };
+        let sid = user.User.Sid;
+        let sid_length = unsafe { GetLengthSid(sid) } as usize;
+        if sid_length == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let acl_length =
+            size_of::<ACL>() + size_of::<ACCESS_ALLOWED_ACE>() - size_of::<u32>() + sid_length;
+        let mut acl_storage = vec![0u64; acl_length.div_ceil(8)];
+        let acl = acl_storage.as_mut_ptr().cast::<ACL>();
+        if unsafe { InitializeAcl(acl, acl_length as u32, ACL_REVISION) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let flags = if directory {
+            CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE
+        } else {
+            0
+        };
+        if unsafe { AddAccessAllowedAceEx(acl, ACL_REVISION, flags, FILE_ALL_ACCESS, sid) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let code = unsafe {
+            SetNamedSecurityInfoW(
+                wide.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                acl,
+                std::ptr::null(),
+            )
+        };
+        if code != ERROR_SUCCESS {
+            return Err(std::io::Error::from_raw_os_error(code as i32));
+        }
+        Ok(())
+    }
+}
+
 fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     fs::create_dir_all(dir)?;
     #[cfg(unix)]
@@ -292,7 +421,29 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
             let _ = fs::set_permissions(dir, permissions);
         }
     }
+    #[cfg(windows)]
+    windows_private::protect(dir, true)?;
     Ok(())
+}
+
+fn replace_private(dir: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    create_private_dir(dir)?;
+    let temp = dir.join(format!(
+        "{TEMP_PREFIX}{}-{}.tmp",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |time| time.as_nanos())
+    ));
+    if let Err(error) = write_private(&temp, bytes) {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
+    // std::fs::rename replaces an existing destination atomically on both
+    // Unix and Windows, so the generation marker is never missing mid-swap.
+    fs::rename(&temp, path).inspect_err(|_| {
+        let _ = fs::remove_file(&temp);
+    })
 }
 
 #[cfg(unix)]
@@ -307,7 +458,13 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     file.write_all(bytes)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    fs::write(path, bytes)?;
+    windows_private::protect(path, false)
+}
+
+#[cfg(not(any(unix, windows)))]
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     fs::write(path, bytes)
 }
@@ -329,10 +486,300 @@ fn language_code(language: &str) -> Result<u8, String> {
     }
 }
 
-/// Identify the OCR models that are actually available at runtime. The build
+/// Length, modification time, and inode change time stand in for a file's
+/// content between reads. Change time cannot be set from userspace, so a
+/// timestamp-preserving copy still forces a fresh hash on Unix. A rewrite
+/// that preserves all three is the one change this cannot see; every
+/// ordinary write updates the stamps and forces a fresh hash.
+type FileStamp = Option<(u64, i64, i64)>;
+
+fn file_stamp(path: &Path) -> FileStamp {
+    let meta = fs::metadata(path).ok().filter(|meta| meta.is_file())?;
+    let modified = meta
+        .modified()
+        .ok()?
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |time| time.as_nanos() as i64);
+    #[cfg(unix)]
+    let changed = {
+        use std::os::unix::fs::MetadataExt;
+        meta.ctime()
+            .saturating_mul(1_000_000_000)
+            .saturating_add(meta.ctime_nsec())
+    };
+    #[cfg(not(unix))]
+    let changed = 0;
+    Some((meta.len(), modified, changed))
+}
+
+fn memo_lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+type FileIdentityCache = HashMap<PathBuf, (FileStamp, Option<String>)>;
+
+// `model_identity` runs at scan start and again when the run ends, so every
+// detection pays for these reads twice. Memoizing by file stamp keeps repeat
+// calls cheap while a replaced model or worker still produces a new identity.
+static FILE_IDENTITIES: LazyLock<Mutex<FileIdentityCache>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn file_identity(path: &Path) -> Option<String> {
+    let stamp = file_stamp(path);
+    if let Some(hash) = memo_lock(&FILE_IDENTITIES)
+        .get(path)
+        .filter(|(cached, _)| *cached == stamp)
+        .map(|(_, hash)| hash.clone())
+    {
+        return hash;
+    }
+    let hash = hash_file_identity(path);
+    memo_lock(&FILE_IDENTITIES).insert(path.to_path_buf(), (stamp, hash.clone()));
+    hash
+}
+
+fn hash_file_identity(path: &Path) -> Option<String> {
+    let mut file = fs::File::open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    // Model and worker files are small compared with one OCR page. Hash the
+    // bytes so replacing a file in place cannot keep the old cache identity
+    // merely because its size and timestamp match.
+    let mut hash = 0xcbf29ce484222325u64;
+    let mut len = 0u64;
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let count = file.read(&mut buffer).ok()?;
+        if count == 0 {
+            break;
+        }
+        len = len.saturating_add(count as u64);
+        for byte in &buffer[..count] {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+    }
+    Some(format!("{len}-{hash:016x}"))
+}
+
+fn traineddata_identity(tessdata: &Path, code: &str) -> Option<String> {
+    file_identity(&tessdata.join(format!("{code}.traineddata")))
+}
+
+#[cfg(any(test, not(windows)))]
+fn parse_list_langs_tessdata(output: &str) -> Option<PathBuf> {
+    let line = output.lines().next()?;
+    let start = line.find('"')? + 1;
+    let end = line[start..].find('"')? + start;
+    let path = &line[start..end];
+    (!path.is_empty()).then_some(PathBuf::from(path))
+}
+
+#[cfg(not(windows))]
+type SystemTesseractKey = (
+    PathBuf,
+    PathBuf,
+    FileStamp,
+    Option<std::ffi::OsString>,
+    Option<std::ffi::OsString>,
+);
+#[cfg(not(windows))]
+type SystemTesseractCache = HashMap<SystemTesseractKey, Option<(PathBuf, String)>>;
+
+#[cfg(not(windows))]
+static SYSTEM_TESSERACT: LazyLock<Mutex<SystemTesseractCache>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Ask the same system executable detection uses where its default tessdata
+/// directory is, and identify that executable's version. Linux packages
+/// normally use the system Tesseract runtime when no private model directory
+/// is installed. The probe spawns the executable twice, so its result is
+/// memoized until the resolved binary, tessdata override, or PATH changes.
+#[cfg(not(windows))]
+fn system_tesseract_runtime(private_dir: &Path) -> Option<(PathBuf, String)> {
+    let packaged = private_dir.join("tesseract");
+    let executable = if packaged.is_file() {
+        Some(packaged)
+    } else {
+        path_executable("tesseract")
+    };
+    let key = (
+        private_dir.to_path_buf(),
+        executable.clone().unwrap_or_default(),
+        executable.as_deref().and_then(file_stamp),
+        std::env::var_os("TESSDATA_PREFIX"),
+        std::env::var_os("PATH"),
+    );
+    if let Some(result) = memo_lock(&SYSTEM_TESSERACT).get(&key) {
+        return result.clone();
+    }
+    let result = system_tesseract_runtime_uncached(executable);
+    memo_lock(&SYSTEM_TESSERACT).insert(key, result.clone());
+    result
+}
+
+/// Run a short-lived probe with a deadline. A broken OCR install must not be
+/// able to hold the coordinator loop open forever; on timeout the child is
+/// killed and the probe reports failure so detection continues without
+/// persistent reuse.
+#[cfg(not(windows))]
+fn probe_output(
+    command: &mut std::process::Command,
+    timeout: Duration,
+) -> Option<std::process::Output> {
+    use std::process::Stdio;
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return child.wait_with_output().ok(),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Ok(None) | Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn system_tesseract_runtime_uncached(executable: Option<PathBuf>) -> Option<(PathBuf, String)> {
+    let command = executable
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("tesseract"));
+    let output = probe_output(
+        std::process::Command::new(&command).arg("--list-langs"),
+        Duration::from_secs(2),
+    )?;
+    if !output.status.success() {
+        return None;
+    }
+    let tessdata = std::env::var_os("TESSDATA_PREFIX")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_dir())
+        .or_else(|| parse_list_langs_tessdata(&String::from_utf8_lossy(&output.stdout)))?;
+    let version = tesseract_version(&command)?;
+    let worker = if let Some(executable) = executable {
+        format!("{}-{version}", file_identity(&executable)?)
+    } else {
+        version
+    };
+    Some((tessdata, worker))
+}
+
+#[cfg(not(windows))]
+fn path_executable(name: &str) -> Option<PathBuf> {
+    let paths = std::env::var_os("PATH")?;
+    std::env::split_paths(&paths)
+        .map(|dir| dir.join(name))
+        .find(|path| {
+            if !path.is_file() {
+                return false;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                path.metadata()
+                    .map(|meta| meta.permissions().mode() & 0o111 != 0)
+                    .unwrap_or(false)
+            }
+            #[cfg(not(unix))]
+            {
+                true
+            }
+        })
+}
+
+#[cfg(not(windows))]
+static TESSERACT_VERSIONS: LazyLock<Mutex<FileIdentityCache>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+#[cfg(not(windows))]
+fn tesseract_version(executable: &Path) -> Option<String> {
+    // A bare command name resolves through PATH at spawn time; stamp the
+    // resolved binary so changing PATH cannot serve a stale version.
+    let stamp_source = if executable.components().count() > 1 {
+        executable.to_path_buf()
+    } else {
+        path_executable(&executable.to_string_lossy()).unwrap_or_else(|| executable.to_path_buf())
+    };
+    let stamp = file_stamp(&stamp_source);
+    if let Some(version) = memo_lock(&TESSERACT_VERSIONS)
+        .get(executable)
+        .filter(|(cached, _)| *cached == stamp)
+        .map(|(_, version)| version.clone())
+    {
+        return version;
+    }
+    let version = run_tesseract_version(executable);
+    memo_lock(&TESSERACT_VERSIONS).insert(executable.to_path_buf(), (stamp, version.clone()));
+    version
+}
+
+#[cfg(not(windows))]
+fn run_tesseract_version(executable: &Path) -> Option<String> {
+    let output = probe_output(
+        std::process::Command::new(executable).arg("--version"),
+        Duration::from_secs(2),
+    )?;
+    if !output.status.success() {
+        return None;
+    }
+    let version_line = |bytes: &[u8]| {
+        String::from_utf8_lossy(bytes)
+            .lines()
+            .next()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| line.trim().to_string())
+    };
+    version_line(&output.stdout).or_else(|| version_line(&output.stderr))
+}
+
+fn unidentified_runtime_identity() -> String {
+    static IDENTITY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    IDENTITY
+        .get_or_init(|| {
+            format!(
+                "unidentified-{}-{}",
+                std::process::id(),
+                SystemTime::now()
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .map_or(0, |elapsed| elapsed.as_nanos())
+            )
+        })
+        .clone()
+}
+
+/// The effective OCR worker and language model selected for one scan.
+/// `persistent` is false when that runtime cannot be identified reliably;
+/// those results may be reused in memory but must not be written to disk.
+#[derive(Clone, PartialEq)]
+pub(crate) struct ModelIdentity {
+    pub(crate) key: String,
+    pub(crate) persistent: bool,
+}
+
+fn volatile_model_identity(code: &str) -> ModelIdentity {
+    ModelIdentity {
+        key: format!("{code}-{}", unidentified_runtime_identity()),
+        persistent: false,
+    }
+}
+
+/// Identify the OCR runtime detection will select for one language. The build
 /// fingerprint covers the pinned lock, but `PDFREE_OCR_DIR` can replace the
-/// models without a rebuild.
-fn model_identity() -> String {
+/// worker or models without a rebuild. On Linux a missing private model means
+/// detection falls back to the system runtime, so identify that model too.
+pub(crate) fn model_identity(language: &str) -> ModelIdentity {
+    let code = if language == "spa" { "spa" } else { "eng" };
     let dir = std::env::var_os("PDFREE_OCR_DIR")
         .map(PathBuf::from)
         .or_else(|| {
@@ -341,26 +788,62 @@ fn model_identity() -> String {
                 .and_then(|exe| exe.parent().map(|parent| parent.join("ocr")))
         })
         .unwrap_or_default();
-    ["eng", "spa"]
-        .into_iter()
-        .map(|code| {
-            let path = dir.join("tessdata").join(format!("{code}.traineddata"));
-            let id = fs::metadata(&path)
-                .map(|meta| {
-                    format!(
-                        "{}-{}",
-                        meta.len(),
-                        meta.modified()
-                            .ok()
-                            .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
-                            .map_or(0, |elapsed| elapsed.as_nanos())
-                    )
-                })
-                .unwrap_or_else(|_| "missing".into());
-            format!("{code}{id}")
-        })
-        .collect::<Vec<_>>()
-        .join("_")
+    if dir.as_os_str().is_empty() {
+        return volatile_model_identity(code);
+    }
+    let private_tessdata = dir.join("tessdata");
+    if let Some(model) = traineddata_identity(&private_tessdata, code) {
+        #[cfg(windows)]
+        let executable = dir.join("tesseract.exe");
+        #[cfg(not(windows))]
+        let executable = {
+            let packaged = dir.join("tesseract");
+            if packaged.is_file() {
+                packaged
+            } else {
+                path_executable("tesseract").unwrap_or_else(|| PathBuf::from("tesseract"))
+            }
+        };
+        let worker = if executable.is_file() {
+            file_identity(&executable)
+        } else {
+            #[cfg(not(windows))]
+            {
+                tesseract_version(&executable)
+            }
+            #[cfg(windows)]
+            {
+                None
+            }
+        };
+        if let Some(worker) = worker {
+            return ModelIdentity {
+                key: format!("private-{code}-{model}-{worker}"),
+                persistent: true,
+            };
+        }
+        return volatile_model_identity(code);
+    }
+    #[cfg(not(windows))]
+    if let Some((tessdata, version)) = system_tesseract_runtime(&dir) {
+        let model = traineddata_identity(&tessdata, code).unwrap_or_else(|| "missing".into());
+        return ModelIdentity {
+            key: format!("system-{code}-{model}-{version}"),
+            persistent: true,
+        };
+    }
+    volatile_model_identity(code)
+}
+
+fn stable_hash(text: &str) -> u64 {
+    // FNV-1a is deterministic across platforms and process restarts. The model
+    // identity is not secret; the hash only keeps cache file names bounded.
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in text.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
 }
 
 fn hex(digest: &[u8; 32]) -> String {
@@ -725,11 +1208,23 @@ mod tests {
             dir: cache.dir.clone(),
             limit: cache.limit,
             model: "different-model".into(),
+            scan_generation: cache.scan_generation,
         };
         assert_ne!(
             cache.path(&digest(1), "eng").unwrap(),
             other.path(&digest(1), "eng").unwrap()
         );
+    }
+
+    #[test]
+    fn list_langs_output_identifies_the_system_tessdata_directory() {
+        assert_eq!(
+            parse_list_langs_tessdata(
+                "List of available languages in \"/usr/share/tesseract-ocr/5/tessdata/\" (2):\neng\nspa\n"
+            ),
+            Some(PathBuf::from("/usr/share/tesseract-ocr/5/tessdata/"))
+        );
+        assert_eq!(parse_list_langs_tessdata("eng\nspa\n"), None);
     }
 
     fn field(page: usize, label: &str, kind: FieldKind) -> DetectedField {
@@ -908,6 +1403,8 @@ mod tests {
         fs::create_dir_all(&temp.path).unwrap();
         let keep = temp.path.join("notes.txt");
         fs::write(&keep, b"keep").unwrap();
+        let prefixed_keep = temp.path.join("pdfree-detection-notes.txt");
+        fs::write(&prefixed_keep, b"keep").unwrap();
         // Crash leftovers and Windows backups use the temporary prefix and
         // are cache files too, so Clear cache must remove them.
         let stale_temp = temp.path.join(format!("{TEMP_PREFIX}crashed.tmp"));
@@ -919,12 +1416,41 @@ mod tests {
         assert!(report.bytes > 0);
         assert_eq!(report.failed, 0);
         assert!(keep.exists());
+        assert!(prefixed_keep.exists());
         assert!(!stale_temp.exists());
         assert!(!stale_backup.exists());
         assert!(cache.load(&digest(1), "eng").is_empty());
         let report = cache.clear().unwrap();
         assert_eq!(report.files, 0);
         assert_eq!(report.failed, 0);
+    }
+
+    #[test]
+    fn clear_invalidates_scans_started_before_it() {
+        let (_temp, cache) = TempCache::new(DETECTION_DISK_CACHE_BYTES);
+        let source = digest(11);
+        let original = pages(vec![field(0, "Name", FieldKind::Text)]);
+        cache.store(&source, "eng", &original);
+        assert_eq!(cache.load(&source, "eng"), original);
+
+        cache.clear().unwrap();
+        assert_ne!(cache.current_generation(), 0);
+        // This object still carries generation zero, like a scan that started
+        // before the clear. Even newly recognized pages from that scan must
+        // not recreate persistent cache entries.
+        cache.store(&source, "eng", &original);
+        assert!(cache.load(&source, "eng").is_empty());
+        assert!(!cache.path(&source, "eng").unwrap().exists());
+
+        // A scan that starts after the clear uses the new generation and can
+        // populate the cache normally.
+        let after = cache.with_model(&cache.model, cache.current_generation());
+        assert_ne!(
+            cache.path(&source, "eng").unwrap(),
+            after.path(&source, "eng").unwrap()
+        );
+        after.store(&source, "eng", &original);
+        assert_eq!(after.load(&source, "eng"), original);
     }
 
     #[test]

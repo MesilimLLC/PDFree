@@ -199,11 +199,37 @@ fn restore_focus_after_window(
                 && entry.widget == id.widget
         })
     };
-    if let Some(row) = focus_field.as_ref().and_then(find) {
-        ui.invoke_focus_browser_row(row.index);
-    } else if let Some(row) = rows.iter().find(|entry| entry.kind == 1) {
-        ui.invoke_focus_browser_row(row.index);
+    let target = focus_field
+        .as_ref()
+        .and_then(find)
+        .or_else(|| rows.iter().find(|entry| entry.kind == 1))
+        .map(|row| row.index);
+    let Some(index) = target else {
+        return;
+    };
+    // Focusing a row outside the viewport makes the ScrollView reveal it and
+    // undo the wheel scroll that replaced the delegates. Arm the guard so the
+    // next content change puts the wheel position back.
+    if browser_row_off_viewport(ui, index as usize) {
+        ui.set_form_browser_scroll_guard(-ui.get_form_browser_scroll_y());
     }
+    ui.invoke_focus_browser_row(index);
+}
+
+/// Whether a model row sits outside the list viewport. Overscan rows count as
+/// inside the window but outside the viewport, which is where the focus
+/// reveal can still scroll.
+fn browser_row_off_viewport(ui: &AppWindow, row: usize) -> bool {
+    let Some((top, bottom)) = browser_row_bounds(ui, row) else {
+        return false;
+    };
+    let visible = ui.get_form_browser_visible_height();
+    if visible <= 0. {
+        return false;
+    }
+    let content_height = ui.get_form_browser_content_height();
+    let scroll = (-ui.get_form_browser_scroll_y()).clamp(0., (content_height - visible).max(0.));
+    top < scroll || bottom > scroll + visible
 }
 
 /// Scroll one field row into view after the list has measured its new height.
@@ -1160,6 +1186,8 @@ impl State {
         ui.set_form_browser_group(FORM_BROWSER_GROUP_SECTION);
         ui.set_form_browser_checked(0);
         ui.set_form_browser_delete_label("".into());
+        ui.set_form_browser_select_all_count(0);
+        ui.set_form_browser_select_all_label("".into());
         ui.set_form_browser_summary("".into());
         ui.set_form_browser_filtered_empty(false);
         ui.set_can_form(false);
@@ -1277,10 +1305,12 @@ impl State {
     /// Page queue for review navigation. Detection fills this list. It can be
     /// empty when a saved document with reviewed fields is reopened, so rebuild
     /// it from the catalog when needed.
-    fn fill_review_pages(&mut self) {
+    fn fill_review_pages(&mut self, page_count: usize) {
         // Keep pages from the latest detection run and add unresolved fields
         // from earlier runs. Rebuilding every time keeps the queue complete
-        // after two page-scoped detections.
+        // after two page-scoped detections. A page deletion can shrink the
+        // document before this queue is rebuilt; out-of-range entries cannot
+        // produce form records and must not block navigation.
         let mut pages = self
             .forms
             .review_pages
@@ -1289,7 +1319,8 @@ impl State {
             // A loaded page with no reviewed fields is finished. Drop it so
             // a stale catalog cannot add it back on the next review step.
             .filter(|page| {
-                !self.forms.failed_pages.contains(page)
+                *page < page_count
+                    && !self.forms.failed_pages.contains(page)
                     && self
                         .forms
                         .records
@@ -1301,7 +1332,9 @@ impl State {
             self.review_fields()
                 .into_values()
                 .filter(|field| {
-                    field.spec.review && !self.forms.failed_pages.contains(&field.spec.page)
+                    field.spec.page < page_count
+                        && field.spec.review
+                        && !self.forms.failed_pages.contains(&field.spec.page)
                 })
                 .map(|field| field.spec.page),
         );
@@ -1463,6 +1496,11 @@ impl State {
         ui.set_form_issues(ModelRc::new(VecModel::from(rows)));
     }
     fn rebuild_browser(&self, ui: &AppWindow) {
+        // Row indices can change when the list is rebuilt. A deferred reveal
+        // measured against the old order must not scroll a different field
+        // into view; checking a field installs a fresh target after this
+        // rebuild when it still needs one.
+        ui.set_form_browser_reveal_target(-1);
         let locale = crate::i18n::locale_for_index(ui.get_form_locale());
         let copy = crate::i18n::text(locale);
         let all: Vec<FormField> = self.forms.browser.values().cloned().collect();
@@ -1649,6 +1687,23 @@ impl State {
             }
         };
         let focus_field = browser_field_at(ui, ui.get_form_browser_focus_row());
+        let select_all = rows
+            .iter()
+            .filter(|row| row.kind == 1 && row.deletable)
+            .count();
+        let select_all_remaining = rows
+            .iter()
+            .filter(|row| row.kind == 1 && row.deletable && !row.checked)
+            .count();
+        ui.set_form_browser_select_all_count(select_all_remaining as i32);
+        ui.set_form_browser_select_all_label(
+            if select_all == 0 {
+                String::new()
+            } else {
+                format!("{} ({select_all})", copy.select_all_shown)
+            }
+            .into(),
+        );
         ui.set_form_browser_content_height(top + BROWSER_END_SPACE);
         ui.set_form_browser_rows(ModelRc::new(VecModel::from(rows)));
         ui.set_form_browser_window_first(-1);
@@ -1736,6 +1791,44 @@ impl State {
         }
         if let Some(row) = focused_row {
             restore_browser_focus(ui, row);
+        }
+    }
+
+    /// Check every deletable field currently shown by the browser filters.
+    /// This only marks the batch; the document changes on Delete selected.
+    pub fn form_browser_select_all(&mut self, ui: &AppWindow) {
+        if ui.get_file_busy() {
+            return;
+        }
+        let model = ui.get_form_browser_rows();
+        let mut changed = false;
+        for index in 0..model.row_count() {
+            let Some(row) = model.row_data(index) else {
+                continue;
+            };
+            if row.kind != 1 || !row.deletable {
+                continue;
+            }
+            let id = FieldRef {
+                page: row.page as usize,
+                field: row.field,
+                widget: row.widget,
+            };
+            if self.forms.browser_checked.contains(&id) {
+                continue;
+            }
+            if self.forms.browser_checked.len() >= MAX_BATCH_FIELDS {
+                self.form_error(
+                    ui,
+                    format!("You can delete up to {MAX_BATCH_FIELDS} fields at once."),
+                );
+                break;
+            }
+            self.forms.browser_checked.insert(id);
+            changed = true;
+        }
+        if changed {
+            self.rebuild_browser(ui);
         }
     }
 
@@ -2799,6 +2892,10 @@ impl State {
             self.rebuild_browser(ui);
             return true;
         }
+        if action == "form-browser-select-all" {
+            self.form_browser_select_all(ui);
+            return true;
+        }
         if action == "form-browser-clear-selection" {
             self.forms.browser_checked.clear();
             // The action row can disappear without changing the list height.
@@ -3048,6 +3145,8 @@ impl State {
                     ui.set_form_value_preview("".into());
                     ui.set_form_browser_checked(0);
                     ui.set_form_browser_delete_label("".into());
+                    ui.set_form_browser_select_all_count(0);
+                    ui.set_form_browser_select_all_label("".into());
                     ui.set_form_mode(0);
                     ui.set_form_draw(false);
                     self.forms.last_surfaces.borrow_mut().clear();
@@ -3203,7 +3302,7 @@ impl State {
                 if self.form_commit_then(ui, action) {
                     return true;
                 }
-                self.fill_review_pages();
+                self.fill_review_pages(page_count);
                 if action != "form-review"
                     && let Some((_, review)) = self.waiting_navigation_page(page_count)
                 {
@@ -3217,6 +3316,10 @@ impl State {
                 }
                 if action == "form-review" {
                     while let Some(page) = self.forms.review_pages.front().copied() {
+                        if page >= page_count {
+                            self.forms.review_pages.pop_front();
+                            continue;
+                        }
                         if let Some(records) = self.forms.records.get(&page) {
                             if records.iter().any(|f| f.spec.review) {
                                 break;
@@ -3871,10 +3974,16 @@ impl State {
             self.form_select(ui, *index as i32);
             return;
         }
+        let page_count = ui.get_page_count().max(0) as usize;
+        if review {
+            self.forms.review_pages.retain(|page| *page < page_count);
+        }
         let pages = if review {
             self.forms.review_pages.iter().copied().collect::<Vec<_>>()
         } else {
-            (0..ui.get_page_count().max(0) as usize).collect()
+            (0..page_count)
+                .filter(|page| !self.forms.failed_pages.contains(page))
+                .collect()
         };
         let remaining = self.forms.navigation.map_or(pages.len(), |(_, _, n, _)| n);
         if pages.is_empty() || remaining == 0 {
@@ -4399,8 +4508,13 @@ impl State {
                     .detection_scope
                     .as_deref()
                     .unwrap_or("selected pages");
+                let message = format!("Scanning {scope}: {processed}/{total} pages.");
                 ui.set_detection_status(
-                    format!("Scanning {scope}: {processed}/{total} pages.").into(),
+                    crate::i18n::status(
+                        crate::i18n::locale_for_index(ui.get_form_locale()),
+                        &message,
+                    )
+                    .into(),
                 );
                 false
             }
@@ -5197,7 +5311,7 @@ impl State {
             .forms
             .review_pages
             .front()
-            .is_some_and(|page| self.forms.failed_pages.contains(page))
+            .is_some_and(|page| *page >= page_count || self.forms.failed_pages.contains(page))
         {
             self.forms.review_pages.pop_front();
             if self.forms.pending_action.as_deref() == Some("form-review") {
@@ -5412,14 +5526,12 @@ impl State {
             ui.set_file_busy(true);
             ui.set_form_detecting(true);
             let message = format!("Scanning {scope} locally…");
-            ui.set_detection_status(message.clone().into());
-            ui.set_form_status(
-                crate::i18n::status(
-                    crate::i18n::locale_for_index(ui.get_form_locale()),
-                    &message,
-                )
-                .into(),
+            let localized = crate::i18n::status(
+                crate::i18n::locale_for_index(ui.get_form_locale()),
+                &message,
             );
+            ui.set_detection_status(localized.clone().into());
+            ui.set_form_status(localized.into());
             self.forms.detection_scope = Some(scope);
         } else {
             self.detection_error(ui, "Another operation is running. Try again.");
