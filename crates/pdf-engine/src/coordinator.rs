@@ -1,4 +1,5 @@
 use crate::backend::{DisplayListBackend, DocumentBackend};
+use crate::detection_cache::{DiskCache, PageResults};
 use crate::{DocumentInfo, EngineError, Event, FileAction, FileCommandAction, Shared, raster};
 use crossbeam_channel::{Receiver, Sender, bounded};
 use mupdf::{
@@ -7,6 +8,7 @@ use mupdf::{
 };
 use std::{
     collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
     sync::{Arc, atomic::Ordering},
     thread,
     time::{Duration, Instant},
@@ -26,9 +28,27 @@ struct Completed {
     pixels: Option<Result<PixelTile, EngineError>>,
     elapsed: Duration,
 }
-type PageResults = HashMap<usize, Vec<viewer_core::DetectedField>>;
-type DetectionCache = HashMap<[u8; 32], PageResults>;
-type PendingDetectionCache = Option<(u64, [u8; 32], PageResults)>;
+// Results depend on the source bytes and the OCR model used to read them.
+type DetectionCacheKey = ([u8; 32], &'static str, String, u64, bool);
+type DetectionCache = HashMap<DetectionCacheKey, PageResults>;
+type PendingDetectionCache = Option<(u64, DetectionCacheKey, PageResults)>;
+
+fn cache_language(language: &str) -> Option<&'static str> {
+    match language {
+        "eng" => Some("eng"),
+        "spa" => Some("spa"),
+        _ => None,
+    }
+}
+
+/// Detection results are safe to persist only for unencrypted source bytes.
+/// If the encryption dictionary cannot be inspected, treat the document as
+/// encrypted rather than writing its field metadata to disk.
+fn pdf_is_encrypted(doc: &PdfDocument) -> bool {
+    doc.trailer()
+        .and_then(|trailer| trailer.get_dict("Encrypt").map(|entry| entry.is_some()))
+        .unwrap_or(true)
+}
 
 fn emit(shared: &Shared, events: &Sender<Event>, mut event: Event) -> bool {
     loop {
@@ -122,31 +142,141 @@ fn check_scan_event(
     None
 }
 
+const CACHE_PAGE_BYTES: usize = 48;
+// Include the whole stored struct and allowance for Vec capacity/allocator
+// slack. String and option payloads are added separately below.
+const CACHE_FIELD_BYTES: usize = std::mem::size_of::<viewer_core::DetectedField>()
+    + std::mem::size_of::<viewer_core::DetectedField>() / 2;
+
+/// A conservative estimate of the heap used by one cached page. Page pixels
+/// and OCR text are not stored, so field descriptions are the only large part.
+fn estimated_page_bytes(fields: &[viewer_core::DetectedField]) -> usize {
+    fields.iter().fold(CACHE_PAGE_BYTES, |total, field| {
+        let spec = &field.spec;
+        let options = spec
+            .options
+            .iter()
+            .map(|option| option.len() + std::mem::size_of::<String>())
+            .sum::<usize>();
+        total
+            + CACHE_FIELD_BYTES
+            + spec.name.len()
+            + spec.label.len()
+            + options
+            + spec.group.len()
+            + spec.date_format.len()
+            + spec.number_format.len()
+            + spec.currency.len()
+    })
+}
+
 fn remember_pages(
     cache: &mut DetectionCache,
-    order: &mut std::collections::VecDeque<[u8; 32]>,
-    digest: [u8; 32],
+    order: &mut std::collections::VecDeque<DetectionCacheKey>,
+    key: DetectionCacheKey,
     fresh: &PageResults,
 ) {
-    if !cache.contains_key(&digest) {
+    let limit = crate::constants::DETECTION_CACHE_FILE_BYTES as usize;
+    if !cache.contains_key(&key) {
         while cache.len() >= crate::constants::DETECTION_CACHE_FILES {
             let Some(old) = order.pop_front() else {
                 break;
             };
             cache.remove(&old);
         }
-        order.push_back(digest);
+        order.push_back(key.clone());
     }
-    let pages = cache.entry(digest).or_default();
+    let pages = cache.entry(key).or_default();
+    // Only a source at the page cap pays for an ordered index; below it each
+    // insert is a plain map write. Eviction runs after the insert so a page
+    // lower than everything retained is itself the one dropped.
+    let mut page_index: Option<std::collections::BTreeSet<usize>> = None;
     for (page, fields) in fresh {
-        if !pages.contains_key(page)
-            && pages.len() >= crate::constants::DETECTION_CACHE_PAGES
-            && let Some(old) = pages.keys().next().copied()
-        {
-            pages.remove(&old);
-        }
         pages.insert(*page, fields.clone());
+        if let Some(index) = page_index.as_mut() {
+            index.insert(*page);
+        }
+        if pages.len() > crate::constants::DETECTION_CACHE_PAGES {
+            let index = page_index.get_or_insert_with(|| pages.keys().copied().collect());
+            if let Some(&old) = index.first() {
+                pages.remove(&old);
+                index.remove(&old);
+            }
+        }
     }
+    // Apply the page cap once to the merged set. The lowest page numbers go
+    // first, so a newly scanned low page cannot evict the retained tail of a
+    // very large document only to be dropped itself on a later pass.
+    if pages.len() > crate::constants::DETECTION_CACHE_PAGES {
+        let remove = pages.len() - crate::constants::DETECTION_CACHE_PAGES;
+        let mut by_page = pages.keys().copied().collect::<Vec<_>>();
+        by_page.sort_unstable();
+        for page in by_page.into_iter().take(remove) {
+            pages.remove(&page);
+        }
+    }
+    // Keep one source inside the memory budget. The lowest page numbers go
+    // first, so a later run still reuses the end of a very large document.
+    let mut bytes = pages
+        .values()
+        .map(|fields| estimated_page_bytes(fields))
+        .sum::<usize>();
+    if bytes > limit {
+        let mut by_page = pages.keys().copied().collect::<Vec<_>>();
+        by_page.sort_unstable();
+        for page in by_page {
+            if bytes <= limit {
+                break;
+            }
+            if let Some(fields) = pages.remove(&page) {
+                bytes = bytes.saturating_sub(estimated_page_bytes(&fields));
+            }
+        }
+    }
+}
+
+fn remember_and_store(
+    cache: &mut DetectionCache,
+    order: &mut std::collections::VecDeque<DetectionCacheKey>,
+    disk: Option<&DiskCache>,
+    key: DetectionCacheKey,
+    fresh: &PageResults,
+) {
+    if fresh.is_empty() {
+        return;
+    }
+    let disk = disk.filter(|_| key.4);
+    if disk.is_some_and(|disk| disk.current_generation() != key.3) {
+        return;
+    }
+    remember_pages(cache, order, key.clone(), fresh);
+    let disk = disk.map(|disk| disk.with_model(&key.2, key.3));
+    if let Some(disk) = disk.as_ref()
+        && let Some(pages) = cache.get(&key)
+    {
+        disk.store(&key.0, key.1, pages);
+    }
+}
+
+/// Reopen `path` so the document and its revision-zero cache stamp describe
+/// the same bytes. A bounded snapshot binds both; when none is available the
+/// document opens without a cache identity, matching Open.
+fn reopen_document(
+    path: &Path,
+    password: Option<&str>,
+) -> Result<(PdfDocument, Option<crate::digital_signatures::SourceStamp>), String> {
+    if let Ok((stamp, bytes)) = crate::digital_signatures::SourceStamp::read_snapshot(path) {
+        let mut doc = PdfDocument::from_bytes(&bytes).map_err(|e| e.to_string())?;
+        if doc.needs_password().map_err(|e| e.to_string())?
+            && !doc
+                .authenticate(password.unwrap_or(""))
+                .map_err(|e| e.to_string())?
+        {
+            return Err("PDF could not be authenticated after the file operation".into());
+        }
+        return Ok((doc, Some(stamp)));
+    }
+    Ok((crate::files::open(path, password)?, None))
 }
 
 fn stale_values(shared: &Shared, events: &Sender<Event>, document: u64, revision: u64) {
@@ -272,7 +402,13 @@ fn append_value_fields(scan: &mut ValuesScan, fields: Vec<viewer_core::FormField
     }
 }
 
-pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>, workers: usize) {
+pub(super) fn run(
+    shared: Arc<Shared>,
+    wake: Receiver<()>,
+    events: Sender<Event>,
+    workers: usize,
+    cache_dir: Option<PathBuf>,
+) {
     let (jobs, job_rx) = bounded::<Job>(workers);
     let (completed, results) = bounded::<Completed>(workers);
     let mut threads = Vec::new();
@@ -319,11 +455,15 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
     drop(completed);
     drop(job_rx);
     let mut document: Option<PdfDocument> = None;
-    let mut detection: Option<crate::detection::Detection> = None;
+    let mut detection: Option<crate::detection::DetectionRun> = None;
+    let mut detection_model: Option<crate::detection_cache::ModelIdentity> = None;
+    let mut detection_cache_generation = 0u64;
     let mut detection_done: Option<(u64, usize, Vec<usize>, usize)> = None;
     let mut detection_cache = DetectionCache::new();
     let mut detection_cache_order = std::collections::VecDeque::new();
     let mut pending_detection_cache: PendingDetectionCache = None;
+    let disk_cache = cache_dir.map(DiskCache::new);
+    let mut clear_detection_cache = false;
     let mut can_copy = false;
     let mut journal: Option<viewer_core::SnapshotHistory> = None;
     let mut content: u64 = 0;
@@ -370,11 +510,53 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
         if desired.form_values.is_some() {
             pending_values = desired.form_values;
         }
+        if desired.clear_detection_cache {
+            clear_detection_cache = true;
+        }
+        // Wait for an active detection and its field edit to finish, and do
+        // not clear ahead of a detection command that is already waiting. The
+        // clear flag stays set until the command runs, so its results are also
+        // removed.
+        let queued_detection = desired
+            .file
+            .as_ref()
+            .is_some_and(|command| matches!(&command.action, FileCommandAction::Detect { .. }));
+        if clear_detection_cache
+            && detection.is_none()
+            && detection_done.is_none()
+            && pending_detection_cache.is_none()
+            && !queued_detection
+        {
+            detection_cache.clear();
+            detection_cache_order.clear();
+            let (files, bytes, error) = match disk_cache.as_ref().map(DiskCache::clear) {
+                Some(Ok(report)) => (
+                    report.files,
+                    report.bytes,
+                    (report.failed > 0)
+                        .then(|| format!("Could not remove {} cached files.", report.failed)),
+                ),
+                Some(Err(error)) => (0, 0, Some(error)),
+                None => (0, 0, None),
+            };
+            clear_detection_cache = false;
+            emit(
+                &shared,
+                &events,
+                Event::DetectionCacheCleared {
+                    files,
+                    bytes,
+                    error,
+                },
+            );
+        }
         if let Some(open) = desired.open {
             if detection.take().is_some() {
                 shared.file_busy.store(false, Ordering::Release);
             }
             detection_done = None;
+            detection_model = None;
+            detection_cache_generation = 0;
             pending_detection_cache = None;
             form_queue.clear();
             review_scan = None;
@@ -554,6 +736,7 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                 revision,
                 generation,
                 pages,
+                language,
             } = &command.action
             {
                 let result = (|| {
@@ -576,30 +759,76 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                     if pages.iter().any(|p| *p >= count || !unique.insert(*p)) {
                         return Err("Invalid detection page range".into());
                     }
-                    // Cached results describe the source bytes. An edited
-                    // in-memory revision must always be scanned again.
+                    // Cached results describe the source bytes and the exact
+                    // OCR runtime/model identity selected for this run. An
+                    // edited in-memory revision must always be scanned again.
+                    let scan_model =
+                        (*revision == 0).then(|| crate::detection_cache::model_identity(language));
+                    let scan_generation =
+                        disk_cache.as_ref().map_or(0, DiskCache::current_generation);
                     let cached = if *revision == 0 {
-                        revision_zero_stamp
-                            .as_ref()
-                            .and_then(|stamp| detection_cache.get(&stamp.digest()))
-                            .cloned()
-                            .unwrap_or_default()
+                        let key = revision_zero_stamp.as_ref().and_then(|stamp| {
+                            cache_language(language).map(|language| {
+                                (
+                                    stamp.digest(),
+                                    language,
+                                    scan_model
+                                        .as_ref()
+                                        .map_or_else(String::new, |model| model.key.clone()),
+                                    scan_generation,
+                                    scan_model.as_ref().is_some_and(|model| model.persistent),
+                                )
+                            })
+                        });
+                        match key {
+                            Some(key) => {
+                                if let Some(cached) = detection_cache.get(&key) {
+                                    cached.clone()
+                                } else {
+                                    let cached = if pdf_is_encrypted(doc) || !key.4 {
+                                        PageResults::new()
+                                    } else {
+                                        disk_cache
+                                            .as_ref()
+                                            .map(|disk| disk.with_model(&key.2, key.3))
+                                            .as_ref()
+                                            .map(|disk| disk.load(&key.0, key.1))
+                                            .unwrap_or_default()
+                                    };
+                                    if !cached.is_empty() {
+                                        remember_pages(
+                                            &mut detection_cache,
+                                            &mut detection_cache_order,
+                                            key,
+                                            &cached,
+                                        );
+                                    }
+                                    cached
+                                }
+                            }
+                            None => HashMap::new(),
+                        }
                     } else {
                         HashMap::new()
                     };
-                    Ok::<_, String>(
-                        crate::detection::Detection::new(
+                    Ok::<_, String>((
+                        crate::detection::DetectionRun::new(
                             command.document,
                             *revision,
                             command.operation,
                             *generation,
                             pages.clone(),
+                            language.clone(),
                         )?
                         .with_cache(cached),
-                    )
+                        scan_model,
+                        scan_generation,
+                    ))
                 })();
                 match result {
-                    Ok(job) => {
+                    Ok((job, model, generation)) => {
+                        detection_model = model;
+                        detection_cache_generation = generation;
                         detection = Some(job);
                     }
                     Err(message) => {
@@ -673,21 +902,23 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                         geometry[0] = Some(info.first_page);
                         cursor = 1;
                         can_copy = info.can_copy;
+                        let encrypted = pdf_is_encrypted(&doc);
                         document = Some(doc);
                         shared.file_busy.store(false, Ordering::Release);
                         let h = journal.as_ref().unwrap();
                         let detection_summary = detection_done.take();
-                        if let Some((operation, digest, fresh)) = pending_detection_cache.take()
+                        if let Some((operation, key, fresh)) = pending_detection_cache.take()
                             && detection_summary
                                 .as_ref()
                                 .is_some_and(|(summary_operation, ..)| {
                                     *summary_operation == operation
                                 })
                         {
-                            remember_pages(
+                            remember_and_store(
                                 &mut detection_cache,
                                 &mut detection_cache_order,
-                                digest,
+                                if encrypted { None } else { disk_cache.as_ref() },
+                                key,
                                 &fresh,
                             );
                         }
@@ -961,13 +1192,12 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                                     } else {
                                         source_path.clone()
                                     };
-                                    let reopened = crate::files::open(
-                                        &reopen_path,
-                                        session_password.as_deref(),
-                                    );
+                                    let reopened =
+                                        reopen_document(&reopen_path, session_password.as_deref());
                                     match reopened {
-                                        Ok(doc) => {
+                                        Ok((doc, stamp)) => {
                                             document = Some(doc);
+                                            revision_zero_stamp = stamp;
                                             match moved {
                                                 Ok(()) => {
                                                     source_path = target.clone();
@@ -989,12 +1219,13 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                                                     &target,
                                                     &source_path,
                                                 ) {
-                                                    Ok(()) => match crate::files::open(
+                                                    Ok(()) => match reopen_document(
                                                         &source_path,
                                                         session_password.as_deref(),
                                                     ) {
-                                                        Ok(doc) => {
+                                                        Ok((doc, stamp)) => {
                                                             document = Some(doc);
+                                                            revision_zero_stamp = stamp;
                                                             Err(format!(
                                                                 "Renamed PDF could not be reopened ({e}); rename was rolled back. Original remains open."
                                                             ))
@@ -1091,9 +1322,13 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
             {
                 job.cancel();
             }
-            let previous = job.processed;
+            let previous = job.processed();
             match job.advance(doc) {
                 Ok(true) => {
+                    let scan_model = detection_model.take();
+                    let model_unchanged = scan_model.as_ref().is_some_and(|scan_model| {
+                        scan_model == &crate::detection_cache::model_identity(&job.language)
+                    });
                     let mut job = detection.take().unwrap();
                     let mut review_pages = job
                         .found
@@ -1105,19 +1340,37 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                     review_pages.dedup();
                     let count = job.found.len();
                     let cached_pages = job.cached_pages;
-                    let cache_pages = if job.revision == 0 {
-                        revision_zero_stamp
-                            .as_ref()
-                            .map(|stamp| (stamp.digest(), std::mem::take(&mut job.fresh)))
+                    let cache_pages = if job.revision == 0 && model_unchanged {
+                        revision_zero_stamp.as_ref().and_then(|stamp| {
+                            cache_language(&job.language).map(|language| {
+                                (
+                                    (
+                                        stamp.digest(),
+                                        language,
+                                        scan_model
+                                            .as_ref()
+                                            .map_or_else(String::new, |model| model.key.clone()),
+                                        detection_cache_generation,
+                                        scan_model.as_ref().is_some_and(|model| model.persistent),
+                                    ),
+                                    job.take_cacheable_fresh(),
+                                )
+                            })
+                        })
                     } else {
                         None
                     };
                     if count == 0 {
-                        if let Some((digest, fresh)) = cache_pages {
-                            remember_pages(
+                        if let Some((key, fresh)) = cache_pages {
+                            remember_and_store(
                                 &mut detection_cache,
                                 &mut detection_cache_order,
-                                digest,
+                                if pdf_is_encrypted(doc) {
+                                    None
+                                } else {
+                                    disk_cache.as_ref()
+                                },
+                                key,
                                 &fresh,
                             );
                         }
@@ -1134,8 +1387,8 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                             },
                         );
                     } else {
-                        if let Some((digest, fresh)) = cache_pages {
-                            pending_detection_cache = Some((job.operation, digest, fresh));
+                        if let Some((key, fresh)) = cache_pages {
+                            pending_detection_cache = Some((job.operation, key, fresh));
                         }
                         detection_done = Some((job.operation, count, review_pages, cached_pages));
                         shared.desired.lock().unwrap().file = Some(crate::FileCommand {
@@ -1154,31 +1407,51 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
                     }
                 }
                 Ok(false) => {
-                    if job.processed != previous {
+                    if job.processed() != previous {
                         emit(
                             &shared,
                             &events,
                             Event::DetectionProgress {
                                 document: job.document,
                                 operation: job.operation,
-                                processed: job.processed,
+                                processed: job.processed(),
                                 total: job.total,
                             },
                         );
                     }
                 }
                 Err(message) => {
+                    let scan_model = detection_model.take();
+                    let model_unchanged = scan_model.as_ref().is_some_and(|scan_model| {
+                        scan_model == &crate::detection_cache::model_identity(&job.language)
+                    });
                     let job = detection.take().unwrap();
                     // Completed pages remain useful when a later page fails or
-                    // the user cancels. They are still only for revision 0.
+                    // the user cancels. They are still only for revision 0 and
+                    // only when one OCR runtime produced the whole run.
                     if job.revision == 0
+                        && model_unchanged
                         && let Some(stamp) = revision_zero_stamp.as_ref()
+                        && let Some(language) = cache_language(&job.language)
                     {
-                        remember_pages(
+                        remember_and_store(
                             &mut detection_cache,
                             &mut detection_cache_order,
-                            stamp.digest(),
-                            &job.fresh,
+                            if pdf_is_encrypted(doc) {
+                                None
+                            } else {
+                                disk_cache.as_ref()
+                            },
+                            (
+                                stamp.digest(),
+                                language,
+                                scan_model
+                                    .as_ref()
+                                    .map_or_else(String::new, |model| model.key.clone()),
+                                detection_cache_generation,
+                                scan_model.as_ref().is_some_and(|model| model.persistent),
+                            ),
+                            &job.cacheable_fresh(),
                         );
                     }
                     shared.file_busy.store(false, Ordering::Release);
@@ -1754,6 +2027,181 @@ pub(super) fn run(shared: Arc<Shared>, wake: Receiver<()>, events: Sender<Event>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cache_key(byte: u8) -> DetectionCacheKey {
+        ([byte; 32], "eng", "test-model".into(), 0, true)
+    }
+
+    fn cached_field(page: usize) -> viewer_core::DetectedField {
+        let rect = viewer_core::TextRect {
+            left: 10.,
+            top: 20.,
+            right: 110.,
+            bottom: 40.,
+        };
+        viewer_core::DetectedField {
+            spec: viewer_core::FieldSpec {
+                page,
+                name: format!("field_{page}"),
+                label: "x".repeat(4096),
+                kind: viewer_core::FieldKind::Text,
+                rect,
+                required: false,
+                read_only: false,
+                options: vec!["One".into()],
+                group: String::new(),
+                review: false,
+                date_format: "YYYY-MM-DD".into(),
+                number_format: "1,234.56".into(),
+                currency: "USD".into(),
+                decimals: 2,
+            },
+            confidence: viewer_core::DetectionConfidence {
+                score: 0.5,
+                origin: rect,
+            },
+        }
+    }
+
+    #[test]
+    fn large_source_keeps_all_pages_and_the_memory_limit_evicts_old_pages() {
+        let key = cache_key(2);
+        let mut cache = DetectionCache::new();
+        let mut order = std::collections::VecDeque::new();
+        let large = (0..1_000).map(|page| (page, Vec::new())).collect();
+        remember_pages(&mut cache, &mut order, key.clone(), &large);
+        let pages = cache.get(&key).expect("cached source");
+        assert_eq!(pages.len(), 1_000, "a 1,000-page source must stay cached");
+        assert!(pages.contains_key(&999));
+
+        // The byte budget, not the page cap, must bound a source that cannot
+        // fit. The newest pages stay, so a later run scans the least data.
+        let mut cache = DetectionCache::new();
+        let mut order = std::collections::VecDeque::new();
+        let dense = (0..1_000)
+            .map(|page| (page, vec![cached_field(page), cached_field(page)]))
+            .collect::<PageResults>();
+        let limit = crate::constants::DETECTION_CACHE_FILE_BYTES as usize;
+        let before = dense
+            .values()
+            .map(|fields| estimated_page_bytes(fields))
+            .sum::<usize>();
+        assert!(before > limit, "the test source must exceed the limit");
+        remember_pages(&mut cache, &mut order, key.clone(), &dense);
+        let pages = cache.get(&key).expect("cached source");
+        assert!(pages.len() < 1_000, "the memory limit must remove pages");
+        assert!(!pages.contains_key(&0), "the oldest pages must go first");
+        assert!(pages.contains_key(&999), "the newest pages must stay");
+        assert!(
+            pages
+                .values()
+                .map(|fields| estimated_page_bytes(fields))
+                .sum::<usize>()
+                <= limit
+        );
+    }
+
+    #[test]
+    fn an_empty_scan_does_not_create_a_cache_entry() {
+        let key = cache_key(3);
+        let mut cache = DetectionCache::new();
+        let mut order = std::collections::VecDeque::new();
+        remember_and_store(
+            &mut cache,
+            &mut order,
+            None,
+            key.clone(),
+            &PageResults::new(),
+        );
+        assert!(!cache.contains_key(&key));
+        assert!(order.is_empty());
+    }
+
+    #[test]
+    fn memory_only_cache_results_are_still_reused() {
+        let key = cache_key(5);
+        let mut cache = DetectionCache::new();
+        let mut order = std::collections::VecDeque::new();
+        let fresh = PageResults::from([(0, Vec::new())]);
+        remember_and_store(&mut cache, &mut order, None, key.clone(), &fresh);
+        assert!(
+            cache.get(&key).is_some_and(|pages| pages.contains_key(&0)),
+            "encrypted documents use memory-only caching rather than no caching"
+        );
+    }
+
+    #[test]
+    fn an_unidentified_runtime_is_memory_only() {
+        let mut key = cache_key(6);
+        key.4 = false;
+        let dir = std::env::temp_dir().join(format!(
+            "pdfree-volatile-cache-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |time| time.as_nanos())
+        ));
+        let disk = DiskCache::new(dir.clone());
+        let mut cache = DetectionCache::new();
+        let mut order = std::collections::VecDeque::new();
+        let fresh = PageResults::from([(0, Vec::new())]);
+        remember_and_store(&mut cache, &mut order, Some(&disk), key.clone(), &fresh);
+        assert!(
+            cache.get(&key).is_some_and(|pages| pages.contains_key(&0)),
+            "an unidentified runtime can still use the session memory cache"
+        );
+        let disk_files = std::fs::read_dir(&dir).map_or(0, |entries| {
+            entries
+                .flatten()
+                .filter(|entry| {
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with("pdfree-detection-v")
+                })
+                .count()
+        });
+        assert_eq!(disk_files, 0, "an unidentified runtime must not persist");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_page_cap_applies_after_merging_new_pages() {
+        let key = cache_key(4);
+        let mut cache = DetectionCache::new();
+        let mut order = std::collections::VecDeque::new();
+        let cap = crate::constants::DETECTION_CACHE_PAGES;
+        let high = (1..=cap).map(|page| (page, Vec::new())).collect();
+        remember_pages(&mut cache, &mut order, key.clone(), &high);
+        let low = std::collections::HashMap::from([(0, Vec::new())]);
+        remember_pages(&mut cache, &mut order, key.clone(), &low);
+        let pages = cache.get(&key).expect("cached source");
+        assert_eq!(pages.len(), cap);
+        assert!(
+            !pages.contains_key(&0),
+            "a new low page must not evict the retained high-page tail"
+        );
+        assert!(pages.contains_key(&1));
+        assert!(pages.contains_key(&cap));
+    }
+
+    #[test]
+    fn encryption_detection_is_conservative() {
+        use mupdf::pdf::{Encryption, PdfWriteOptions};
+
+        let mut plain = PdfDocument::new();
+        plain.new_page((500., 500.)).unwrap();
+        assert!(!pdf_is_encrypted(&plain));
+        let mut options = PdfWriteOptions::default();
+        options
+            .set_encryption(Encryption::Aes256)
+            .set_owner_password("owner")
+            .set_user_password("reader");
+        let mut bytes = vec![];
+        plain.write_to_with_options(&mut bytes, options).unwrap();
+        let encrypted = PdfDocument::from_bytes(&bytes).unwrap();
+        assert!(pdf_is_encrypted(&encrypted));
+    }
 
     #[test]
     fn a_scan_at_an_old_revision_reports_stale_progress_without_reading_more_pages() {

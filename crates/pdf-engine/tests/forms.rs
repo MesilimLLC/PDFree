@@ -539,6 +539,108 @@ fn a_values_import_sets_every_field_as_one_undo_step() {
 }
 
 #[test]
+fn delete_many_removes_selected_fields_in_one_undo_step() {
+    let e = Engine::spawn(1);
+    e.open(
+        1,
+        1,
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/blank.pdf"),
+    );
+    wait(&e, |v| matches!(v, Event::Opened { .. }));
+    assert!(e.edit(
+        1,
+        0,
+        1,
+        2,
+        EditCommand::Form(FormEdit::Create(vec![
+            field(FieldKind::Text, "keep_name", 40.),
+            field(FieldKind::Text, "drop_name", 80.),
+            field(FieldKind::Text, "drop_phone", 120.),
+        ]))
+    ));
+    let rev = changed(&e);
+    let created = fields(&e, rev);
+    let drop = ["drop_name", "drop_phone"]
+        .iter()
+        .map(|name| created.iter().find(|f| f.spec.name == *name).unwrap().id)
+        .collect::<Vec<_>>();
+    // A repeated id must not delete the wrong field or add an undo step.
+    let mut ids = drop.clone();
+    ids.push(drop[0]);
+    assert!(e.edit(1, rev, 2, 3, EditCommand::Form(FormEdit::DeleteMany(ids))));
+    let rev = changed(&e);
+    let left = fields(&e, rev);
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].spec.name, "keep_name");
+
+    // The whole selection returns with one undo.
+    assert!(e.edit(1, rev, 3, 4, EditCommand::Undo));
+    let rev = changed(&e);
+    assert_eq!(fields(&e, rev).len(), 3);
+}
+
+#[test]
+fn confirm_all_clears_review_on_selected_fields_in_one_undo_step() {
+    let e = Engine::spawn(1);
+    e.open(
+        1,
+        1,
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/blank.pdf"),
+    );
+    wait(&e, |v| matches!(v, Event::Opened { .. }));
+    let mut first = field(FieldKind::Text, "first_review", 40.);
+    first.review = true;
+    let mut second = field(FieldKind::Text, "second_review", 80.);
+    second.review = true;
+    let plain = field(FieldKind::Text, "plain", 120.);
+    assert!(e.edit(
+        1,
+        0,
+        1,
+        2,
+        EditCommand::Form(FormEdit::Create(vec![first, second, plain]))
+    ));
+    let rev = changed(&e);
+    let created = fields(&e, rev);
+    let mut ids = ["first_review", "second_review"]
+        .iter()
+        .map(|name| created.iter().find(|f| f.spec.name == *name).unwrap().id)
+        .collect::<Vec<_>>();
+    // A repeated ID must not count against the batch limit or repeat writes.
+    ids.push(ids[0]);
+    assert!(e.edit(1, rev, 2, 3, EditCommand::Form(FormEdit::ConfirmAll(ids))));
+    let rev = changed(&e);
+    let confirmed = fields(&e, rev);
+    let reviewed = confirmed
+        .iter()
+        .filter(|f| f.spec.name.ends_with("review"))
+        .collect::<Vec<_>>();
+    assert_eq!(reviewed.len(), 2, "both reviewed fields must exist");
+    assert!(
+        reviewed.iter().all(|f| !f.spec.review),
+        "both reviewed fields must be confirmed"
+    );
+    assert!(
+        confirmed
+            .iter()
+            .any(|f| f.spec.name == "plain" && !f.spec.review),
+        "the unreviewed field must survive unchanged"
+    );
+    assert!(e.edit(1, rev, 3, 4, EditCommand::Undo));
+    let rev = changed(&e);
+    let restored = fields(&e, rev);
+    let reviewed = restored
+        .iter()
+        .filter(|f| f.spec.name.ends_with("review"))
+        .collect::<Vec<_>>();
+    assert_eq!(reviewed.len(), 2, "undo must restore both reviewed fields");
+    assert!(
+        reviewed.iter().all(|f| f.spec.review),
+        "one undo must restore both review marks"
+    );
+}
+
+#[test]
 fn a_check_request_from_a_stale_revision_is_answered_so_the_ui_can_retry() {
     let e = Engine::spawn(1);
     e.open(
@@ -566,6 +668,46 @@ fn a_check_request_from_a_stale_revision_is_answered_so_the_ui_can_retry() {
         }
         _ => unreachable!(),
     }
+}
+
+#[test]
+fn form_pages_delivers_eighteen_active_pages_with_pending_and_review() {
+    let e = Engine::spawn(1);
+    e.open(
+        1,
+        1,
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/office.pdf"),
+    );
+    wait(&e, |v| matches!(v, Event::Opened { .. }));
+    let fields = (0..20)
+        .map(|page| {
+            let mut spec = field(FieldKind::Text, &format!("page_{page}_field"), 40.);
+            spec.page = page;
+            spec.review = page == 19;
+            spec
+        })
+        .collect();
+    assert!(e.edit(1, 0, 1, 2, EditCommand::Form(FormEdit::Create(fields))));
+    let revision = changed(&e);
+    e.form_pages(1, revision, (0..20).collect());
+    let mut pages = std::collections::BTreeSet::new();
+    while pages.len() < 20 {
+        match e
+            .events
+            .recv_timeout(Duration::from_secs(30))
+            .expect("engine event")
+        {
+            Event::Forms { page, .. } => {
+                pages.insert(page);
+            }
+            Event::ReaderError { message, .. } => panic!("{message}"),
+            _ => {}
+        }
+    }
+    assert_eq!(
+        pages.into_iter().collect::<Vec<_>>(),
+        (0..20).collect::<Vec<_>>()
+    );
 }
 
 #[test]

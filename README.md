@@ -16,7 +16,7 @@ Requirements: Rust 1.97.1 MSVC, Python 3, Visual Studio C++ Build Tools with the
 ./target/release/pdfree.exe ./tests/corpus/office.pdf
 ```
 
-The first build downloads public Rust dependencies. The application itself has no network services, telemetry, JavaScript execution, or cloud requirements. The portable package includes pinned English OCR for field detection. Use the portable folder produced by `scripts/package.ps1` for local deployment; source and the lockfile remain in this repository.
+The first build downloads public Rust dependencies. The application itself has no network services, telemetry, JavaScript execution, or cloud requirements. The portable package includes pinned English and Spanish OCR for field detection. Use the portable folder produced by `scripts/package.ps1` for local deployment; source and the lockfile remain in this repository.
 
 Linux builds use Rust 1.97.1, system OpenSSL, and the native Wayland/X11, font, and MuPDF build dependencies installed by the Linux jobs in [.github/workflows/ci.yml](.github/workflows/ci.yml). Set `BINDGEN_EXTRA_CLANG_ARGS='-include stddef.h'` when building directly with Cargo. Run `bash scripts/check-linux.sh` for format, Clippy, workspace tests, and pinned offline OCR qualification; build a target package with `bash scripts/package-linux.sh ubuntu24.04` or `bash scripts/package-linux.sh debian13`.
 
@@ -33,7 +33,7 @@ The portable ZIP remains available. If you use it instead, extract it to a folde
 
 ## Linux installation
 
-Download the matching `PDFree-<version>-linux-ubuntu24.04-x86_64.deb` or `PDFree-<version>-linux-debian13-x86_64.deb` package and install it with `sudo apt install ./PDFree-<version>-linux-<distro>-x86_64.deb`. The package registers PDFree in the desktop application menu and as an **Open With** choice for PDFs; it does not change the current default PDF app. It uses XDG Portal dialogs, `xdg-open` for web links, CUPS (`cups-client`) for printing, distro Tesseract with English language data for offline OCR, and system OpenSSL for certificate signing.
+Download the matching `PDFree-<version>-linux-ubuntu24.04-x86_64.deb` or `PDFree-<version>-linux-debian13-x86_64.deb` package and install it with `sudo apt install ./PDFree-<version>-linux-<distro>-x86_64.deb`. The package registers PDFree in the desktop application menu and as an **Open With** choice for PDFs; it does not change the current default PDF app. It uses XDG Portal dialogs, `xdg-open` for web links, CUPS (`cups-client`) for printing, distro Tesseract with English and Spanish language data for offline OCR, and system OpenSSL for certificate signing.
 
 ## Releasing
 
@@ -102,7 +102,7 @@ Click the **Form** button to open the form panel. If the current page has no fie
 
 The panel's **Field tools** draw fields, move or resize selected rectangles, duplicate/delete fields, and apply labels, required/read-only settings, choice options, or semantic types. Text, multiline text, Date, Number, Checkbox, Radio button, Dropdown, List, Visual signature, and Digital signature are available. Date and Number use standard PDF text fields with PDFree validation metadata. Incompatible values must be resolved or cleared before conversion. Imported complex field trees remain fill-only; PDFree-created radio members support geometry and deletion while keeping group identity.
 
-**Detect Fields** analyzes the current page, a page range, or the document (up to 100 pages per run). It combines text/vector geometry and local English OCR, including scanned and mixed pages. Detection creates fields in one undoable operation and opens uncertain results for review. No personal values are inferred. Cancel before installation leaves the document unchanged. Missing or failed OCR leaves manual drawing available. Corrections and deleted detections are preserved on subsequent runs.
+**Detect Fields** analyzes the current page, a page range, or the whole document in 100-page chunks. It combines text/vector geometry and local English or Spanish OCR that follows the panel language, including scanned and mixed pages. Detection creates fields in one undoable operation and opens uncertain results in a review queue with a suggested type and batch confirmation. No personal values are inferred. Cancel before installation leaves the document unchanged. Missing or failed OCR leaves manual drawing available. Corrections and deleted detections are preserved on subsequent runs.
 
 Visual signatures support typing with the bundled Caveat font, drawing, or importing PNG/JPEG images. Marks are ordinary visible PDF appearances. They do not certify identity. Images and strokes are session-local unless embedded in the saved PDF; PDFree does not retain a reusable signature library.
 

@@ -1,6 +1,7 @@
-//! Persisted UI preferences: sidebar visibility/widths and colour scheme.
-//! Stored as JSON in the platform's user configuration directory. Failures to
-//! read or write are ignored so a read-only profile never blocks the viewer.
+//! Persisted UI preferences and platform storage paths. UI settings are stored
+//! as JSON in the platform's user configuration directory; the field detection
+//! cache lives in the platform's user cache directory. Failures to read or
+//! write preferences are ignored so a read-only profile never blocks the viewer.
 
 use crate::{AppWindow, DeckRow};
 use slint::{Model, ModelRc, SharedString, VecModel};
@@ -21,6 +22,7 @@ impl MotionMode {
         match value {
             Some("interface") => Self::Interface,
             Some("off") => Self::Off,
+            Some("windows" | "follow-system") => Self::FollowSystem,
             _ => Self::FollowSystem,
         }
     }
@@ -59,10 +61,10 @@ pub struct UiSettings {
     pub form_width: f32,
     pub dark_mode: bool,
     pub motion_mode: MotionMode,
-    pub high_contrast: bool,
-    pub locale: String,
     pub recents_enabled: bool,
     pub recent_paths: Vec<String>,
+    pub high_contrast: bool,
+    pub locale: String,
 }
 
 impl Default for UiSettings {
@@ -75,56 +77,149 @@ impl Default for UiSettings {
             form_width: 300.0,
             dark_mode: false,
             motion_mode: MotionMode::FollowSystem,
-            high_contrast: false,
-            locale: "en-US".into(),
             recents_enabled: false,
             recent_paths: Vec::new(),
+            high_contrast: false,
+            locale: "en-US".into(),
         }
     }
 }
 
 fn settings_path() -> Option<PathBuf> {
-    #[cfg(windows)]
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .or_else(|| std::env::current_dir().ok())?;
     #[cfg(target_os = "linux")]
-    let base = linux_config_home(
+    let base = linux_home_dir(
         std::env::var_os("XDG_CONFIG_HOME").as_deref(),
         std::env::var_os("HOME").as_deref(),
+        ".config",
     )?;
-    #[cfg(not(any(windows, target_os = "linux")))]
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .or_else(|| std::env::current_dir().ok())?;
+    #[cfg(not(target_os = "linux"))]
+    let base = local_app_base()?;
+    Some(app_dir(base).join("ui-settings.json"))
+}
+
+fn app_dir(base: PathBuf) -> PathBuf {
     #[cfg(windows)]
-    let app_dir = "PDFree";
+    let name = "PDFree";
     #[cfg(not(windows))]
-    let app_dir = "pdfree";
-    Some(base.join(app_dir).join("ui-settings.json"))
+    let name = "pdfree";
+    base.join(name)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn local_app_base() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_dir().ok())
 }
 
 #[cfg(target_os = "linux")]
-fn linux_config_home(
-    xdg_config_home: Option<&std::ffi::OsStr>,
+fn linux_home_dir(
+    xdg_home: Option<&std::ffi::OsStr>,
     home: Option<&std::ffi::OsStr>,
+    fallback: &str,
 ) -> Option<PathBuf> {
-    xdg_config_home
+    xdg_home
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .or_else(|| {
             home.map(PathBuf::from)
                 .filter(|path| path.is_absolute())
-                .map(|path| path.join(".config"))
+                .map(|path| path.join(fallback))
         })
 }
 
+/// Folder for cached detection page results. It is separate from settings so
+/// the app can remove the whole cache without touching preferences. No page
+/// pixels or full-page OCR text are stored; field names, labels, options and
+/// boxes are. The engine creates the folder on the first write, and a missing
+/// folder keeps detection in memory only.
+fn detection_cache_dir_from(
+    local_app_data: Option<PathBuf>,
+    xdg_cache_home: Option<PathBuf>,
+    home: Option<PathBuf>,
+) -> Option<PathBuf> {
+    local_app_data
+        .filter(|path| path.is_absolute())
+        .or_else(|| xdg_cache_home.filter(|path| path.is_absolute()))
+        .or_else(|| {
+            home.map(|path| path.join(".cache"))
+                .filter(|path| path.is_absolute())
+        })
+        .map(detection_cache_path)
+}
+
+pub(crate) fn detection_cache_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    #[cfg(not(windows))]
+    let local_app_data = None;
+    detection_cache_dir_from(
+        local_app_data,
+        std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from),
+        std::env::var_os("HOME").map(PathBuf::from),
+    )
+}
+
+/// Detection results written by builds that used the `PDFree` folder name on
+/// every platform. Off Windows the folder is now lowercase `pdfree`, so the
+/// old files would sit in `~/.cache/PDFree` forever and "clear cache" could
+/// never reach them. The cache is regenerable, so drop the stale folder at
+/// startup.
+pub(crate) fn remove_legacy_detection_cache() {
+    #[cfg(not(windows))]
+    {
+        let base = std::env::var_os("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .filter(|path| path.is_absolute())
+                    .map(|path| path.join(".cache"))
+            });
+        if let Some(dir) = base.map(|base| base.join("PDFree").join("detection-cache")) {
+            // Case-insensitive filesystems resolve both spellings to the
+            // active cache, so only a distinct legacy directory may go.
+            if detection_cache_dir().is_some_and(|active| same_directory(&dir, &active)) {
+                return;
+            }
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+/// Whether two paths name the same directory. On Unix the device and inode
+/// decide; elsewhere the canonical paths are compared.
+#[cfg(not(windows))]
+fn same_directory(a: &std::path::Path, b: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match (std::fs::metadata(a), std::fs::metadata(b)) {
+            (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+            _ => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+fn detection_cache_path(base: PathBuf) -> PathBuf {
+    app_dir(base).join("detection-cache")
+}
+
 pub fn load() -> UiSettings {
+    let defaults = UiSettings::default();
     let Some(path) = settings_path() else {
-        return UiSettings::default();
+        return defaults;
     };
     let Ok(text) = std::fs::read_to_string(path) else {
-        return UiSettings::default();
+        return defaults;
     };
     decode(&text)
 }
@@ -160,17 +255,6 @@ fn decode_value(value: &serde_json::Value) -> UiSettings {
         form_width: number("form_width", defaults.form_width).clamp(240.0, 480.0),
         dark_mode: flag("dark_mode", defaults.dark_mode),
         motion_mode: MotionMode::from_value(value.get("motion_mode").and_then(|v| v.as_str())),
-        high_contrast: flag("high_contrast", defaults.high_contrast),
-        locale: value
-            .get("locale")
-            .and_then(serde_json::Value::as_str)
-            .and_then(|code| {
-                crate::i18n::UI_LOCALES
-                    .iter()
-                    .find(|candidate| candidate.code().eq_ignore_ascii_case(code.trim()))
-                    .map(|candidate| candidate.code().to_string())
-            })
-            .unwrap_or(defaults.locale),
         recents_enabled: flag("recents_enabled", false),
         recent_paths: if flag("recents_enabled", false) {
             value
@@ -185,6 +269,17 @@ fn decode_value(value: &serde_json::Value) -> UiSettings {
         } else {
             Vec::new()
         },
+        high_contrast: flag("high_contrast", defaults.high_contrast),
+        locale: value
+            .get("locale")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|code| {
+                crate::i18n::UI_LOCALES
+                    .iter()
+                    .find(|candidate| candidate.code().eq_ignore_ascii_case(code.trim()))
+                    .map(|candidate| candidate.code().to_string())
+            })
+            .unwrap_or(defaults.locale),
     }
 }
 
@@ -207,10 +302,10 @@ fn encode(settings: &UiSettings) -> serde_json::Value {
         "form_width": settings.form_width,
         "dark_mode": settings.dark_mode,
         "motion_mode": settings.motion_mode.value(),
-        "high_contrast": settings.high_contrast,
-        "locale": settings.locale,
         "recents_enabled": settings.recents_enabled,
         "recent_paths": settings.recent_paths,
+        "high_contrast": settings.high_contrast,
+        "locale": settings.locale,
     })
 }
 
@@ -222,15 +317,6 @@ pub fn apply(ui: &AppWindow, settings: &UiSettings) {
     ui.set_form_width(settings.form_width);
     ui.set_dark_mode(settings.dark_mode);
     ui.set_motion_mode(settings.motion_mode.index());
-    ui.set_high_contrast(settings.high_contrast);
-    let locale = viewer_core::Locale::from_code(&settings.locale);
-    ui.set_form_locale(
-        crate::i18n::UI_LOCALES
-            .iter()
-            .position(|candidate| *candidate == locale)
-            .unwrap_or(0) as i32,
-    );
-    crate::i18n::apply_defaults(ui, locale);
     ui.set_recents_enabled(settings.recents_enabled);
     set_recents(
         ui,
@@ -240,6 +326,15 @@ pub fn apply(ui: &AppWindow, settings: &UiSettings) {
             .map(|p| p.as_str().into())
             .collect(),
     );
+    ui.set_high_contrast(settings.high_contrast);
+    let locale = viewer_core::Locale::from_code(&settings.locale);
+    ui.set_form_locale(
+        crate::i18n::UI_LOCALES
+            .iter()
+            .position(|candidate| *candidate == locale)
+            .unwrap_or(0) as i32,
+    );
+    crate::i18n::apply_defaults(ui, locale);
 }
 
 pub fn snapshot(ui: &AppWindow) -> UiSettings {
@@ -251,10 +346,6 @@ pub fn snapshot(ui: &AppWindow) -> UiSettings {
         form_width: ui.get_form_width(),
         dark_mode: ui.get_dark_mode(),
         motion_mode: MotionMode::from_index(ui.get_motion_mode()),
-        high_contrast: ui.get_high_contrast(),
-        locale: crate::i18n::locale_for_index(ui.get_form_locale())
-            .code()
-            .into(),
         recents_enabled: ui.get_recents_enabled(),
         recent_paths: if ui.get_recents_enabled() {
             ui.get_recent_paths()
@@ -264,6 +355,10 @@ pub fn snapshot(ui: &AppWindow) -> UiSettings {
         } else {
             Vec::new()
         },
+        high_contrast: ui.get_high_contrast(),
+        locale: crate::i18n::locale_for_index(ui.get_form_locale())
+            .code()
+            .into(),
     }
 }
 
@@ -336,7 +431,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn motion_preferences_round_trip() {
+    fn motion_preferences_round_trip_and_unknown_profiles_follow_windows() {
         for motion_mode in [
             MotionMode::FollowSystem,
             MotionMode::Interface,
@@ -349,21 +444,90 @@ mod tests {
             assert_eq!(decode_value(&encode(&settings)).motion_mode, motion_mode);
             assert_eq!(MotionMode::from_index(motion_mode.index()), motion_mode);
         }
+        for value in [
+            serde_json::json!({}),
+            serde_json::json!({"motion_mode":"future"}),
+            serde_json::json!({"motion_mode":"windows"}),
+        ] {
+            assert_eq!(decode_value(&value).motion_mode, MotionMode::FollowSystem);
+        }
         assert_eq!(
-            decode(r#"{"motion_mode":"windows"}"#).motion_mode,
-            MotionMode::FollowSystem
+            encode(&UiSettings::default())["motion_mode"],
+            "follow-system"
         );
     }
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn linux_config_home_requires_absolute_paths() {
+    fn linux_config_path_uses_absolute_xdg_home_or_home_config() {
         use std::ffi::OsStr;
         assert_eq!(
-            linux_config_home(Some(OsStr::new("relative")), Some(OsStr::new("/home/test"))),
+            linux_home_dir(
+                Some(OsStr::new("/tmp/config")),
+                Some(OsStr::new("/home/test")),
+                ".config"
+            ),
+            Some(PathBuf::from("/tmp/config"))
+        );
+        assert_eq!(
+            linux_home_dir(
+                Some(OsStr::new("relative")),
+                Some(OsStr::new("/home/test")),
+                ".config"
+            ),
             Some(PathBuf::from("/home/test/.config"))
         );
-        assert_eq!(linux_config_home(None, None), None);
+        assert_eq!(linux_home_dir(None, None, ".config"), None);
+    }
+
+    #[test]
+    fn detection_cache_requires_a_private_root() {
+        let root = std::env::current_dir().unwrap();
+        let xdg = root.join("xdg-cache");
+        let home = root.join("home");
+        let folder = if cfg!(windows) { "PDFree" } else { "pdfree" };
+        assert_eq!(detection_cache_dir_from(None, None, None), None);
+        assert_eq!(
+            detection_cache_dir_from(
+                Some(PathBuf::from("relative")),
+                Some(PathBuf::from("relative")),
+                Some(PathBuf::from("relative")),
+            ),
+            None
+        );
+        assert_eq!(
+            detection_cache_dir_from(None, Some(xdg.clone()), Some(home.clone())),
+            Some(xdg.join(folder).join("detection-cache"))
+        );
+        assert_eq!(
+            detection_cache_dir_from(None, None, Some(home.clone())),
+            Some(home.join(".cache").join(folder).join("detection-cache"))
+        );
+        let local = root.join("local");
+        assert_eq!(
+            detection_cache_dir_from(Some(local.clone()), Some(xdg), Some(home.clone())),
+            Some(local.join(folder).join("detection-cache"))
+        );
+        assert_eq!(
+            detection_cache_dir_from(Some(PathBuf::from("relative")), None, Some(home.clone())),
+            Some(home.join(".cache").join(folder).join("detection-cache"))
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn recents_accept_drive_paths_but_not_unc_or_device_paths() {
+        assert!(is_local_recent(r"C:\docs\file.pdf"));
+        assert!(is_local_recent("C:/docs/file.pdf"));
+        for path in [
+            r"C:relative.pdf",
+            r"\\server\share\file.pdf",
+            "//server/share/file.pdf",
+            "//?/C:/file.pdf",
+            "//./C:/file.pdf",
+        ] {
+            assert!(!is_local_recent(path), "{path}");
+        }
     }
 
     #[test]
@@ -387,20 +551,5 @@ mod tests {
     #[test]
     fn stored_locale_is_trimmed_and_case_normalized() {
         assert_eq!(decode(r#"{"locale":" ES-es "}"#).locale, "es-ES");
-    }
-    #[cfg(windows)]
-    #[test]
-    fn recents_accept_drive_paths_but_not_unc_or_device_paths() {
-        assert!(is_local_recent(r"C:\docs\file.pdf"));
-        assert!(is_local_recent("C:/docs/file.pdf"));
-        for path in [
-            r"C:relative.pdf",
-            r"\\server\share\file.pdf",
-            "//server/share/file.pdf",
-            "//?/C:/file.pdf",
-            "//./C:/file.pdf",
-        ] {
-            assert!(!is_local_recent(path), "{path}");
-        }
     }
 }
