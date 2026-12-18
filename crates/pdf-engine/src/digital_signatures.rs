@@ -539,6 +539,13 @@ pub(crate) fn verify_signature_bytes(
             .map_err(err)?;
         *n = usize::try_from(value).map_err(|_| "Negative byte range")?;
     }
+    // A signature that ends before the end of the file means the file was
+    // changed after signing; say so instead of a generic coverage failure.
+    if r[0] == 0 && r[1] < r[2] && r[2].checked_add(r[3]).is_some_and(|end| end < bytes.len()) {
+        return Err(
+            "This file was changed after it was signed, so the signature no longer covers all of it.".into(),
+        );
+    }
     if r[0] != 0
         || r[1] >= r[2]
         || r[2].checked_add(r[3]) != Some(bytes.len())

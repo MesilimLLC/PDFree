@@ -173,9 +173,70 @@ fn spanish_detection_scope(scope: &str) -> String {
 
 /// Translate status and validation messages that the form worker or validator
 /// produces. Unknown text passes through unchanged, so an error is never lost.
+/// Spanish label for a signing-detail field; English is the key itself.
+pub fn detail_label(locale: Locale, label: &str) -> String {
+    if locale != Locale::EsEs {
+        return label.to_string();
+    }
+    match label {
+        "Signer" => "Firmante",
+        "Reason" => "Motivo",
+        "Location" => "Ubicación",
+        "Contact" => "Contacto",
+        "Signed (as the signer states)" => "Firmado (según declara el firmante)",
+        "Certificate subject" => "Sujeto del certificado",
+        "Issued by" => "Emitido por",
+        "Serial number" => "Número de serie",
+        "Valid from" => "Válido desde",
+        "Valid until" => "Válido hasta",
+        "SHA-256 fingerprint" => "Huella SHA-256",
+        "Certificate" => "Certificado",
+        other => other,
+    }
+    .into()
+}
+
+/// Spanish text for the signing and certificate-export messages built in code.
+fn signing_status(message: &str) -> Option<String> {
+    let label = |l: &str| match l {
+        "Reason" => "El motivo",
+        "Location" => "La ubicación",
+        _ => "El contacto",
+    };
+    for l in ["Reason", "Location", "Contact"] {
+        if message == format!("{l} must be at most 200 characters.") {
+            return Some(format!(
+                "{} debe tener como máximo 200 caracteres.",
+                label(l)
+            ));
+        }
+        if message == format!("{l} cannot contain control characters.") {
+            return Some(format!(
+                "{} no puede contener caracteres de control.",
+                label(l)
+            ));
+        }
+        if message == format!("{l} contains a reserved byte-range text.") {
+            return Some(format!("{} contiene un texto reservado.", label(l)));
+        }
+    }
+    if let Some(rest) = message.strip_prefix("Exported the signer's public certificate to ") {
+        let path = rest.strip_suffix(". It contains no private key.")?;
+        return Some(format!(
+            "Se exportó el certificado público del firmante a {path}. No contiene clave privada."
+        ));
+    }
+    message
+        .strip_prefix("Could not export the certificate: ")
+        .map(|e| format!("No se pudo exportar el certificado: {e}"))
+}
+
 pub fn status(locale: Locale, message: &str) -> String {
     if locale != Locale::EsEs {
         return message.to_string();
+    }
+    if let Some(text) = signing_status(message) {
+        return text;
     }
     match message {
         "Fix the listed fields, then run the action again." => {
@@ -472,6 +533,23 @@ pub fn text(locale: Locale) -> FormText {
             kind_list: "Lista".into(),
             kind_visual_signature: "Firma visual".into(),
             kind_digital_signature: "Firma digital".into(),
+            sign_explain: "Firme el PDF guardado con su certificado local. El nuevo archivo firmado se abre en solo lectura.".into(),
+            sign_password: "Contraseña del certificado".into(),
+            sign_password_hint: "Contraseña del certificado PKCS#12".into(),
+            sign_reason: "Motivo (opcional)".into(),
+            sign_reason_hint: "Por qué firma".into(),
+            sign_location: "Ubicación (opcional)".into(),
+            sign_location_hint: "Dónde firma".into(),
+            sign_contact: "Contacto (opcional)".into(),
+            sign_contact_hint: "Correo o teléfono para consultas".into(),
+            sign_note: "El motivo, la ubicación y el contacto son declaraciones suyas; el certificado no las demuestra. Se comprobará la integridad de la firma. No se comprueban la confianza ni la revocación del certificado.".into(),
+            sign_apply: "Firmar PDF".into(),
+            count_reason: "Motivo".into(),
+            count_location: "Ubicación".into(),
+            count_contact: "Contacto".into(),
+            details_open: "Detalles de la firma…".into(),
+            details_title: "Detalles de la firma".into(),
+            details_export: "Exportar certificado…".into(),
             page_prefix: "Página ".into(),
             loading_field: "Cargando el campo seleccionado…".into(),
             field_fallback: "Campo sin etiqueta".into(),
@@ -605,6 +683,23 @@ pub fn text(locale: Locale) -> FormText {
             kind_list: "List".into(),
             kind_visual_signature: "Visual signature".into(),
             kind_digital_signature: "Digital signature".into(),
+            sign_explain: "Sign the saved PDF with your local certificate. The new signed output opens read-only.".into(),
+            sign_password: "Certificate password".into(),
+            sign_password_hint: "PKCS#12 certificate password".into(),
+            sign_reason: "Reason (optional)".into(),
+            sign_reason_hint: "Why you are signing".into(),
+            sign_location: "Location (optional)".into(),
+            sign_location_hint: "Where you are signing".into(),
+            sign_contact: "Contact (optional)".into(),
+            sign_contact_hint: "Email or phone for questions".into(),
+            sign_note: "Reason, location and contact are your own statements; the certificate does not prove them. Signature integrity will be checked. Certificate trust and revocation are not checked.".into(),
+            sign_apply: "Sign PDF".into(),
+            count_reason: "Reason".into(),
+            count_location: "Location".into(),
+            count_contact: "Contact".into(),
+            details_open: "Signature details…".into(),
+            details_title: "Signature details".into(),
+            details_export: "Export certificate…".into(),
             page_prefix: "Page ".into(),
             loading_field: "Loading the selected field…".into(),
             field_fallback: "Unlabelled field".into(),
@@ -667,6 +762,28 @@ mod tests {
                 copy.types_signatures.as_str()
             );
         }
+    }
+
+    #[test]
+    fn signing_copy_is_translated() {
+        let spanish = text(Locale::EsEs);
+        assert_eq!(spanish.sign_apply, "Firmar PDF");
+        assert_eq!(spanish.details_title, "Detalles de la firma");
+        assert_eq!(text(Locale::EnUs).sign_apply, "Sign PDF");
+        assert_eq!(detail_label(Locale::EsEs, "Issued by"), "Emitido por");
+        assert_eq!(detail_label(Locale::EnUs, "Issued by"), "Issued by");
+        assert_eq!(
+            status(Locale::EsEs, "Reason must be at most 200 characters."),
+            "El motivo debe tener como máximo 200 caracteres."
+        );
+        assert_eq!(
+            status(Locale::EsEs, "Could not export the certificate: denied"),
+            "No se pudo exportar el certificado: denied"
+        );
+        assert_eq!(
+            status(Locale::EnUs, "Reason must be at most 200 characters."),
+            "Reason must be at most 200 characters."
+        );
     }
 
     #[test]

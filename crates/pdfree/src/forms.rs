@@ -1257,6 +1257,7 @@ impl State {
         ui.set_signature_details_visible(false);
         ui.set_signature_details_can_export(false);
         ui.set_signature_detail_rows(ModelRc::default());
+        ui.set_signature_details_error(false);
         ui.set_signature_details_message("".into());
         ui.set_document_signed(false);
         ui.set_form_mode(0);
@@ -2410,17 +2411,34 @@ impl State {
         if let Err(message) =
             validate_export_destination(self.document.path.as_deref(), &path, "cer")
         {
-            ui.set_signature_details_message(message.into());
+            ui.set_signature_details_error(true);
+            ui.set_signature_details_message(
+                crate::i18n::status(
+                    crate::i18n::locale_for_index(ui.get_form_locale()),
+                    &message,
+                )
+                .into(),
+            );
             return;
         }
-        let message = match write_export_atomic(&path, der) {
-            Ok(()) => format!(
-                "Exported the signer's public certificate to {}. It contains no private key.",
-                path.display()
+        let (message, failed) = match write_export_atomic(&path, der) {
+            Ok(()) => (
+                format!(
+                    "Exported the signer's public certificate to {}. It contains no private key.",
+                    path.display()
+                ),
+                false,
             ),
-            Err(e) => format!("Could not export the certificate: {e}"),
+            Err(e) => (format!("Could not export the certificate: {e}"), true),
         };
-        ui.set_signature_details_message(message.into());
+        ui.set_signature_details_error(failed);
+        ui.set_signature_details_message(
+            crate::i18n::status(
+                crate::i18n::locale_for_index(ui.get_form_locale()),
+                &message,
+            )
+            .into(),
+        );
     }
     fn inspect_signature(&mut self, ui: &AppWindow) {
         let Some(field) = self.selected_form().map(|f| f.id.field) else {
@@ -2450,14 +2468,15 @@ impl State {
         integrity: &pdf_engine::SignatureIntegrity,
     ) {
         let d = &integrity.details;
+        let locale = crate::i18n::locale_for_index(ui.get_form_locale());
         let mut rows: Vec<SignatureDetailRow> = vec![SignatureDetailRow {
-            label: "Signer".into(),
+            label: crate::i18n::detail_label(locale, "Signer").into(),
             value: integrity.signer.as_str().into(),
         }];
         let mut add = |label: &str, value: &str| {
             if !value.is_empty() {
                 rows.push(SignatureDetailRow {
-                    label: label.into(),
+                    label: crate::i18n::detail_label(locale, label).into(),
                     value: value.into(),
                 });
             }
@@ -2477,14 +2496,16 @@ impl State {
             add("Valid until", &c.not_after);
             // Spaces after each byte let a long fingerprint wrap in the dialog.
             add("SHA-256 fingerprint", &c.sha256.replace(':', ": "));
-        } else {
-            add(
-                "Certificate",
-                "The signature matched this file, but its certificate could not be read for display.",
-            );
         }
         ui.set_signature_detail_rows(ModelRc::new(VecModel::from(rows)));
-        ui.set_signature_details_message("".into());
+        // Not a label/value pair: say it as a note under the rows.
+        ui.set_signature_details_error(false);
+        ui.set_signature_details_message(if d.certificate.is_none() {
+            "The signature matched this file, but its certificate could not be read for display."
+                .into()
+        } else {
+            "".into()
+        });
         self.forms.inspected_certificate = d.certificate.as_ref().map(|c| c.der.clone());
         ui.set_signature_details_can_export(self.forms.inspected_certificate.is_some());
         ui.set_signature_details_visible(true);

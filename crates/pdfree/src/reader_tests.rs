@@ -5556,7 +5556,21 @@ fn sign_gate_holds_for_other_fields_and_cancel_releases_it() {
         "{}",
         ui.get_digital_target()
     );
+    // A note over the limit is refused in the dialog's own status line, and
+    // the form panel's status is left alone.
+    let panel_status = ui.get_form_status();
+    ui.set_digital_reason("x".repeat(201).into());
+    state.action(&ui, "form-digital-apply");
+    assert!(ui.get_digital_visible());
+    assert!(
+        ui.get_digital_status().contains("at most 200"),
+        "{}",
+        ui.get_digital_status()
+    );
+    assert_eq!(ui.get_form_status(), panel_status);
+    assert!(ui.get_digital_over_limit());
     state.action(&ui, "form-digital-cancel");
+    assert_eq!(ui.get_digital_status(), "");
     assert!(!ui.get_digital_visible());
     assert!(!ui.get_digital_signing());
 
