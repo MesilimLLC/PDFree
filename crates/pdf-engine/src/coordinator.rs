@@ -265,7 +265,10 @@ fn reopen_document(
     path: &Path,
     password: Option<&str>,
 ) -> Result<(PdfDocument, Option<crate::digital_signatures::SourceStamp>), String> {
-    if let Ok((stamp, bytes)) = crate::digital_signatures::SourceStamp::read_snapshot(path) {
+    if let Ok((stamp, bytes)) = crate::digital_signatures::SourceStamp::read_snapshot_limited(
+        path,
+        crate::digital_signatures::INSPECT_MAX_PDF,
+    ) {
         let mut doc = PdfDocument::from_bytes(&bytes).map_err(|e| e.to_string())?;
         if doc.needs_password().map_err(|e| e.to_string())?
             && !doc
@@ -582,8 +585,11 @@ pub(super) fn run(
             // When a bounded snapshot is available, both the cache key and
             // MuPDF derive from exactly these bytes. If not, open the path
             // without a revision-zero cache identity.
-            let source_snapshot =
-                crate::digital_signatures::SourceStamp::read_snapshot(&source_path).ok();
+            let source_snapshot = crate::digital_signatures::SourceStamp::read_snapshot_limited(
+                &source_path,
+                crate::digital_signatures::INSPECT_MAX_PDF,
+            )
+            .ok();
             source_stamp = source_snapshot.as_ref().map(|(stamp, _)| stamp.clone());
             revision_zero_stamp = source_stamp.clone();
             session_password = open.password.clone();
@@ -682,6 +688,58 @@ pub(super) fn run(
             }
         }
         if let Some(command) = desired.file {
+            if let FileCommandAction::Inspect { revision, field } = &command.action {
+                let result = (|| {
+                    if command.document != document_id
+                        || *revision != journal.as_ref().map_or(0, |h| h.revision())
+                        || journal.as_ref().is_some_and(|h| h.dirty())
+                    {
+                        return Err(
+                            "Save and review your edits before checking a signature.".to_string()
+                        );
+                    }
+                    // Describe the bytes that were opened, not whatever is on disk now.
+                    // One snapshot is read, checked against the opened stamp, and
+                    // verified; nothing reopens the path after the check.
+                    let stamp = source_stamp
+                        .as_ref()
+                        .ok_or("The original PDF file is unavailable")?;
+                    let (current, bytes) =
+                        crate::digital_signatures::SourceStamp::read_snapshot_limited(
+                            &source_path,
+                            crate::digital_signatures::INSPECT_MAX_PDF,
+                        )?;
+                    if current != *stamp {
+                        return Err(
+                            "The PDF changed outside PDFree. Reopen it before checking its signature."
+                                .to_string(),
+                        );
+                    }
+                    crate::digital_signatures::verify_signature_bytes(
+                        &bytes,
+                        *field,
+                        session_password.as_deref(),
+                    )
+                })();
+                shared.file_busy.store(false, Ordering::Release);
+                emit(
+                    &shared,
+                    &events,
+                    match result {
+                        Ok(integrity) => Event::SignatureInspected {
+                            document: command.document,
+                            operation: command.operation,
+                            integrity,
+                        },
+                        Err(message) => Event::FileError {
+                            document: command.document,
+                            operation: command.operation,
+                            message,
+                        },
+                    },
+                );
+                continue;
+            }
             if let FileCommandAction::Sign { revision, request } = &command.action {
                 let result = (|| {
                     if command.document != document_id
@@ -1025,6 +1083,9 @@ pub(super) fn run(
                 }
                 continue;
             }
+            // Set when a rename has already settled the source stamp from the bytes
+            // it opened, so the completion below must not re-read the path.
+            let mut stamp_settled = false;
             let result = if command.document != document_id
                 || !shared.current_document(command.document)
             {
@@ -1055,7 +1116,8 @@ pub(super) fn run(
                     FileCommandAction::Edit { .. }
                     | FileCommandAction::Detect { .. }
                     | FileCommandAction::PageRaster { .. }
-                    | FileCommandAction::Sign { .. } => unreachable!(),
+                    | FileCommandAction::Sign { .. }
+                    | FileCommandAction::Inspect { .. } => unreachable!(),
                     FileCommandAction::Extract {
                         revision,
                         target,
@@ -1233,6 +1295,9 @@ pub(super) fn run(
                         match crate::files::renamed_path(&source_path, &name) {
                             Err(e) => Err(e),
                             Ok(target) if target == source_path => {
+                                // Same name: nothing moved, so the loaded stamp still
+                                // describes the bytes on screen.
+                                stamp_settled = true;
                                 Ok((source_path.clone(), FileAction::Rename))
                             }
                             Ok(target) => {
@@ -1272,10 +1337,12 @@ pub(super) fn run(
                                     match reopened {
                                         Ok((doc, stamp)) => {
                                             document = Some(doc);
-                                            revision_zero_stamp = stamp;
+                                            revision_zero_stamp = stamp.clone();
+                                            source_stamp = stamp;
                                             match moved {
                                                 Ok(()) => {
                                                     source_path = target.clone();
+                                                    stamp_settled = true;
                                                     Ok((target, FileAction::Rename))
                                                 }
                                                 Err(e) => Err(format!(
@@ -1300,7 +1367,8 @@ pub(super) fn run(
                                                     ) {
                                                         Ok((doc, stamp)) => {
                                                             document = Some(doc);
-                                                            revision_zero_stamp = stamp;
+                                                            revision_zero_stamp = stamp.clone();
+                                                            source_stamp = stamp;
                                                             Err(format!(
                                                                 "Renamed PDF could not be reopened ({e}); rename was rolled back. Original remains open."
                                                             ))
@@ -1332,12 +1400,16 @@ pub(super) fn run(
             shared.file_busy.store(false, Ordering::Release);
             let event = match result {
                 Ok((path, kind)) => {
-                    if matches!(
-                        kind,
-                        FileAction::Save | FileAction::SaveAs | FileAction::Rename
-                    ) {
-                        source_stamp =
-                            crate::digital_signatures::SourceStamp::read(&source_path).ok();
+                    if !stamp_settled
+                        && matches!(
+                            kind,
+                            FileAction::Save | FileAction::SaveAs | FileAction::Rename
+                        )
+                    {
+                        source_stamp = crate::digital_signatures::SourceStamp::read_for_inspection(
+                            &source_path,
+                        )
+                        .ok();
                     }
                     Event::FileDone {
                         document: command.document,

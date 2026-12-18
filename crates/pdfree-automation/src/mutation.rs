@@ -8,8 +8,8 @@ use pdfree_protocol::{
 };
 use std::path::Path;
 use viewer_core::{
-    Annotation, FieldRef, FormEdit, HIGHLIGHT_DEFAULT_OPACITY, HIGHLIGHT_DEFAULT_RGB,
-    SignatureMark, TextRect, validate_pdf_name,
+    Annotation, FieldRef, FormEdit, HIGHLIGHT_DEFAULT_RGB, SignatureMark, TextRect,
+    validate_pdf_name,
 };
 
 pub fn validate_new_output(path: &Path, extension: &str) -> Result<(), AutoError> {
@@ -141,9 +141,10 @@ fn checked_external_pages(
 
 fn signature_mark(mark: &SignatureMarkWire) -> Result<SignatureMark, AutoError> {
     match mark {
-        SignatureMarkWire::Typed { text } => {
-            Ok(SignatureMark::Typed(text.clone(), Default::default()))
-        }
+        SignatureMarkWire::Typed { text } => Ok(SignatureMark::Typed(
+            text.clone(),
+            viewer_core::SignatureFont::default(),
+        )),
         SignatureMarkWire::Strokes { strokes } => Ok(SignatureMark::Strokes(strokes.clone())),
         SignatureMarkWire::Clear => Ok(SignatureMark::Empty),
         SignatureMarkWire::ImagePath { path } => {
@@ -228,7 +229,7 @@ fn convert_operation(
                     // Creation matches the viewer defaults; set_highlight_color
                     // recolors afterwards through the same command path.
                     rgb: HIGHLIGHT_DEFAULT_RGB,
-                    opacity: HIGHLIGHT_DEFAULT_OPACITY,
+                    opacity: viewer_core::HIGHLIGHT_DEFAULT_OPACITY,
                     rects: rects
                         .iter()
                         .copied()
