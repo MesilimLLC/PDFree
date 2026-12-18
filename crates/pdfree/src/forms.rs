@@ -422,7 +422,11 @@ fn same_file_identity(source: &Path, target: &Path) -> Option<bool> {
 
 /// Writes `bytes` to a new file beside `path`, then renames it over `path`.
 /// The rename replaces the directory entry, so a link already at `path` is
-/// replaced rather than followed, and the temporary file is created exclusively.
+/// replaced rather than followed. The temporary file is created exclusively,
+/// and owner-only from the start on Unix, so its contents are never readable by
+/// others while they are written. The permissions of a replaced file are not
+/// copied: a path lookup taken before the write is not a stable reference to
+/// the file being replaced, so the export never inherits permissions from it.
 fn write_export_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     if path.file_name().is_none() {
@@ -439,22 +443,15 @@ fn write_export_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .map(|elapsed| elapsed.as_nanos())
         .unwrap_or_default();
     let temp = parent.join(format!(".pdfree-export-{}-{nonce}.tmp", std::process::id()));
-    // A replaced export keeps the permissions of the regular file it replaces, so
-    // the new contents are never readable by more people than the old ones were.
-    // A link at the destination is not followed for this, and a new file gets the
-    // platform default, as std::fs::write would.
-    let existing = std::fs::symlink_metadata(path)
-        .ok()
-        .filter(|meta| meta.is_file())
-        .map(|meta| meta.permissions());
     let result = (|| {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)?;
-        if let Some(permissions) = existing {
-            file.set_permissions(permissions)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
         }
+        let mut file = options.open(&temp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
