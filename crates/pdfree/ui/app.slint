@@ -3636,7 +3636,7 @@ export component AppWindow inherits Window {
                         for row in root.signature-detail-rows: HorizontalLayout {
                             spacing: 12px;
                             Text { text: row.label; width: 170px; wrap: word-wrap; color: Theme.text-secondary; }
-                            Text { text: row.value; width: parent.width - 182px; wrap: word-wrap; overflow: elide; color: Theme.text-primary; }
+                            Text { text: row.value; wrap: word-wrap; horizontal-stretch: 1; overflow: elide; color: Theme.text-primary; }
                         }
                         Text { text: "PDFree confirmed the signature matches this file. It did not check whether the certificate is trusted or revoked, and the reason, location, contact and time are the signer's own statements."; wrap: word-wrap; color: Theme.text-secondary; }
                     }
