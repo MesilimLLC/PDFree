@@ -1310,26 +1310,34 @@ export component AppWindow inherits Window {
             root.focus-highlight-options();
         }
     }
-    function focus-next-highlight-option() {
-        if highlight-yellow.has-focus { highlight-green.focus-swatch(); }
-        else if highlight-green.has-focus { highlight-blue.focus-swatch(); }
-        else if highlight-blue.has-focus { highlight-pink.focus-swatch(); }
-        else if highlight-pink.has-focus { opacity-25.focus-button(); }
-        else if opacity-25.has-focus { opacity-40.focus-button(); }
-        else if opacity-40.has-focus { opacity-60.focus-button(); }
-        else if opacity-60.has-focus { opacity-100.focus-button(); }
-        else { highlight-yellow.focus-swatch(); }
+    function highlight-option-column() -> int {
+        if highlight-green.has-focus || opacity-40.has-focus { return 1; }
+        if highlight-blue.has-focus || opacity-60.has-focus { return 2; }
+        if highlight-pink.has-focus || opacity-100.has-focus { return 3; }
+        return 0;
     }
-    function focus-previous-highlight-option() {
-        if highlight-yellow.has-focus { opacity-100.focus-button(); }
-        else if highlight-green.has-focus { highlight-yellow.focus-swatch(); }
-        else if highlight-blue.has-focus { highlight-green.focus-swatch(); }
-        else if highlight-pink.has-focus { highlight-blue.focus-swatch(); }
-        else if opacity-25.has-focus { highlight-pink.focus-swatch(); }
-        else if opacity-40.has-focus { opacity-25.focus-button(); }
-        else if opacity-60.has-focus { opacity-40.focus-button(); }
-        else if opacity-100.has-focus { opacity-60.focus-button(); }
-        else { highlight-yellow.focus-swatch(); }
+    function highlight-option-row() -> int {
+        if opacity-25.has-focus || opacity-40.has-focus || opacity-60.has-focus || opacity-100.has-focus { return 1; }
+        return 0;
+    }
+    function move-highlight-option(row: int, column: int) {
+        if row == 0 {
+            if column == 1 { highlight-green.focus-swatch(); }
+            else if column == 2 { highlight-blue.focus-swatch(); }
+            else if column == 3 { highlight-pink.focus-swatch(); }
+            else { highlight-yellow.focus-swatch(); }
+        } else {
+            if column == 1 { opacity-40.focus-button(); }
+            else if column == 2 { opacity-60.focus-button(); }
+            else if column == 3 { opacity-100.focus-button(); }
+            else { opacity-25.focus-button(); }
+        }
+    }
+    function move-highlight-option-horizontal(delta: int) {
+        root.move-highlight-option(root.highlight-option-row(), Math.mod(root.highlight-option-column() + delta + 4, 4));
+    }
+    function move-highlight-option-vertical() {
+        root.move-highlight-option(1 - root.highlight-option-row(), root.highlight-option-column());
     }
     public function dismiss-highlight-options() {
         root.highlight-options-visible = false;
@@ -2931,9 +2939,10 @@ export component AppWindow inherits Window {
                         if event.text == "s" || event.text == "S" { if root.ready && !root.file-busy && !root.rename-active { root.action(event.modifiers.shift ? "save-as" : "save"); } return accept; }
                         if event.text == "f" || event.text == "F" { root.action("find"); return accept; }
                     }
-                    if event.text == Key.Tab && event.modifiers.shift { root.focus-previous-highlight-option(); return accept; }
-                    if event.text == Key.Tab || event.text == Key.RightArrow || event.text == Key.DownArrow { root.focus-next-highlight-option(); return accept; }
-                    if event.text == Key.LeftArrow || event.text == Key.UpArrow { root.focus-previous-highlight-option(); return accept; }
+                    if event.text == Key.Tab || event.text == Key.Backtab { root.dismiss-highlight-options(); return reject; }
+                    if event.text == Key.RightArrow { root.move-highlight-option-horizontal(1); return accept; }
+                    if event.text == Key.LeftArrow { root.move-highlight-option-horizontal(-1); return accept; }
+                    if event.text == Key.DownArrow || event.text == Key.UpArrow { root.move-highlight-option-vertical(); return accept; }
                     return reject;
                 }
                 VerticalLayout {

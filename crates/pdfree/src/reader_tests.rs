@@ -201,6 +201,70 @@ fn highlight_options_are_available_and_keyboard_usable_at_narrow_width() {
     assert_eq!(ui.get_highlight_opacity(), 2);
     assert!(!ui.get_highlight_options_visible());
 
+    ui.set_highlight_color(0);
+    ui.set_highlight_opacity(1);
+    ui.invoke_toggle_highlight_options();
+    press_key(&ui, Key::DownArrow.into());
+    press_key(&ui, Key::Return.into());
+    assert_eq!(
+        ui.get_highlight_opacity(),
+        0,
+        "Down on yellow must move to the opacity choice below it"
+    );
+    assert_eq!(ui.get_highlight_color(), 0);
+    assert!(!ui.get_highlight_options_visible());
+
+    ui.set_highlight_opacity(1);
+    ui.invoke_toggle_highlight_options();
+    press_key(&ui, Key::UpArrow.into());
+    press_key(&ui, Key::Return.into());
+    assert_eq!(
+        ui.get_highlight_opacity(),
+        0,
+        "Up on yellow must wrap to the opacity choice in the same column"
+    );
+    assert!(!ui.get_highlight_options_visible());
+
+    ui.set_highlight_color(2);
+    ui.set_highlight_opacity(1);
+    ui.invoke_toggle_highlight_options();
+    press_key(&ui, Key::DownArrow.into());
+    press_key(&ui, Key::Return.into());
+    assert_eq!(
+        ui.get_highlight_opacity(),
+        2,
+        "Down on blue must preserve its column and land on 60% opacity"
+    );
+    assert_eq!(ui.get_highlight_color(), 2);
+    assert!(!ui.get_highlight_options_visible());
+
+    ui.set_highlight_color(3);
+    ui.set_highlight_opacity(1);
+    ui.invoke_toggle_highlight_options();
+    press_key(&ui, Key::RightArrow.into());
+    press_key(&ui, Key::Return.into());
+    assert_eq!(
+        ui.get_highlight_color(),
+        0,
+        "Right on pink must wrap within the color row"
+    );
+    assert_eq!(ui.get_highlight_opacity(), 1);
+    assert!(!ui.get_highlight_options_visible());
+
+    ui.invoke_toggle_highlight_options();
+    press_key(&ui, Key::Tab.into());
+    assert!(
+        !ui.get_highlight_options_visible(),
+        "Tab must leave the popover instead of trapping keyboard focus"
+    );
+
+    ui.invoke_toggle_highlight_options();
+    press_key(&ui, Key::Backtab.into());
+    assert!(
+        !ui.get_highlight_options_visible(),
+        "Shift+Tab must leave the popover instead of trapping keyboard focus"
+    );
+
     ui.invoke_toggle_highlight_options();
     state.borrow_mut().open(&ui, fixture("blank.pdf"));
     assert!(!ui.get_highlight_options_visible());
