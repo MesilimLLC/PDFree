@@ -1339,9 +1339,11 @@ mod cups_tests {
                 .unwrap_err()
                 .contains("cups-client")
         );
-        assert!(submit_to_cups(std::ffi::OsStr::new("false"), &path)
-            .unwrap_err()
-            .contains("CUPS rejected the print job"));
+        assert!(
+            submit_to_cups(std::ffi::OsStr::new("false"), &path)
+                .unwrap_err()
+                .contains("CUPS rejected the print job")
+        );
         cleanup_print_directory(Some(&directory));
     }
 }
