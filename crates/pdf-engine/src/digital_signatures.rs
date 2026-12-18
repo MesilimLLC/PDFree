@@ -16,6 +16,9 @@ fn err(e: impl std::fmt::Display) -> String {
 }
 const MAX_PDF: usize = 256 * 1024 * 1024;
 const RESERVATION: usize = 32 * 1024;
+/// Largest signed output PDFree can write (source limit plus the signature
+/// reservation the signer adds). Inspection accepts the same bound.
+pub(crate) const INSPECT_MAX_PDF: usize = MAX_PDF + RESERVATION * 4;
 
 pub struct SecretPassword {
     wide: Vec<u16>,
@@ -80,6 +83,8 @@ pub struct SigningDetails {
     pub contact: String,
 }
 const MAX_DETAIL: usize = 200;
+/// Longest signature detail text shown from a file; longer values are cut.
+const MAX_DISPLAY_TEXT: usize = 1000;
 impl SigningDetails {
     /// Check the limits without keeping the trimmed copy, so a dialog can
     /// refuse bad text before it discards the password.
@@ -171,20 +176,26 @@ impl SourceStamp {
     /// bytes. The coordinator can open the returned bytes in MuPDF so its
     /// detection cache key cannot race a second path lookup.
     pub(crate) fn read_snapshot(path: &Path) -> Result<(Self, Vec<u8>)> {
+        Self::read_snapshot_limited(path, MAX_PDF)
+    }
+
+    /// Like `read_snapshot`, with an explicit byte bound. Inspection uses
+    /// `INSPECT_MAX_PDF` so signed output above the source limit is covered.
+    pub(crate) fn read_snapshot_limited(path: &Path, max: usize) -> Result<(Self, Vec<u8>)> {
         let mut file = File::open(path).map_err(err)?;
         let before = file.metadata().map_err(err)?;
         if !before.is_file() {
             return Err("Signing requires a regular PDF file.".into());
         }
-        if before.len() > MAX_PDF as u64 {
+        if before.len() > max as u64 {
             return Err("The file exceeds the signing size limit.".into());
         }
         let mut bytes = Vec::with_capacity(before.len() as usize);
         Read::by_ref(&mut file)
-            .take(MAX_PDF as u64 + 1)
+            .take(max as u64 + 1)
             .read_to_end(&mut bytes)
             .map_err(err)?;
-        if bytes.len() > MAX_PDF {
+        if bytes.len() > max {
             return Err("The file exceeds the signing size limit.".into());
         }
         let after = file.metadata().map_err(err)?;
@@ -478,8 +489,27 @@ pub fn verify_signature(
     field: i32,
     password: Option<&str>,
 ) -> Result<SignatureIntegrity> {
-    let bytes = read_bounded(path, MAX_PDF + RESERVATION * 4)?;
-    let doc = crate::files::open(path, password)?;
+    let bytes = read_bounded(path, INSPECT_MAX_PDF)?;
+    verify_signature_bytes(&bytes, field, password)
+}
+
+/// Verify a signature field using exactly `bytes`. Parsing (MuPDF) and the
+/// cryptographic check both read the same snapshot, so a file replaced on disk
+/// cannot be verified in place of the bytes the caller checked.
+pub(crate) fn verify_signature_bytes(
+    bytes: &[u8],
+    field: i32,
+    password: Option<&str>,
+) -> Result<SignatureIntegrity> {
+    if bytes.len() > INSPECT_MAX_PDF {
+        return Err("The file exceeds the signing size limit.".into());
+    }
+    let mut doc = PdfDocument::from_bytes(bytes).map_err(err)?;
+    if doc.needs_password().map_err(err)?
+        && !doc.authenticate(password.unwrap_or("")).map_err(err)?
+    {
+        return Err("PDF could not be authenticated after the file operation".into());
+    }
     let signature = doc
         .new_indirect(field, 0)
         .map_err(err)?
@@ -546,13 +576,21 @@ pub fn verify_signature(
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| "Certificate signer".into());
     }
+    // Signed files can carry arbitrarily large text; keep what the details
+    // panel shows bounded.
     let text = |key: &str| -> String {
         signature
             .get_dict(key)
             .ok()
             .flatten()
             .and_then(|value| value.as_string().ok())
-            .map(|value| value.chars().filter(|c| !c.is_control()).collect())
+            .map(|value| {
+                value
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(MAX_DISPLAY_TEXT)
+                    .collect()
+            })
             .unwrap_or_default()
     };
     let certificate =

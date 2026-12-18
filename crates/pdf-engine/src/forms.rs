@@ -571,12 +571,21 @@ fn page_with_security(
         }
         let has_signature = kind == FieldKind::DigitalSignature
             && match f.get_dict_inheritable("V").map_err(err)? {
-                // Only a signature-shaped value counts, so the details button
-                // is never offered for a field verification cannot read.
+                // Only a signature-shaped value counts: a four-entry ByteRange
+                // and a string Contents. Coverage of the file (later incremental
+                // updates) is checked when the signature is inspected.
                 Some(value) => {
-                    !value.is_null().map_err(err)?
-                        && value.get_dict("ByteRange").map_err(err)?.is_some()
-                        && value.get_dict("Contents").map_err(err)?.is_some()
+                    let range_ok = match value.get_dict("ByteRange").map_err(err)? {
+                        Some(range) => {
+                            range.is_array().map_err(err)? && range.len().map_err(err)? == 4
+                        }
+                        None => false,
+                    };
+                    let contents_ok = match value.get_dict("Contents").map_err(err)? {
+                        Some(contents) => contents.is_string().map_err(err)?,
+                        None => false,
+                    };
+                    !value.is_null().map_err(err)? && range_ok && contents_ok
                 }
                 None => false,
             };

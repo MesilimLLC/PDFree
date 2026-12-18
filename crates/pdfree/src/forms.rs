@@ -420,6 +420,43 @@ fn same_file_identity(source: &Path, target: &Path) -> Option<bool> {
     }
 }
 
+/// Writes `bytes` to a new file beside `path`, then renames it over `path`.
+/// The rename replaces the directory entry, so a link already at `path` is
+/// replaced rather than followed, and the temporary file is created exclusively.
+fn write_export_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let name = path
+        .file_name()
+        .ok_or_else(|| std::io::Error::other("The export needs a file name."))?;
+    let parent = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or_default();
+    let temp = parent.join(format!(
+        ".{}.{}.{nonce}.tmp",
+        name.to_string_lossy(),
+        std::process::id()
+    ));
+    let result = (|| {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
+}
+
 fn validate_export_destination(
     open_pdf: Option<&Path>,
     target: &Path,
@@ -2358,14 +2395,15 @@ impl State {
         if document != self.document.document {
             return;
         }
-        let path = path.with_extension("cer");
+        // Check the exact path the save dialog returned: the file written is the
+        // file the user confirmed, so a name without .cer is refused, not renamed.
         if let Err(message) =
             validate_export_destination(self.document.path.as_deref(), &path, "cer")
         {
             ui.set_file_message(message.into());
             return;
         }
-        let message = match std::fs::write(&path, der) {
+        let message = match write_export_atomic(&path, der) {
             Ok(()) => format!(
                 "Exported the signer's public certificate to {}. It contains no private key.",
                 path.display()
@@ -4750,11 +4788,12 @@ impl State {
             } if *document == self.document.document && *operation == self.editor.operation => {
                 ui.set_file_busy(false);
                 ui.set_file_message("".into());
-                self.show_signature_details(ui, integrity);
-                // Work a Forms event deferred while the check ran.
+                // Work a Forms event deferred while the check ran first, so the
+                // selection and focus settle before the details dialog opens.
                 self.apply_pending_selection(ui, None);
                 self.apply_browser_focus_pending(ui);
                 self.resume_pending_action(ui);
+                self.show_signature_details(ui, integrity);
                 true
             }
             Event::Signed {
@@ -5066,7 +5105,7 @@ impl State {
                         .iter()
                         .filter(|field| layout_field(field) && field.spec.validate().is_ok())
                         .count();
-                    let mut message = match std::fs::write(&path, text) {
+                    let mut message = match write_export_atomic(&path, text.as_bytes()) {
                         Ok(()) => format!(
                             "Saved {} to {}.",
                             plural(count, "field", "fields"),
@@ -5127,7 +5166,7 @@ impl State {
                         );
                         return true;
                     }
-                    let mut message = match std::fs::write(&path, csv) {
+                    let mut message = match write_export_atomic(&path, csv.as_bytes()) {
                         Ok(()) => format!(
                             "Exported {} to {}.",
                             plural(rows, "value", "values"),

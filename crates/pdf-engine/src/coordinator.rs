@@ -582,8 +582,11 @@ pub(super) fn run(
             // When a bounded snapshot is available, both the cache key and
             // MuPDF derive from exactly these bytes. If not, open the path
             // without a revision-zero cache identity.
-            let source_snapshot =
-                crate::digital_signatures::SourceStamp::read_snapshot(&source_path).ok();
+            let source_snapshot = crate::digital_signatures::SourceStamp::read_snapshot_limited(
+                &source_path,
+                crate::digital_signatures::INSPECT_MAX_PDF,
+            )
+            .ok();
             source_stamp = source_snapshot.as_ref().map(|(stamp, _)| stamp.clone());
             revision_zero_stamp = source_stamp.clone();
             session_password = open.password.clone();
@@ -693,17 +696,24 @@ pub(super) fn run(
                         );
                     }
                     // Describe the bytes that were opened, not whatever is on disk now.
+                    // One snapshot is read, checked against the opened stamp, and
+                    // verified; nothing reopens the path after the check.
                     let stamp = source_stamp
                         .as_ref()
                         .ok_or("The original PDF file is unavailable")?;
-                    if crate::digital_signatures::SourceStamp::read(&source_path)? != *stamp {
+                    let (current, bytes) =
+                        crate::digital_signatures::SourceStamp::read_snapshot_limited(
+                            &source_path,
+                            crate::digital_signatures::INSPECT_MAX_PDF,
+                        )?;
+                    if current != *stamp {
                         return Err(
                             "The PDF changed outside PDFree. Reopen it before checking its signature."
                                 .to_string(),
                         );
                     }
-                    crate::digital_signatures::verify_signature(
-                        &source_path,
+                    crate::digital_signatures::verify_signature_bytes(
+                        &bytes,
                         *field,
                         session_password.as_deref(),
                     )
