@@ -3401,7 +3401,9 @@ export component AppWindow inherits Window {
     Rectangle {
         visible: root.signature-details-visible; width: 100%; height: 100%; background: #172b4d70;
         changed visible => {
-            if self.visible { details-keys.focus(); }
+            // Focus moves into the dialog on open, and back to the document on
+            // close so the shortcuts that depend on focus keep working.
+            if self.visible { details-keys.focus(); } else { root.focus-document(); }
         }
         TouchArea {}
         details-keys := FocusScope {

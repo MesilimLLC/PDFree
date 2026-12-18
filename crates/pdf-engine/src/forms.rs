@@ -17,6 +17,10 @@ fn byte_range_shape(range: &PdfObject) -> Result<bool> {
         let Some(entry) = range.get_array(i as i32).map_err(err)? else {
             return Ok(false);
         };
+        // Only integer objects count; MuPDF would convert a string or real.
+        if !entry.is_int().map_err(err)? {
+            return Ok(false);
+        }
         let Ok(value) = entry.as_int() else {
             return Ok(false);
         };

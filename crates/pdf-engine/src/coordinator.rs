@@ -265,7 +265,10 @@ fn reopen_document(
     path: &Path,
     password: Option<&str>,
 ) -> Result<(PdfDocument, Option<crate::digital_signatures::SourceStamp>), String> {
-    if let Ok((stamp, bytes)) = crate::digital_signatures::SourceStamp::read_snapshot(path) {
+    if let Ok((stamp, bytes)) = crate::digital_signatures::SourceStamp::read_snapshot_limited(
+        path,
+        crate::digital_signatures::INSPECT_MAX_PDF,
+    ) {
         let mut doc = PdfDocument::from_bytes(&bytes).map_err(|e| e.to_string())?;
         if doc.needs_password().map_err(|e| e.to_string())?
             && !doc
@@ -1392,8 +1395,10 @@ pub(super) fn run(
                         kind,
                         FileAction::Save | FileAction::SaveAs | FileAction::Rename
                     ) {
-                        source_stamp =
-                            crate::digital_signatures::SourceStamp::read(&source_path).ok();
+                        source_stamp = crate::digital_signatures::SourceStamp::read_for_inspection(
+                            &source_path,
+                        )
+                        .ok();
                     }
                     Event::FileDone {
                         document: command.document,

@@ -172,6 +172,12 @@ impl SourceStamp {
         Self::read_snapshot(path).map(|(stamp, _)| stamp)
     }
 
+    /// Stamp for a file that inspection can read, bounded by `INSPECT_MAX_PDF`
+    /// so signed output above the source limit keeps its identity.
+    pub(crate) fn read_for_inspection(path: &Path) -> Result<Self> {
+        Self::read_snapshot_limited(path, INSPECT_MAX_PDF).map(|(stamp, _)| stamp)
+    }
+
     /// Read one bounded byte snapshot and derive its stamp from exactly those
     /// bytes. The coordinator can open the returned bytes in MuPDF so its
     /// detection cache key cannot race a second path lookup.

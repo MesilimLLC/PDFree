@@ -425,27 +425,36 @@ fn same_file_identity(source: &Path, target: &Path) -> Option<bool> {
 /// replaced rather than followed, and the temporary file is created exclusively.
 fn write_export_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    let name = path
-        .file_name()
-        .ok_or_else(|| std::io::Error::other("The export needs a file name."))?;
+    if path.file_name().is_none() {
+        return Err(std::io::Error::other("The export needs a file name."));
+    }
     let parent = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
     };
+    // A short fixed prefix keeps the temporary name well inside NAME_MAX, however
+    // long the chosen destination name is.
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_nanos())
         .unwrap_or_default();
-    let temp = parent.join(format!(
-        ".{}.{}.{nonce}.tmp",
-        name.to_string_lossy(),
-        std::process::id()
-    ));
+    let temp = parent.join(format!(".pdfree-export-{}-{nonce}.tmp", std::process::id()));
+    // A replaced export keeps the permissions of the regular file it replaces, so
+    // the new contents are never readable by more people than the old ones were.
+    // A link at the destination is not followed for this, and a new file gets the
+    // platform default, as std::fs::write would.
+    let existing = std::fs::symlink_metadata(path)
+        .ok()
+        .filter(|meta| meta.is_file())
+        .map(|meta| meta.permissions());
     let result = (|| {
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&temp)?;
+        if let Some(permissions) = existing {
+            file.set_permissions(permissions)?;
+        }
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
