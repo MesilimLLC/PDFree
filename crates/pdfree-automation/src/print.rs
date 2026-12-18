@@ -282,9 +282,14 @@ fn submit_to_cups(executable: &std::ffi::OsStr, path: &Path) -> Result<(), Strin
     // lp has exited, so everything it wrote is durable in the capture file;
     // a leaked helper inheriting the descriptor cannot block a plain file
     // read. Capture is capped — a verbose failure only needs its tail.
-    let detail = std::fs::read_to_string(&capture_path).unwrap_or_default();
+    let detail = std::fs::read(&capture_path)
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default();
     let _ = std::fs::remove_file(&capture_path);
-    let detail: String = detail.chars().take(2048).collect();
+    // Keep the tail: banners and progress noise come first in verbose lp
+    // output, while the failure reason is at the end.
+    let tail: Vec<char> = detail.chars().collect();
+    let detail: String = tail.iter().skip(tail.len().saturating_sub(2048)).collect();
     if status.success() {
         Ok(())
     } else if detail.trim().is_empty() {
