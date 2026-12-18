@@ -143,6 +143,7 @@ impl State {
         ui.set_loading(false);
         ui.set_document_signed(false);
         ui.set_search_visible(false);
+        ui.set_highlight_options_visible(false);
         ui.set_page_menu_visible(false);
         ui.set_context_visible(false);
         ui.set_page_count(0);
@@ -283,6 +284,9 @@ impl State {
     pub fn action(&mut self, ui: &AppWindow, action: &str) {
         if ui.get_motion_settings_visible() {
             return;
+        }
+        if ui.get_highlight_options_visible() {
+            ui.invoke_dismiss_highlight_options();
         }
         let gesture_active = self.viewport.pointer.is_some();
         self.finish_zoom_motion(ui);
