@@ -927,6 +927,7 @@ export component AppWindow inherits Window {
     // Opacity for new highlights: 0 = 25%, 1 = 40% (default), 2 = 60%, 3 = 100%.
     in-out property <int> highlight-opacity: 1;
     in-out property <bool> highlight-options-visible: false;
+    property <int> highlight-options-last-row: 0;
     // Opacity of the open highlight, in percent.
     in-out property <int> highlight-current-opacity: 40;
     in-out property <bool> annotation-editable: false;
@@ -1321,6 +1322,7 @@ export component AppWindow inherits Window {
         return 0;
     }
     function move-highlight-option(row: int, column: int) {
+        root.highlight-options-last-row = row;
         if row == 0 {
             if column == 1 { highlight-green.focus-swatch(); }
             else if column == 2 { highlight-blue.focus-swatch(); }
@@ -1345,10 +1347,11 @@ export component AppWindow inherits Window {
     }
     public function focus-highlight-options() {
         if root.highlight-options-visible {
-            if root.highlight-color == 1 { highlight-green.focus-swatch(); }
-            else if root.highlight-color == 2 { highlight-blue.focus-swatch(); }
-            else if root.highlight-color == 3 { highlight-pink.focus-swatch(); }
-            else { highlight-yellow.focus-swatch(); }
+            if root.highlight-options-last-row == 1 {
+                root.move-highlight-option(1, root.highlight-opacity);
+            } else {
+                root.move-highlight-option(0, root.highlight-color);
+            }
         }
     }
     public function dismiss-deck() {
@@ -2950,18 +2953,18 @@ export component AppWindow inherits Window {
                     Text { text: "Color"; color: Theme.text-secondary; font-size: Theme.font-s; }
                     HorizontalLayout {
                         height: 26px; spacing: 8px;
-                        highlight-yellow := HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #ffd900; hint: "Highlight color: yellow"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 0; clicked => { root.highlight-color = 0; root.dismiss-highlight-options(); } }
-                        highlight-green := HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #4dff4d; hint: "Highlight color: green"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 1; clicked => { root.highlight-color = 1; root.dismiss-highlight-options(); } }
-                        highlight-blue := HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #4d99ff; hint: "Highlight color: blue"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 2; clicked => { root.highlight-color = 2; root.dismiss-highlight-options(); } }
-                        highlight-pink := HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #ff66b3; hint: "Highlight color: pink"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 3; clicked => { root.highlight-color = 3; root.dismiss-highlight-options(); } }
+                        highlight-yellow := HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #ffd900; hint: "Highlight color: yellow"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 0; clicked => { root.highlight-options-last-row = 0; root.highlight-color = 0; root.dismiss-highlight-options(); } }
+                        highlight-green := HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #4dff4d; hint: "Highlight color: green"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 1; clicked => { root.highlight-options-last-row = 0; root.highlight-color = 1; root.dismiss-highlight-options(); } }
+                        highlight-blue := HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #4d99ff; hint: "Highlight color: blue"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 2; clicked => { root.highlight-options-last-row = 0; root.highlight-color = 2; root.dismiss-highlight-options(); } }
+                        highlight-pink := HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #ff66b3; hint: "Highlight color: pink"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 3; clicked => { root.highlight-options-last-row = 0; root.highlight-color = 3; root.dismiss-highlight-options(); } }
                     }
                     Text { text: "Opacity"; color: Theme.text-secondary; font-size: Theme.font-s; }
                     HorizontalLayout {
                         height: 26px; spacing: 4px;
-                        opacity-25 := ToolButton { width: 52px; text: "25%"; font-size: Theme.font-s; checkable: true; checked: root.highlight-opacity == 0; hint: "Highlight opacity 25%"; accessible-label: "Highlight opacity 25%"; enabled: root.can-annotate && !root.file-busy; clicked => { root.highlight-opacity = 0; root.dismiss-highlight-options(); } }
-                        opacity-40 := ToolButton { width: 52px; text: "40%"; font-size: Theme.font-s; checkable: true; checked: root.highlight-opacity == 1; hint: "Highlight opacity 40%"; accessible-label: "Highlight opacity 40%"; enabled: root.can-annotate && !root.file-busy; clicked => { root.highlight-opacity = 1; root.dismiss-highlight-options(); } }
-                        opacity-60 := ToolButton { width: 52px; text: "60%"; font-size: Theme.font-s; checkable: true; checked: root.highlight-opacity == 2; hint: "Highlight opacity 60%"; accessible-label: "Highlight opacity 60%"; enabled: root.can-annotate && !root.file-busy; clicked => { root.highlight-opacity = 2; root.dismiss-highlight-options(); } }
-                        opacity-100 := ToolButton { width: 52px; text: "100%"; font-size: Theme.font-s; checkable: true; checked: root.highlight-opacity == 3; hint: "Highlight opacity 100%"; accessible-label: "Highlight opacity 100%"; enabled: root.can-annotate && !root.file-busy; clicked => { root.highlight-opacity = 3; root.dismiss-highlight-options(); } }
+                        opacity-25 := ToolButton { width: 52px; text: "25%"; font-size: Theme.font-s; checkable: true; checked: root.highlight-opacity == 0; hint: "Highlight opacity 25%"; accessible-label: "Highlight opacity 25%"; enabled: root.can-annotate && !root.file-busy; clicked => { root.highlight-options-last-row = 1; root.highlight-opacity = 0; root.dismiss-highlight-options(); } }
+                        opacity-40 := ToolButton { width: 52px; text: "40%"; font-size: Theme.font-s; checkable: true; checked: root.highlight-opacity == 1; hint: "Highlight opacity 40%"; accessible-label: "Highlight opacity 40%"; enabled: root.can-annotate && !root.file-busy; clicked => { root.highlight-options-last-row = 1; root.highlight-opacity = 1; root.dismiss-highlight-options(); } }
+                        opacity-60 := ToolButton { width: 52px; text: "60%"; font-size: Theme.font-s; checkable: true; checked: root.highlight-opacity == 2; hint: "Highlight opacity 60%"; accessible-label: "Highlight opacity 60%"; enabled: root.can-annotate && !root.file-busy; clicked => { root.highlight-options-last-row = 1; root.highlight-opacity = 2; root.dismiss-highlight-options(); } }
+                        opacity-100 := ToolButton { width: 52px; text: "100%"; font-size: Theme.font-s; checkable: true; checked: root.highlight-opacity == 3; hint: "Highlight opacity 100%"; accessible-label: "Highlight opacity 100%"; enabled: root.can-annotate && !root.file-busy; clicked => { root.highlight-options-last-row = 1; root.highlight-opacity = 3; root.dismiss-highlight-options(); } }
                     }
                 }
             }

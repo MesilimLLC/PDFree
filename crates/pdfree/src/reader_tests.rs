@@ -193,14 +193,6 @@ fn highlight_options_are_available_and_keyboard_usable_at_narrow_width() {
     );
     assert!(!ui.get_highlight_options_visible());
 
-    ui.invoke_toggle_highlight_options();
-    ElementHandle::find_by_accessible_label(&ui, "Highlight opacity 60%")
-        .next()
-        .expect("the opacity choices must be accessible")
-        .invoke_accessible_default_action();
-    assert_eq!(ui.get_highlight_opacity(), 2);
-    assert!(!ui.get_highlight_options_visible());
-
     ui.set_highlight_color(0);
     ui.set_highlight_opacity(1);
     ui.invoke_toggle_highlight_options();
@@ -214,15 +206,15 @@ fn highlight_options_are_available_and_keyboard_usable_at_narrow_width() {
     assert_eq!(ui.get_highlight_color(), 0);
     assert!(!ui.get_highlight_options_visible());
 
-    ui.set_highlight_opacity(1);
     ui.invoke_toggle_highlight_options();
     press_key(&ui, Key::UpArrow.into());
     press_key(&ui, Key::Return.into());
     assert_eq!(
-        ui.get_highlight_opacity(),
+        ui.get_highlight_color(),
         0,
-        "Up on yellow must wrap to the opacity choice in the same column"
+        "Up from 25% must return to yellow in the same column"
     );
+    assert_eq!(ui.get_highlight_opacity(), 0);
     assert!(!ui.get_highlight_options_visible());
 
     ui.set_highlight_color(2);
@@ -239,8 +231,9 @@ fn highlight_options_are_available_and_keyboard_usable_at_narrow_width() {
     assert!(!ui.get_highlight_options_visible());
 
     ui.set_highlight_color(3);
-    ui.set_highlight_opacity(1);
+    ui.set_highlight_opacity(3);
     ui.invoke_toggle_highlight_options();
+    press_key(&ui, Key::UpArrow.into());
     press_key(&ui, Key::RightArrow.into());
     press_key(&ui, Key::Return.into());
     assert_eq!(
@@ -248,7 +241,31 @@ fn highlight_options_are_available_and_keyboard_usable_at_narrow_width() {
         0,
         "Right on pink must wrap within the color row"
     );
-    assert_eq!(ui.get_highlight_opacity(), 1);
+    assert_eq!(ui.get_highlight_opacity(), 3);
+    assert!(!ui.get_highlight_options_visible());
+
+    ui.invoke_toggle_highlight_options();
+    ElementHandle::find_by_accessible_label(&ui, "Highlight opacity 60%")
+        .next()
+        .expect("the opacity choices must be accessible")
+        .invoke_accessible_default_action();
+    assert_eq!(ui.get_highlight_opacity(), 2);
+    assert!(!ui.get_highlight_options_visible());
+
+    ui.set_highlight_color(3);
+    ui.invoke_toggle_highlight_options();
+    press_key(&ui, Key::RightArrow.into());
+    press_key(&ui, Key::Return.into());
+    assert_eq!(
+        ui.get_highlight_opacity(),
+        3,
+        "reopening after an opacity choice must restore focus to the opacity row"
+    );
+    assert_eq!(
+        ui.get_highlight_color(),
+        3,
+        "keyboard input after reopening must not activate the selected color instead"
+    );
     assert!(!ui.get_highlight_options_visible());
 
     ui.invoke_toggle_highlight_options();
