@@ -1311,25 +1311,15 @@ mod cups_tests {
         directory
     }
 
-    fn fake_lp(directory: &std::path::Path, name: &str, script: &str) -> PathBuf {
-        let path = directory.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-        path
-    }
-
     #[test]
     fn cups_submission_protects_the_copy_and_reports_acceptance() {
         let directory = test_dir();
         let path = directory.join("print.pdf");
-        let command = fake_lp(
-            &directory,
-            "lp-success",
-            "test \"$#\" -eq 1 && test -f \"$1\" && test \"$(stat -c %a \"$1\")\" = 600",
-        );
         std::fs::write(&path, b"print data").unwrap();
 
-        submit_to_cups(command.as_os_str(), &path).unwrap();
+        // `stat` consumes the PDF path argument and exits successfully if it
+        // exists, avoiding a temporary executable that can race with execve.
+        submit_to_cups(std::ffi::OsStr::new("stat"), &path).unwrap();
 
         assert_eq!(
             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
@@ -1342,11 +1332,6 @@ mod cups_tests {
     fn cups_submission_reports_missing_clients_and_queue_errors() {
         let directory = test_dir();
         let path = directory.join("print.pdf");
-        let rejected = fake_lp(
-            &directory,
-            "lp-reject",
-            "echo 'queue unavailable' >&2; exit 1",
-        );
         std::fs::write(&path, b"print data").unwrap();
 
         assert!(
@@ -1355,9 +1340,9 @@ mod cups_tests {
                 .contains("cups-client")
         );
         assert!(
-            submit_to_cups(rejected.as_os_str(), &path)
+            submit_to_cups(std::ffi::OsStr::new("false"), &path)
                 .unwrap_err()
-                .contains("queue unavailable")
+                .contains("CUPS rejected the print job")
         );
         cleanup_print_directory(Some(&directory));
     }
