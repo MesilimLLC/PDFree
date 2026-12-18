@@ -146,6 +146,8 @@ export struct FormText {
     count_reason: string,
     count_location: string,
     count_contact: string,
+    limit_over_mid: string,
+    limit_over_end: string,
     details_open: string,
     details_title: string,
     details_export: string,
@@ -941,9 +943,9 @@ export component AppWindow inherits Window {
     out property <bool> digital-over-limit: root.digital-reason.character-count > 200 || root.digital-location.character-count > 200 || root.digital-contact.character-count > 200;
     // Names the over-limit field and the overage so the state is not colour-only.
     out property <string> digital-limit-note:
-        root.digital-reason.character-count > 200 ? "\{root.form-text.count_reason} is \{root.digital-reason.character-count - 200} characters over the 200 limit."
-        : root.digital-location.character-count > 200 ? "\{root.form-text.count_location} is \{root.digital-location.character-count - 200} characters over the 200 limit."
-        : root.digital-contact.character-count > 200 ? "\{root.form-text.count_contact} is \{root.digital-contact.character-count - 200} characters over the 200 limit."
+        root.digital-reason.character-count > 200 ? "\{root.form-text.count_reason}\{root.form-text.limit_over_mid}\{root.digital-reason.character-count - 200}\{root.form-text.limit_over_end}"
+        : root.digital-location.character-count > 200 ? "\{root.form-text.count_location}\{root.form-text.limit_over_mid}\{root.digital-location.character-count - 200}\{root.form-text.limit_over_end}"
+        : root.digital-contact.character-count > 200 ? "\{root.form-text.count_contact}\{root.form-text.limit_over_mid}\{root.digital-contact.character-count - 200}\{root.form-text.limit_over_end}"
         : "";
     in-out property <string> digital-location;
     in-out property <string> digital-contact;
@@ -1128,6 +1130,8 @@ export component AppWindow inherits Window {
         count_reason: "Reason",
         count_location: "Location",
         count_contact: "Contact",
+        limit_over_mid: " is ",
+        limit_over_end: " characters over the 200 limit.",
         details_open: "Signature details…",
         details_title: "Signature details",
         details_export: "Export certificate…",
