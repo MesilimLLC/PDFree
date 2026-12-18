@@ -481,6 +481,7 @@ impl AutomationSession {
                         page: Some(page),
                         message,
                     } if id == document && pending.remove(&page) => {
+                        self.drain_form_pages(deadline, pending);
                         return Err(AutoError::engine_message(message));
                     }
                     _ => {}

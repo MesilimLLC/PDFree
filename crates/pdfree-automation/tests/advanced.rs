@@ -276,7 +276,9 @@ fn sign_then_verify_roundtrip_and_secret_hygiene() {
     // failure path — unlike the pre-validation rejections, the secret
     // actually reaches the signing machinery here. The failure must travel
     // back as a structured error without echoing either password, and the
-    // field must remain unsigned.
+    // field must remain unsigned. The error identity is asserted explicitly:
+    // without it these redaction checks would pass for any early rejection
+    // that never involved the password at all.
     let wrong_output = unique_output("signed-wrong-password.pdf");
     let err = session
         .sign(
@@ -286,6 +288,16 @@ fn sign_then_verify_roundtrip_and_secret_hygiene() {
             &wrong_output,
         )
         .unwrap_err();
+    assert_eq!(
+        err.code(),
+        "engine_error",
+        "the PKCS#12 failure reaches the engine's crypto path: {err}"
+    );
+    assert!(
+        err.to_string().to_lowercase().contains("password"),
+        "the failure is the certificate password rejection, proving the secret \
+         actually reached the signing machinery: {err}"
+    );
     assert!(
         !err.to_string().contains("sentinel-WRONG-password"),
         "the wrong password never echoes back: {err}"

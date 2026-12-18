@@ -203,7 +203,6 @@ fn platform_invoke_print(path: &Path) -> Result<PrintSubmission, AutoError> {
 /// implementation so behavior stays single-sourced.
 #[cfg(target_os = "linux")]
 fn submit_to_cups(executable: &std::ffi::OsStr, path: &Path) -> Result<(), String> {
-    use std::io::Read;
     use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, Instant};
 
@@ -213,14 +212,38 @@ fn submit_to_cups(executable: &std::ffi::OsStr, path: &Path) -> Result<(), Strin
     let original_permissions = std::fs::metadata(path).ok().map(|meta| meta.permissions());
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
         .map_err(|error| format!("Could not protect the temporary print copy: {error}"))?;
+    // stderr is captured into a file next to the copy rather than a pipe: a
+    // pipe would need a reader thread bounded against a leaked grandchild
+    // holding the write end, and every leak mode there costs a thread and
+    // descriptors. With a file there is nothing to drain — the bytes are
+    // simply read after the child exits, however many helpers inherited the
+    // descriptor.
+    let capture_path = path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(format!(
+            ".pdfree-lp-stderr-{}-{}.tmp",
+            std::process::id(),
+            PRINT_COPY_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+    let capture = match std::fs::File::create(&capture_path) {
+        Ok(file) => file,
+        Err(error) => {
+            if let Some(permissions) = original_permissions {
+                let _ = std::fs::set_permissions(path, permissions);
+            }
+            return Err(format!("Could not prepare the print submission: {error}"));
+        }
+    };
     let mut child = match std::process::Command::new(executable)
         .arg(path)
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::from(capture))
         .spawn()
     {
         Ok(child) => child,
         Err(error) => {
+            let _ = std::fs::remove_file(&capture_path);
             // lp never saw the file, so nothing may keep the tightened
             // permissions behind the caller's back.
             if let Some(permissions) = original_permissions {
@@ -233,19 +256,6 @@ fn submit_to_cups(executable: &std::ffi::OsStr, path: &Path) -> Result<(), Strin
             });
         }
     };
-    // Drain stderr concurrently: a verbose lp could fill the pipe and block
-    // mid-write (which try_wait would then misread as a hang), and reading
-    // only after exit can block forever if a leaked helper inherits the
-    // pipe. The capture arrives over a channel so even that pathology stays
-    // time-bounded.
-    let (stderr_tx, stderr_rx) = std::sync::mpsc::channel();
-    if let Some(mut pipe) = child.stderr.take() {
-        std::thread::spawn(move || {
-            let mut captured = String::new();
-            let _ = pipe.read_to_string(&mut captured);
-            let _ = stderr_tx.send(captured);
-        });
-    }
     let started = Instant::now();
     let status = loop {
         match child.try_wait() {
@@ -256,6 +266,7 @@ fn submit_to_cups(executable: &std::ffi::OsStr, path: &Path) -> Result<(), Strin
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                let _ = std::fs::remove_file(&capture_path);
                 // Only the local lp process was killed; the job may already be
                 // queued, so do not claim it was cancelled.
                 return Err("CUPS did not respond in time; the print job state is unknown.".into());
@@ -263,13 +274,17 @@ fn submit_to_cups(executable: &std::ffi::OsStr, path: &Path) -> Result<(), Strin
             Err(error) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                let _ = std::fs::remove_file(&capture_path);
                 return Err(format!("Could not submit the PDF to CUPS: {error}"));
             }
         }
     };
-    let detail = stderr_rx
-        .recv_timeout(Duration::from_secs(2))
-        .unwrap_or_default();
+    // lp has exited, so everything it wrote is durable in the capture file;
+    // a leaked helper inheriting the descriptor cannot block a plain file
+    // read. Capture is capped — a verbose failure only needs its tail.
+    let detail = std::fs::read_to_string(&capture_path).unwrap_or_default();
+    let _ = std::fs::remove_file(&capture_path);
+    let detail: String = detail.chars().take(2048).collect();
     if status.success() {
         Ok(())
     } else if detail.trim().is_empty() {
@@ -319,13 +334,35 @@ impl AutomationSession {
             Err(error) => {
                 if self.inner.outcome_unknown.load(Ordering::Acquire) {
                     // The engine may still be staging into the private
-                    // directory or even publishing the copy. Removing files
-                    // out from under an active writer can strand a half-owned
-                    // print.pdf nobody cleans up, so the target is
-                    // intentionally leaked to the OS temp reaper instead.
-                    // The session is poisoned, so this is bounded to one
-                    // small directory per fatal failure.
-                    std::mem::forget(target);
+                    // directory or even publishing the copy, so the target
+                    // cannot be removed now — but leaking it permanently
+                    // would strand a full document copy with no owner.
+                    // Instead a detached reaper waits for the operation's
+                    // terminal event: publication has definitely finished (or
+                    // failed) once it arrives, and a channel disconnect means
+                    // the engine is gone and no writer can exist either. The
+                    // session is poisoned, so no foreground consumer competes
+                    // for these events.
+                    let events = self.inner.events.clone();
+                    std::thread::spawn(move || {
+                        loop {
+                            match events.recv() {
+                                Ok(pdf_engine::Event::FileDone {
+                                    document: id,
+                                    operation: op,
+                                    ..
+                                }) if id == document && op == operation => break,
+                                Ok(pdf_engine::Event::FileError {
+                                    document: id,
+                                    operation: op,
+                                    ..
+                                }) if id == document && op == operation => break,
+                                Ok(_) => {}
+                                Err(_) => break,
+                            }
+                        }
+                        cleanup_print_target(target);
+                    });
                 } else {
                     cleanup_print_target(target);
                 }

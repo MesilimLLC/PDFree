@@ -280,6 +280,44 @@ impl AutomationSession {
         deadline_after(self.inner.timeout)
     }
 
+    /// Consume the remainder of an in-flight forms chunk after one of its
+    /// pages failed. Forms events carry no request generation, so events
+    /// emitted for the abandoned pages would otherwise wait in the channel
+    /// and be indistinguishable from a later same-revision request's own
+    /// events — aborting it with an outdated error or handing it stale data
+    /// and re-seeding the lag for the request after that. The drain is
+    /// bounded by the original deadline: a timed-out drain leaves the
+    /// session no worse off than never draining.
+    pub(crate) fn drain_form_pages(
+        &self,
+        deadline: Instant,
+        mut pending: std::collections::HashSet<usize>,
+    ) {
+        let document = self.inner.document;
+        while !pending.is_empty() {
+            let event = match self.recv_event(deadline) {
+                Ok(event) => event,
+                Err(_) => break,
+            };
+            match event {
+                Event::Forms {
+                    document: id, page, ..
+                } if id == document => {
+                    pending.remove(&page);
+                }
+                Event::ReaderError {
+                    document: id,
+                    operation: "forms",
+                    page: Some(page),
+                    ..
+                } if id == document => {
+                    pending.remove(&page);
+                }
+                _ => {}
+            }
+        }
+    }
+
     pub(crate) fn wait_file_done(
         &self,
         operation: u64,
