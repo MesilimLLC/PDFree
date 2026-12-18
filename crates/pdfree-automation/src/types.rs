@@ -209,9 +209,18 @@ pub struct OutputResult {
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+pub struct SplitFileResult {
+    pub path: PathBuf,
+    pub bytes: u64,
+    /// External 1-based page numbers of the source document in this part,
+    /// deterministic in page order.
+    pub pages: Vec<u32>,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 pub struct SplitResult {
     pub directory: PathBuf,
-    pub files: Vec<PathBuf>,
+    pub files: Vec<SplitFileResult>,
     pub revision: u64,
     #[serde(default)]
     pub diagnostics: Vec<Diagnostic>,
@@ -230,6 +239,9 @@ pub struct DetectFormsResult {
     pub installed: bool,
     pub review_pages: Vec<u32>,
     pub processed_pages: Vec<u32>,
+    /// Pages answered from the unchanged-file detection cache instead of a
+    /// fresh OCR scan.
+    pub cached_pages: u32,
     pub cancelled: bool,
     pub output: PathBuf,
 }

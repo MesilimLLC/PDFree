@@ -1,0 +1,430 @@
+//! Advanced operation contract tests: form detection preview/install,
+//! digital signing, cancellation semantics, and print primitives.
+
+use pdfree_automation::{
+    AutomationSession, DetectScope, OpenOptions, cleanup_print_target, create_print_target,
+};
+use pdfree_protocol::{
+    EditOp, FieldKindWire, FieldSpecWire, OP_SCHEMA_VERSION, OpBatch, RectWire, SignatureMarkWire,
+};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+fn fixture(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/corpus")
+        .join(name)
+}
+
+fn open_copy(name: &str, tag: &str) -> (AutomationSession, PathBuf) {
+    let copy = std::env::temp_dir().join(format!(
+        "pdfree-advanced-{}-{tag}-{name}",
+        std::process::id()
+    ));
+    std::fs::copy(fixture(name), &copy).unwrap();
+    let session = AutomationSession::open(OpenOptions {
+        path: copy.clone(),
+        password: None,
+        timeout: Duration::from_secs(120),
+        open_timeout: None,
+    })
+    .unwrap();
+    (session, copy)
+}
+
+fn unique_output(name: &str) -> PathBuf {
+    let path = std::env::temp_dir().join(format!(
+        "pdfree-advanced-out-{}-{}",
+        std::process::id(),
+        name
+    ));
+    let _ = std::fs::remove_file(&path);
+    path
+}
+
+fn reopen(path: &Path) -> AutomationSession {
+    AutomationSession::open(OpenOptions {
+        path: path.to_path_buf(),
+        password: None,
+        timeout: Duration::from_secs(20),
+        open_timeout: None,
+    })
+    .unwrap()
+}
+
+fn ocr_available() -> bool {
+    // Detection spawns the bundled OCR runtime from PDFREE_OCR_DIR; without it
+    // the engine reports an OCR error and detection tests cannot run.
+    std::env::var_os("PDFREE_OCR_DIR").is_some()
+}
+
+#[test]
+fn unconfirmed_detection_reports_candidates_without_installing_fields() {
+    if !ocr_available() {
+        eprintln!("PDFREE_OCR_DIR unset; skipping detection test");
+        return;
+    }
+    let (session, _copy) = open_copy("flat-form.pdf", "preview");
+    let output = unique_output("detect-preview.pdf");
+    let result = session
+        .detect_forms(DetectScope::Pages(vec![1]), false, "eng", &output)
+        .unwrap();
+    assert!(!result.installed, "preview mode must not install fields");
+    assert!(
+        !result.candidates.is_empty(),
+        "flat-form.pdf should yield detection candidates"
+    );
+    assert!(!result.cancelled);
+    assert_eq!(result.processed_pages, vec![1]);
+    assert!(output.is_file(), "the CLI output artifact is still written");
+
+    // The output reopens with no installed form fields: preview never mutates.
+    let reopened = reopen(&output);
+    assert!(
+        reopened.forms().unwrap().fields.is_empty(),
+        "preview output must not contain installed fields"
+    );
+    let _ = std::fs::remove_file(&output);
+}
+
+#[test]
+fn confirmed_detection_installs_fields_in_one_undoable_step() {
+    if !ocr_available() {
+        eprintln!("PDFREE_OCR_DIR unset; skipping detection test");
+        return;
+    }
+    let (session, _copy) = open_copy("flat-form.pdf", "install");
+    let before = session.info().unwrap().revision;
+    let output = unique_output("detect-install.pdf");
+    let result = session
+        .detect_forms(DetectScope::Pages(vec![1]), true, "eng", &output)
+        .unwrap();
+    assert!(result.installed, "confirm mode installs candidates");
+    assert!(!result.candidates.is_empty());
+
+    // One install for the whole detection: exactly one revision step, and a
+    // single undo reverses every installed field.
+    assert_eq!(
+        result.revision,
+        before + 1,
+        "the whole install is one journal step"
+    );
+
+    let reopened = reopen(&output);
+    let installed = reopened.forms().unwrap();
+    assert_eq!(
+        installed.fields.len(),
+        result.candidates.len(),
+        "every candidate installs as a field"
+    );
+    let _ = std::fs::remove_file(&output);
+}
+
+#[test]
+fn detection_rejects_unknown_ocr_language_before_work() {
+    let (session, _copy) = open_copy("flat-form.pdf", "language");
+    let output = unique_output("detect-language.pdf");
+    let err = session
+        .detect_forms(DetectScope::Document, false, "klingon", &output)
+        .unwrap_err();
+    assert_eq!(err.code(), "invalid_input");
+    assert!(
+        !output.exists(),
+        "rejected detection must not create output"
+    );
+}
+
+fn openssl(args: &[&str]) {
+    let binary = std::env::var_os("PDFREE_OPENSSL").unwrap_or_else(|| {
+        if cfg!(windows) {
+            "C:/Program Files/Git/usr/bin/openssl.exe".into()
+        } else {
+            "openssl".into()
+        }
+    });
+    let output = std::process::Command::new(binary)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "openssl failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn test_certificate(dir: &std::path::Path) -> PathBuf {
+    let key = dir.join("key.pem");
+    let cert = dir.join("cert.pem");
+    let pfx = dir.join("test.pfx");
+    openssl(&[
+        "req",
+        "-x509",
+        "-newkey",
+        "rsa:2048",
+        "-keyout",
+        key.to_str().unwrap(),
+        "-out",
+        cert.to_str().unwrap(),
+        "-days",
+        "2",
+        "-nodes",
+        "-subj",
+        "/CN=PDFree Automation Test Signer",
+    ]);
+    openssl(&[
+        "pkcs12",
+        "-export",
+        "-inkey",
+        key.to_str().unwrap(),
+        "-in",
+        cert.to_str().unwrap(),
+        "-out",
+        pfx.to_str().unwrap(),
+        "-passout",
+        "pass:sentinel-cert-password",
+        "-keypbe",
+        "AES-256-CBC",
+        "-certpbe",
+        "AES-256-CBC",
+        "-macalg",
+        "sha256",
+    ]);
+    pfx
+}
+
+fn signature_field_spec() -> FieldSpecWire {
+    FieldSpecWire {
+        page: 1,
+        name: "digital_signature".into(),
+        kind: FieldKindWire::DigitalSignature,
+        rect: RectWire {
+            left: 40.0,
+            top: 40.0,
+            right: 260.0,
+            bottom: 80.0,
+        },
+        label: None,
+        required: false,
+        read_only: false,
+        options: vec![],
+        group: String::new(),
+        review: false,
+        date_format: "YYYY-MM-DD".into(),
+        number_format: "1,234.56".into(),
+        currency: String::new(),
+        decimals: 2,
+    }
+}
+
+#[test]
+fn sign_then_verify_roundtrip_and_secret_hygiene() {
+    let dir = std::env::temp_dir().join(format!("pdfree-sign-auto-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let pfx = test_certificate(&dir);
+
+    let copy = dir.join("signable.pdf");
+    std::fs::copy(fixture("blank.pdf"), &copy).unwrap();
+    let session = AutomationSession::open(OpenOptions {
+        path: copy,
+        password: None,
+        timeout: Duration::from_secs(60),
+        open_timeout: None,
+    })
+    .unwrap();
+
+    // Create the unsigned digital signature field through the wire ops.
+    session
+        .apply_ops(&OpBatch {
+            schema_version: OP_SCHEMA_VERSION,
+            operations: vec![EditOp::CreateField {
+                spec: signature_field_spec(),
+            }],
+        })
+        .unwrap();
+    // Signing attests to committed content, so the engine requires the edit
+    // to be saved first. Save rewrites the xref table, so the stable field id
+    // is only queryable afterwards.
+    session.save().unwrap();
+    let field = session
+        .forms()
+        .unwrap()
+        .fields
+        .into_iter()
+        .find(|field| field.kind == FieldKindWire::DigitalSignature)
+        .expect("the created digital signature field is queryable");
+    assert!(field.signable, "fresh field is signable: {}", field.reason);
+
+    // Rejection path first: a wrong field id shape is invalid_input.
+    let output = unique_output("signed.pdf");
+    let err = session
+        .sign(
+            "not-a-field-id",
+            &pfx,
+            pdf_engine::SecretPassword::new("sentinel-cert-password".into()),
+            &output,
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), "invalid_input");
+    assert!(
+        !err.to_string().contains("sentinel-cert-password"),
+        "errors never carry the certificate password"
+    );
+
+    // Happy path: sign, then verify through the same session surface.
+    let result = session
+        .sign(
+            &field.id,
+            &pfx,
+            pdf_engine::SecretPassword::new("sentinel-cert-password".into()),
+            &output,
+        )
+        .unwrap();
+    assert!(result.integrity_verified, "signed output verifies");
+    assert!(!result.signer.is_empty());
+    assert!(result.bytes > 0);
+    assert!(output.is_file());
+
+    let signed_session = reopen(&output);
+    let verification = signed_session.verify().unwrap();
+    assert!(verification.document_signed);
+    assert_eq!(verification.signatures.len(), 1);
+    assert!(verification.signatures[0].integrity_verified);
+    assert!(verification.signatures[0].error.is_none());
+
+    // Secret hygiene over the serialized result shapes too.
+    let json = serde_json::to_string(&result).unwrap();
+    assert!(!json.contains("sentinel-cert-password"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_file(&output);
+}
+
+#[test]
+fn signing_rejects_non_signature_fields() {
+    let (session, _copy) = open_copy("interactive-merge.pdf", "reject");
+    let dir = std::env::temp_dir().join(format!("pdfree-sign-reject-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pfx = test_certificate(&dir);
+    let output = unique_output("signed-reject.pdf");
+
+    let text_field = session
+        .forms()
+        .unwrap()
+        .fields
+        .into_iter()
+        .find(|field| field.kind == FieldKindWire::Text)
+        .expect("interactive-merge has a text field");
+    let err = session
+        .sign(
+            &text_field.id,
+            &pfx,
+            pdf_engine::SecretPassword::new("sentinel-cert-password".into()),
+            &output,
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), "invalid_input");
+    assert!(!output.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn typed_visual_signature_rejects_uncovered_glyphs_as_invalid_input() {
+    let (session, _copy) = open_copy("interactive-merge.pdf", "glyph");
+    // The packaged script fonts cover Latin scripts only; CJK input must be a
+    // structured input rejection, not an engine failure.
+    let fields = session.forms().unwrap();
+    let Some(target) = fields.fields.first() else {
+        panic!("interactive-merge has fields");
+    };
+    let err = session
+        .apply_ops(&OpBatch {
+            schema_version: OP_SCHEMA_VERSION,
+            operations: vec![EditOp::PlaceVisualSignature {
+                field_id: target.id.clone(),
+                mark: SignatureMarkWire::Typed {
+                    // CJK characters are outside the packaged script fonts'
+                    // Latin coverage but pass wire shape validation.
+                    text: "署名".into(),
+                },
+            }],
+        })
+        .unwrap_err();
+    assert_eq!(err.code(), "invalid_input", "glyph coverage error: {err}");
+}
+
+#[test]
+fn cancellation_prevents_further_operations() {
+    let (session, _copy) = open_copy("flat-form.pdf", "cancel");
+    session.cancel();
+    assert!(session.is_cancelled());
+    assert_eq!(session.info().unwrap_err().code(), "cancelled");
+    assert_eq!(session.text(&[1]).unwrap_err().code(), "cancelled");
+    let err = session
+        .apply_ops(&OpBatch {
+            schema_version: OP_SCHEMA_VERSION,
+            operations: vec![EditOp::AddNote {
+                page: 1,
+                x: 10.0,
+                y: 10.0,
+                text: "never applied".into(),
+            }],
+        })
+        .unwrap_err();
+    assert_eq!(err.code(), "cancelled");
+}
+
+#[test]
+fn cancellation_during_detection_returns_bounded_and_poisons_the_session() {
+    if !ocr_available() {
+        eprintln!("PDFREE_OCR_DIR unset; skipping detection cancellation test");
+        return;
+    }
+    let (session, _copy) = open_copy("flat-form.pdf", "cancel-detect");
+    let worker = session.clone();
+    let output = unique_output("detect-cancelled.pdf");
+    let handle =
+        std::thread::spawn(move || worker.detect_forms(DetectScope::Document, false, "eng", &output));
+    // cancel() is lock-free: it races the in-flight detection rather than
+    // queueing behind the request mutex.
+    session.cancel();
+    let outcome = handle.join().expect("detection thread must not panic");
+    // Whether the cancel landed before detection started or mid-scan, the call
+    // must return bounded. A completed detection is acceptable only if the cancel
+    // lost the race entirely; any error must be the structured cancellation.
+    if let Err(err) = &outcome {
+        assert_eq!(err.code(), "cancelled");
+    }
+    assert!(session.is_cancelled());
+    assert_eq!(session.info().unwrap_err().code(), "cancelled");
+    assert_eq!(session.text(&[1]).unwrap_err().code(), "cancelled");
+}
+
+#[test]
+fn print_target_construction_is_collision_free() {
+    let first = create_print_target("contract", 1).unwrap();
+    let second = create_print_target("contract", 1).unwrap();
+    assert_ne!(
+        first.path(),
+        second.path(),
+        "print targets never collide even with identical inputs"
+    );
+    assert!(
+        first.path().to_string_lossy().contains("print"),
+        "target paths are recognizably print copies: {:?}",
+        first.path()
+    );
+    cleanup_print_target(first);
+    cleanup_print_target(second);
+}
+
+#[test]
+fn print_entrypoint_exists_and_reports_platform_shape() {
+    // Invoking print() would shell out to a real printer/spooler, so this test
+    // only proves the entrypoint validates session state: a cancelled session
+    // rejects before any print-copy work happens.
+    let (session, _copy) = open_copy("blank.pdf", "print");
+    session.cancel();
+    assert_eq!(session.print().unwrap_err().code(), "cancelled");
+}

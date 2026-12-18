@@ -3381,6 +3381,7 @@ dependencies = [
  "embed-resource",
  "i-slint-backend-testing",
  "pdf-engine",
+ "pdfree-automation",
  "png",
  "rfd",
  "serde_json",
@@ -3402,6 +3403,7 @@ dependencies = [
  "serde",
  "serde_json",
  "viewer-core",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

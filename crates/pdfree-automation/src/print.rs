@@ -1,0 +1,346 @@
+//! Platform printing primitives shared by automation and the GUI.
+//!
+//! Semantics are async-handoff on both platforms: success means the operating
+//! system accepted the job, never that paper printed. Windows retains the
+//! print copy for the shell handler/spooler; Linux writes into a private
+//! `0700` directory that is removed after `lp` accepts or rejects the job.
+
+use crate::{AutoError, AutomationSession, PrintResult, PrintSubmission};
+use pdfree_protocol::Diagnostic;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static PRINT_COPY_ID: AtomicU64 = AtomicU64::new(0);
+
+/// A reserved print-copy location produced by [`create_print_target`].
+pub struct PrintCopyTarget {
+    path: PathBuf,
+    /// Linux only: the private `0700` directory removed by cleanup.
+    private_directory: Option<PathBuf>,
+}
+
+impl PrintCopyTarget {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for PrintCopyTarget {
+    /// Linux print copies live in a private directory that must not survive
+    /// the handoff, however the target is released — normal cleanup, an early
+    /// error return, a worker closure dropped on spawn failure, or GUI editor
+    /// state reset mid-print. Windows copies are intentionally retained for
+    /// the asynchronous shell handler/spooler, so this is a no-op there.
+    fn drop(&mut self) {
+        if let Some(directory) = self.private_directory.take() {
+            let _ = std::fs::remove_file(directory.join("print.pdf"));
+            let _ = std::fs::remove_dir(directory);
+        }
+    }
+}
+
+/// Reserve a collision-free print-copy path. `stem` and `operation` make the
+/// Windows file name diagnosable; collision freedom comes from a process-wide
+/// sequence plus the process id, not from caller-supplied values.
+pub fn create_print_target(stem: &str, operation: u64) -> Result<PrintCopyTarget, AutoError> {
+    create_platform_target(stem, operation)
+}
+
+#[cfg(target_os = "linux")]
+fn create_platform_target(_stem: &str, _operation: u64) -> Result<PrintCopyTarget, AutoError> {
+    use std::os::unix::fs::DirBuilderExt;
+
+    for _ in 0..64 {
+        let id = PRINT_COPY_ID.fetch_add(1, Ordering::Relaxed);
+        let directory =
+            std::env::temp_dir().join(format!("pdfree-print-{}-{id}", std::process::id()));
+        let mut builder = std::fs::DirBuilder::new();
+        builder.mode(0o700);
+        match builder.create(&directory) {
+            Ok(()) => {
+                return Ok(PrintCopyTarget {
+                    path: directory.join("print.pdf"),
+                    private_directory: Some(directory),
+                });
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(AutoError::engine_message(format!(
+                    "Could not prepare a private print folder: {error}"
+                )));
+            }
+        }
+    }
+    Err(AutoError::engine(
+        "Could not reserve a private print folder.",
+    ))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn create_platform_target(stem: &str, operation: u64) -> Result<PrintCopyTarget, AutoError> {
+    let stem = if stem.is_empty() { "document" } else { stem };
+    let directory = std::env::temp_dir().join("pdfree-print");
+    if std::fs::create_dir_all(&directory).is_err() {
+        return Err(AutoError::engine(
+            "Could not prepare a print copy in the temp folder.",
+        ));
+    }
+    // Print copies remain on disk for the asynchronous spooler. Use a
+    // process-wide sequence so concurrent documents cannot choose the same
+    // path, even when their operation counters match.
+    for _ in 0..64 {
+        let id = PRINT_COPY_ID.fetch_add(1, Ordering::Relaxed);
+        let candidate = directory.join(format!(
+            "{stem}-print-{}-{operation}-{id}.pdf",
+            std::process::id()
+        ));
+        if std::fs::symlink_metadata(&candidate).is_err() {
+            return Ok(PrintCopyTarget {
+                path: candidate,
+                private_directory: None,
+            });
+        }
+    }
+    Err(AutoError::engine(
+        "Could not reserve a print copy path in the temp folder.",
+    ))
+}
+
+/// Release the target after the platform handoff resolves. The actual
+/// removal happens in `Drop`; this function exists so call sites read
+/// explicitly at the point the copy's lifetime intentionally ends.
+pub fn cleanup_print_target(target: PrintCopyTarget) {
+    drop(target);
+}
+
+/// Submit `path` to the operating system print path. On Windows this is the
+/// asynchronous shell `print` verb; on Linux it is the blocking `lp`
+/// submission primitive (the GUI wraps it in its own worker thread).
+pub fn invoke_system_print(path: &Path) -> Result<PrintSubmission, AutoError> {
+    platform_invoke_print(path)
+}
+
+#[cfg(target_os = "windows")]
+fn platform_invoke_print(path: &Path) -> Result<PrintSubmission, AutoError> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    let operation: Vec<u16> = "print\0".encode_utf16().collect();
+    let file: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            operation.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        )
+    };
+    if result as isize > 32 {
+        Ok(PrintSubmission {
+            submitted: true,
+            platform: "windows".into(),
+            async_handoff: true,
+            message: None,
+        })
+    } else {
+        Err(AutoError::engine_message(format!(
+            "Windows could not start printing (error {}). The print copy is at {}",
+            result as isize,
+            path.display()
+        )))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn platform_invoke_print(path: &Path) -> Result<PrintSubmission, AutoError> {
+    submit_to_cups(std::ffi::OsStr::new("lp"), path).map_err(AutoError::engine_message)?;
+    Ok(PrintSubmission {
+        submitted: true,
+        platform: "linux".into(),
+        async_handoff: true,
+        message: None,
+    })
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+fn platform_invoke_print(_path: &Path) -> Result<PrintSubmission, AutoError> {
+    Err(AutoError::new(
+        pdfree_protocol::ERR_PLATFORM_UNAVAILABLE,
+        "Printing is only supported on Windows and Linux.",
+        false,
+    ))
+}
+
+/// Blocking CUPS submission with a hard timeout, ported from the GUI's
+/// implementation so behavior stays single-sourced.
+#[cfg(target_os = "linux")]
+fn submit_to_cups(executable: &std::ffi::OsStr, path: &Path) -> Result<(), String> {
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+
+    // A hung CUPS client or scheduler must not block saves forever.
+    const TIMEOUT: Duration = Duration::from_secs(30);
+
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+        .map_err(|error| format!("Could not protect the temporary print copy: {error}"))?;
+    let mut child = match std::process::Command::new(executable)
+        .arg(path)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(
+                "CUPS printing is unavailable. Install cups-client and configure a printer.".into(),
+            );
+        }
+        Err(error) => return Err(format!("Could not submit the PDF to CUPS: {error}")),
+    };
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() < TIMEOUT => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                // Only the local lp process was killed; the job may already be
+                // queued, so do not claim it was cancelled.
+                return Err("CUPS did not respond in time; the print job state is unknown.".into());
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("Could not submit the PDF to CUPS: {error}"));
+            }
+        }
+    };
+    let mut detail = String::new();
+    if let Some(mut stderr) = child.stderr.take() {
+        let _ = stderr.read_to_string(&mut detail);
+    }
+    if status.success() {
+        Ok(())
+    } else if detail.trim().is_empty() {
+        Err(format!("CUPS rejected the print job ({status})."))
+    } else {
+        Err(format!("CUPS rejected the print job: {}", detail.trim()))
+    }
+}
+
+impl AutomationSession {
+    /// Print the current document state. The engine writes a print copy (so
+    /// unsaved automation edits are included), then the platform handoff
+    /// submits it. Success means submission, not physical printing.
+    pub fn print(&self) -> Result<PrintResult, AutoError> {
+        let _request = self.lock_request()?;
+        self.ensure_active()?;
+        let state = self.lock_state()?;
+        let document = self.inner.document;
+        let revision = state.revision;
+        let stem = state
+            .path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "document".into());
+        drop(state);
+        let operation = self.next_operation();
+        let target = create_print_target(&stem, operation)?;
+        let target_path = target.path().to_path_buf();
+        if !self
+            .inner
+            .engine
+            .print_copy(document, revision, operation, target_path.clone())
+        {
+            cleanup_print_target(target);
+            return Err(AutoError::busy("PDF engine is busy"));
+        }
+        let copy_path = match self.wait_file_done(operation) {
+            Ok((path, _)) => path,
+            Err(error) => {
+                cleanup_print_target(target);
+                return Err(error);
+            }
+        };
+        let submission = invoke_system_print(&copy_path);
+        let has_private_directory = target.private_directory.is_some();
+        cleanup_print_target(target);
+        let submission = submission?;
+        let platform = submission.platform.clone();
+        Ok(PrintResult {
+            submitted: submission.submitted,
+            platform: platform.clone(),
+            // Windows retains the copy for the spooler; Linux removed it with
+            // the private directory after lp accepted or rejected the job.
+            copy_path: if has_private_directory {
+                None
+            } else {
+                Some(copy_path)
+            },
+            diagnostics: vec![Diagnostic::info(
+                "print_submitted_async",
+                format!(
+                    "Print job handed off on {platform}; submission does not mean physical printing completed."
+                ),
+            )],
+        })
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn test_dir() -> PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let directory = std::env::temp_dir().join(format!(
+            "pdfree-automation-print-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+        directory
+    }
+
+    fn fake_lp(directory: &Path, name: &str, script: &str) -> PathBuf {
+        let path = directory.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        path
+    }
+
+    #[test]
+    fn cups_submission_protects_the_copy_and_reports_acceptance() {
+        let directory = test_dir();
+        let path = directory.join("print.pdf");
+        let command = fake_lp(
+            &directory,
+            "lp-success",
+            "test \"$#\" -eq 1 && test -f \"$1\" && test \"$(stat -c %a \"$1\")\" = 600",
+        );
+        std::fs::write(&path, b"print data").unwrap();
+
+        submit_to_cups(command.as_os_str(), &path).unwrap();
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn cups_rejection_reports_stderr_detail() {
+        let directory = test_dir();
+        let path = directory.join("print.pdf");
+        let command = fake_lp(&directory, "lp-fail", "echo nope >&2; exit 1");
+        std::fs::write(&path, b"print data").unwrap();
+
+        let error = submit_to_cups(command.as_os_str(), &path).unwrap_err();
+        assert!(error.contains("nope"), "unexpected error: {error}");
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+}

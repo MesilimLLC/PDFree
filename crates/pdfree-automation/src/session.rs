@@ -41,7 +41,12 @@ fn dispose_engine_async(engine: Engine) {
 pub struct OpenOptions {
     pub path: PathBuf,
     pub password: Option<String>,
+    /// Deadline applied to every engine operation once the session is open.
     pub timeout: Duration,
+    /// Deadline for the open handshake itself, when it should differ from the
+    /// operation timeout. Opening a large or encrypted document has different
+    /// latency characteristics than routine operations; `None` uses `timeout`.
+    pub open_timeout: Option<Duration>,
 }
 
 impl std::fmt::Debug for OpenOptions {
@@ -51,6 +56,7 @@ impl std::fmt::Debug for OpenOptions {
             .field("path", &self.path)
             .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
             .field("timeout", &self.timeout)
+            .field("open_timeout", &self.open_timeout)
             .finish()
     }
 }
@@ -83,12 +89,25 @@ pub struct AutomationSession {
     pub(crate) inner: Arc<SessionInner>,
 }
 
+impl std::fmt::Debug for AutomationSession {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut debug = formatter.debug_struct("AutomationSession");
+        debug.field("document", &self.inner.document);
+        if let Ok(state) = self.inner.state.lock() {
+            debug
+                .field("path", &state.path)
+                .field("revision", &state.revision);
+        }
+        debug.finish()
+    }
+}
+
 impl AutomationSession {
     pub fn open(options: OpenOptions) -> Result<Self, AutoError> {
         if options.timeout.is_zero() {
             return Err(AutoError::invalid_input("timeout must be non-zero"));
         }
-        let deadline = deadline_after(options.timeout)?;
+        let deadline = deadline_after(options.open_timeout.unwrap_or(options.timeout))?;
         let path = std::fs::canonicalize(&options.path).map_err(|error| {
             AutoError::invalid_input(format!(
                 "Input PDF {} is unavailable: {error}",
@@ -299,6 +318,12 @@ impl AutomationSession {
                             "file operation",
                         ));
                     }
+                    // Cancellation at the publication gate means nothing was
+                    // published: a known outcome, reported as structured
+                    // cancellation rather than a generic engine failure.
+                    if lower.contains("cancelled") {
+                        return Err(AutoError::cancelled());
+                    }
                     return Err(AutoError::engine_message(message));
                 }
                 _ => {}
@@ -405,6 +430,7 @@ mod tests {
             path: PathBuf::from("document.pdf"),
             password: Some("sensitive-password".into()),
             timeout: Duration::from_secs(1),
+            open_timeout: None,
         };
 
         let debug = format!("{options:?}");
@@ -418,6 +444,7 @@ mod tests {
             path,
             password: None,
             timeout: Duration::from_secs(5),
+            open_timeout: None,
         })
         .unwrap()
     }

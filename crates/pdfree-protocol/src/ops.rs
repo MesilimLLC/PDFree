@@ -301,6 +301,14 @@ pub enum EditOp {
     AddHighlight {
         page: u32,
         rects: Vec<RectWire>,
+        /// Creation-time sRGB color bytes. Omitted uses the viewer default;
+        /// supplying it avoids a separate recolor edit and its extra undo step.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rgb: Option<[u8; 3]>,
+        /// Creation-time opacity in the engine's inclusive 0.1-1.0 range.
+        /// Omitted uses the viewer default.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        opacity: Option<f32>,
     },
     SetHighlightColor {
         annotation_id: String,
@@ -400,7 +408,12 @@ impl EditOp {
             | Self::SetHighlightColor { annotation_id, .. } => {
                 parse_annotation_id(annotation_id)?;
             }
-            Self::AddHighlight { page, rects } => {
+            Self::AddHighlight {
+                page,
+                rects,
+                opacity,
+                ..
+            } => {
                 positive_page(*page, "highlight")?;
                 if rects.is_empty() || rects.len() > 1_000 {
                     return Err(ProtocolError::invalid_input(
@@ -409,6 +422,14 @@ impl EditOp {
                 }
                 for rect in rects {
                     rect.validate()?;
+                }
+                if let Some(opacity) = opacity
+                    && (!opacity.is_finite()
+                        || !viewer_core::HIGHLIGHT_OPACITY_RANGE.contains(opacity))
+                {
+                    return Err(ProtocolError::invalid_input(
+                        "highlight opacity must be finite within 0.1-1.0",
+                    ));
                 }
             }
             Self::SetFieldValue { field_id, .. }

@@ -465,6 +465,15 @@ pub struct Engine {
     thread: Option<JoinHandle<()>>,
 }
 
+/// Detection tuning for one scan: which pages to OCR, which packaged language
+/// model to use ("eng" or "spa"), and whether the candidates install as form
+/// fields or only preview.
+pub struct DetectionRequest {
+    pub pages: Vec<usize>,
+    pub language: String,
+    pub install: bool,
+}
+
 fn detect_command(
     document: u64,
     revision: u64,
@@ -716,18 +725,24 @@ impl Engine {
         ))
     }
 
-    /// Detect fields in English, optionally installing the candidates as form fields.
+    /// Detect fields with the OCR model for the request's language ("eng" or
+    /// "spa"), optionally installing the candidates as form fields.
     pub fn detect_fields_with_mode(
         &self,
         document: u64,
         revision: u64,
         operation: u64,
         generation: u64,
-        pages: Vec<usize>,
-        install: bool,
+        request: DetectionRequest,
     ) -> bool {
         self.file(detect_command(
-            document, revision, operation, generation, pages, "eng", install,
+            document,
+            revision,
+            operation,
+            generation,
+            request.pages,
+            &request.language,
+            request.install,
         ))
     }
 
@@ -953,6 +968,20 @@ impl Drop for Engine {
             let _ = thread.join();
         }
     }
+}
+
+/// Validate that every character of a typed visual signature is covered by
+/// `font`. Callers validating input ahead of dispatch (automation converting
+/// wire operations) use this to fail as input errors instead of mid-edit
+/// engine failures; the placement path encodes with the same routine, so the
+/// outcomes cannot disagree.
+pub fn typed_signature_coverage(
+    text: &str,
+    font: viewer_core::SignatureFont,
+) -> std::result::Result<(), String> {
+    let font = mupdf::Font::from_bytes(font.family(), visual_signatures::font_bytes(font))
+        .map_err(|error| error.to_string())?;
+    visual_signatures::encode_typed(text, &font).map(|_| ())
 }
 
 #[cfg(test)]

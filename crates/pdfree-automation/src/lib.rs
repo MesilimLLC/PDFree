@@ -4,13 +4,18 @@
 //! to pdf-engine's 0-based pages happens only inside this crate.
 
 mod error;
+mod forms_detect;
 pub mod mutation;
+pub mod print;
 mod query;
 mod session;
+mod signing;
 mod types;
 
 pub use error::*;
+pub use forms_detect::{DetectScope, validate_ocr_language};
 pub use mutation::validate_new_output;
+pub use print::{PrintCopyTarget, cleanup_print_target, create_print_target, invoke_system_print};
 pub use session::{AutomationSession, OpenOptions};
 pub(crate) use session::{SessionState, external_page, external_pages, file_size};
 pub use types::*;

@@ -128,6 +128,10 @@ impl AutoError {
             || (lower.starts_with("a field named ") && lower.ends_with(" already exists."))
         {
             Self::invalid_input(message)
+        } else if lower == "save and review your edits before signing." {
+            // A transient document-state rejection: saving first and retrying
+            // the same signing request succeeds, so agents may retry.
+            Self::new(ERR_ENGINE_ERROR, message, true)
         } else if lower.contains("no longer exists") || lower.contains("not found") {
             Self::not_found(message)
         } else {
