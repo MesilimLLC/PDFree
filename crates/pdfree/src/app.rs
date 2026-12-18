@@ -285,7 +285,9 @@ impl State {
         if ui.get_motion_settings_visible() {
             return;
         }
-        ui.set_highlight_options_visible(false);
+        if ui.get_highlight_options_visible() {
+            ui.invoke_dismiss_highlight_options();
+        }
         let gesture_active = self.viewport.pointer.is_some();
         self.finish_zoom_motion(ui);
         self.viewport.pointer = None;

@@ -187,6 +187,7 @@ impl State {
             self.save_as(ui, path);
         } else {
             self.editor.continue_after_save = false;
+            ui.invoke_focus_document();
         }
     }
     pub fn take_tool_dialog(&mut self) -> Option<(u64, ToolDialog, PathBuf)> {
