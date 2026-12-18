@@ -184,6 +184,16 @@ fn highlight_options_are_available_and_keyboard_usable_at_narrow_width() {
     assert!(!ui.get_highlight_options_visible());
 
     ui.invoke_toggle_highlight_options();
+    press_key(&ui, Key::RightArrow.into());
+    press_key(&ui, Key::Return.into());
+    assert_eq!(
+        ui.get_highlight_color(),
+        2,
+        "reopening options must start focus on the selected green swatch"
+    );
+    assert!(!ui.get_highlight_options_visible());
+
+    ui.invoke_toggle_highlight_options();
     ElementHandle::find_by_accessible_label(&ui, "Highlight opacity 60%")
         .next()
         .expect("the opacity choices must be accessible")
@@ -192,9 +202,39 @@ fn highlight_options_are_available_and_keyboard_usable_at_narrow_width() {
     assert!(!ui.get_highlight_options_visible());
 
     ui.invoke_toggle_highlight_options();
-    state.borrow_mut().action(&ui, "find");
+    state.borrow_mut().open(&ui, fixture("blank.pdf"));
+    assert!(!ui.get_highlight_options_visible());
+    wait(&mut state.borrow_mut(), &ui, |_, ui| ui.get_ready());
+
+    ui.invoke_toggle_highlight_options();
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Control.into(),
+    });
+    press_key(&ui, "f".into());
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
     assert!(!ui.get_highlight_options_visible());
     assert!(ui.get_search_visible());
+}
+
+#[test]
+fn highlight_options_keep_keyboard_focus_after_a_form_blur_commit() {
+    let (_window, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    select_browser_row(&state, &ui, "full_name");
+    ui.set_form_value("Ada".into());
+    ui.invoke_toggle_highlight_options();
+    assert!(ui.get_highlight_options_visible());
+
+    ui.set_form_blur(ui.get_form_blur() + 1);
+    wait(&mut state.borrow_mut(), &ui, |_, ui| !ui.get_file_busy());
+    assert!(ui.get_highlight_options_visible());
+
+    press_key(&ui, Key::RightArrow.into());
+    press_key(&ui, Key::Return.into());
+    assert_eq!(ui.get_highlight_color(), 1);
+    assert!(!ui.get_highlight_options_visible());
 }
 
 #[test]

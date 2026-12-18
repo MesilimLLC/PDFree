@@ -1307,7 +1307,7 @@ export component AppWindow inherits Window {
             root.page-menu-visible = false;
             root.view-menu-visible = false;
             root.context-visible = false;
-            highlight-yellow.focus-swatch();
+            root.focus-highlight-options();
         }
     }
     function focus-next-highlight-option() {
@@ -1336,7 +1336,12 @@ export component AppWindow inherits Window {
         highlight-options-trigger.focus-button();
     }
     public function focus-highlight-options() {
-        if root.highlight-options-visible { highlight-yellow.focus-swatch(); }
+        if root.highlight-options-visible {
+            if root.highlight-color == 1 { highlight-green.focus-swatch(); }
+            else if root.highlight-color == 2 { highlight-blue.focus-swatch(); }
+            else if root.highlight-color == 3 { highlight-pink.focus-swatch(); }
+            else { highlight-yellow.focus-swatch(); }
+        }
     }
     public function dismiss-deck() {
         root.deck-visible = false;
