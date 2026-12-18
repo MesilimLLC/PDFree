@@ -1,6 +1,6 @@
 use crate::{
-    AutoError, AutomationSession, MutationResult, OutputResult, SplitResult, external_pages,
-    file_size,
+    AutoError, AutomationSession, MutationResult, OutputResult, SplitFileResult, SplitResult,
+    external_pages, file_size,
 };
 use pdf_engine::{EditCommand, Event};
 use pdfree_protocol::{
@@ -8,8 +8,8 @@ use pdfree_protocol::{
 };
 use std::path::Path;
 use viewer_core::{
-    Annotation, FieldRef, FormEdit, HIGHLIGHT_DEFAULT_RGB, SignatureMark, TextRect,
-    validate_pdf_name,
+    Annotation, FieldRef, FormEdit, HIGHLIGHT_DEFAULT_OPACITY, HIGHLIGHT_DEFAULT_RGB,
+    SignatureFont, SignatureMark, TextRect, validate_pdf_name,
 };
 
 pub fn validate_new_output(path: &Path, extension: &str) -> Result<(), AutoError> {
@@ -82,7 +82,7 @@ fn require_absolute_file(path: &Path, extension: &str, what: &str) -> Result<(),
     Ok(())
 }
 
-fn field_ref(text: &str) -> Result<FieldRef, AutoError> {
+pub(crate) fn field_ref(text: &str) -> Result<FieldRef, AutoError> {
     let (page, field, widget) = parse_field_id(text)
         .map_err(|error| AutoError::invalid_input(format!("invalid field_id: {error}")))?;
     Ok(FieldRef {
@@ -141,10 +141,16 @@ fn checked_external_pages(
 
 fn signature_mark(mark: &SignatureMarkWire) -> Result<SignatureMark, AutoError> {
     match mark {
-        SignatureMarkWire::Typed { text } => Ok(SignatureMark::Typed(
-            text.clone(),
-            viewer_core::SignatureFont::default(),
-        )),
+        // The v1 wire op does not expose font choice; typed marks always use
+        // the default font (Caveat). Glyph coverage is validated here so an
+        // unsupported character is a structured invalid_input rejection before
+        // dispatch rather than a mid-edit engine failure; the placement path
+        // encodes with the same routine, so the outcomes cannot disagree.
+        SignatureMarkWire::Typed { text } => {
+            let font = SignatureFont::default();
+            pdf_engine::typed_signature_coverage(text, font).map_err(AutoError::invalid_input)?;
+            Ok(SignatureMark::Typed(text.clone(), font))
+        }
         SignatureMarkWire::Strokes { strokes } => Ok(SignatureMark::Strokes(strokes.clone())),
         SignatureMarkWire::Clear => Ok(SignatureMark::Empty),
         SignatureMarkWire::ImagePath { path } => {
@@ -217,7 +223,12 @@ fn convert_operation(
                 true,
             ))
         }
-        EditOp::AddHighlight { page, rects } => {
+        EditOp::AddHighlight {
+            page,
+            rects,
+            rgb,
+            opacity,
+        } => {
             if *page == 0 || pages.is_some_and(|pages| *page as usize > pages) {
                 return Err(AutoError::invalid_input(format!(
                     "add_highlight page {page} is outside the document"
@@ -226,10 +237,20 @@ fn convert_operation(
             Ok((
                 EditCommand::Add(Annotation::Highlight {
                     page: (*page - 1) as usize,
-                    // Creation matches the viewer defaults; set_highlight_color
-                    // recolors afterwards through the same command path.
-                    rgb: HIGHLIGHT_DEFAULT_RGB,
-                    opacity: viewer_core::HIGHLIGHT_DEFAULT_OPACITY,
+                    // Color and opacity are creation-time state: embedding them
+                    // here keeps a colored highlight one undo entry instead of
+                    // chaining a recolor edit. Omitted values use the viewer
+                    // defaults; set_highlight_color recolors afterwards.
+                    rgb: rgb
+                        .map(|color| {
+                            [
+                                color[0] as f32 / 255.0,
+                                color[1] as f32 / 255.0,
+                                color[2] as f32 / 255.0,
+                            ]
+                        })
+                        .unwrap_or(HIGHLIGHT_DEFAULT_RGB),
+                    opacity: opacity.unwrap_or(HIGHLIGHT_DEFAULT_OPACITY),
                     rects: rects
                         .iter()
                         .copied()
@@ -444,7 +465,7 @@ impl AutomationSession {
             .map_err(|error| AutoError::invalid_input(error.to_string()))?;
         let _request = self.lock_request()?;
         self.ensure_active()?;
-        let mut state = self.lock_state()?;
+        let state = self.lock_state()?;
         let operation_count = batch.operations.len();
         let diagnostics = if batch
             .operations
@@ -506,6 +527,11 @@ impl AutomationSession {
         let revision = state.revision;
         let operation = self.next_operation();
         let generation = self.next_generation();
+        // The state guard must not live across the edit event loop; read-only
+        // queries on a cloned session would otherwise block for the whole
+        // mutation. The Changed handler re-acquires the lock to apply its
+        // state update.
+        drop(state);
         if !self
             .inner
             .engine
@@ -533,11 +559,14 @@ impl AutomationSession {
                     focus_page,
                     ..
                 } if id == document && event_operation == operation => {
-                    state.info = info;
-                    state.revision = new_revision;
-                    state.dirty = dirty;
-                    state.can_undo = can_undo;
-                    state.can_redo = can_redo;
+                    {
+                        let mut state = self.lock_state()?;
+                        state.info = info;
+                        state.revision = new_revision;
+                        state.dirty = dirty;
+                        state.can_undo = can_undo;
+                        state.can_redo = can_redo;
+                    }
                     return Ok(MutationResult {
                         revision: new_revision,
                         dirty,
@@ -578,16 +607,21 @@ impl AutomationSession {
     pub fn save(&self) -> Result<OutputResult, AutoError> {
         let _request = self.lock_request()?;
         self.ensure_active()?;
-        let mut state = self.lock_state()?;
+        // Brief lock only: the guard must not live across wait_file_done,
+        // or read-only queries on a cloned session would block for the whole
+        // file operation. State updates re-acquire it after completion.
+        let revision = self.lock_state()?.revision;
         let document = self.inner.document;
-        let revision = state.revision;
         let operation = self.next_operation();
         if !self.inner.engine.save(document, operation) {
             return Err(AutoError::busy("PDF engine is busy"));
         }
         let (path, _) = self.wait_file_done(operation)?;
-        state.path = path.clone();
-        state.dirty = false;
+        {
+            let mut state = self.lock_state()?;
+            state.path = path.clone();
+            state.dirty = false;
+        }
         Ok(OutputResult {
             bytes: file_size(&path),
             output: path,
@@ -601,9 +635,11 @@ impl AutomationSession {
         validate_new_output(output, "pdf")?;
         let _request = self.lock_request()?;
         self.ensure_active()?;
-        let mut state = self.lock_state()?;
+        // Brief lock only: the guard must not live across wait_file_done,
+        // or read-only queries on a cloned session would block for the whole
+        // file operation. State updates re-acquire it after completion.
+        let revision = self.lock_state()?.revision;
         let document = self.inner.document;
-        let revision = state.revision;
         let operation = self.next_operation();
         if !self
             .inner
@@ -613,8 +649,11 @@ impl AutomationSession {
             return Err(AutoError::busy("PDF engine is busy"));
         }
         let (path, _) = self.wait_file_done(operation)?;
-        state.path = path.clone();
-        state.dirty = false;
+        {
+            let mut state = self.lock_state()?;
+            state.path = path.clone();
+            state.dirty = false;
+        }
         Ok(OutputResult {
             bytes: file_size(&path),
             output: path,
@@ -628,16 +667,21 @@ impl AutomationSession {
         let valid_name = validate_pdf_name(name).map_err(AutoError::invalid_input)?;
         let _request = self.lock_request()?;
         self.ensure_active()?;
-        let mut state = self.lock_state()?;
+        // Brief lock only: the guard must not live across wait_file_done,
+        // or read-only queries on a cloned session would block for the whole
+        // file operation. State updates re-acquire it after completion.
+        let revision = self.lock_state()?.revision;
         let document = self.inner.document;
-        let revision = state.revision;
         let operation = self.next_operation();
         if !self.inner.engine.rename(document, operation, valid_name) {
             return Err(AutoError::busy("PDF engine is busy"));
         }
         let (path, _) = self.wait_file_done(operation)?;
-        state.path = path.clone();
-        state.dirty = false;
+        {
+            let mut state = self.lock_state()?;
+            state.path = path.clone();
+            state.dirty = false;
+        }
         Ok(OutputResult {
             bytes: file_size(&path),
             output: path,
@@ -701,6 +745,9 @@ impl AutomationSession {
             ));
         }
         let revision = state.revision;
+        // The part-2 page range describes the document as dispatched, so the
+        // page count is captured here rather than re-read after the split.
+        let total_pages = state.info.pages;
         let stem = state
             .path
             .file_stem()
@@ -727,6 +774,22 @@ impl AutomationSession {
             return Err(AutoError::busy("PDF engine is busy"));
         }
         self.wait_file_done(operation)?;
+        let files = files
+            .iter()
+            .map(|path| {
+                let first = if path == &files[0] { 1 } else { after_page + 1 };
+                let last = if path == &files[0] {
+                    after_page
+                } else {
+                    total_pages
+                };
+                SplitFileResult {
+                    path: path.clone(),
+                    bytes: file_size(path),
+                    pages: (first..=last).map(|page| page as u32).collect(),
+                }
+            })
+            .collect();
         Ok(SplitResult {
             directory: directory.to_path_buf(),
             files,
@@ -753,6 +816,7 @@ mod tests {
             path: fixture("blank.pdf"),
             password: None,
             timeout: Duration::from_secs(5),
+            open_timeout: None,
         })
         .unwrap()
     }
@@ -836,6 +900,8 @@ mod tests {
         let highlight = EditOp::AddHighlight {
             page: 2,
             rects: vec![],
+            rgb: None,
+            opacity: None,
         };
         assert_eq!(
             convert_operation(&note, Some(1)).unwrap_err().code,

@@ -209,9 +209,18 @@ pub struct OutputResult {
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+pub struct SplitFileResult {
+    pub path: PathBuf,
+    pub bytes: u64,
+    /// External 1-based page numbers of the source document in this part,
+    /// deterministic in page order.
+    pub pages: Vec<u32>,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 pub struct SplitResult {
     pub directory: PathBuf,
-    pub files: Vec<PathBuf>,
+    pub files: Vec<SplitFileResult>,
     pub revision: u64,
     #[serde(default)]
     pub diagnostics: Vec<Diagnostic>,
@@ -230,6 +239,9 @@ pub struct DetectFormsResult {
     pub installed: bool,
     pub review_pages: Vec<u32>,
     pub processed_pages: Vec<u32>,
+    /// Pages answered from the unchanged-file detection cache instead of a
+    /// fresh OCR scan.
+    pub cached_pages: u32,
     pub cancelled: bool,
     pub output: PathBuf,
 }
@@ -245,6 +257,31 @@ pub struct SignResult {
     pub revision: u64,
 }
 
+/// Facts read from the signer's certificate. All of it describes the
+/// certificate only; nothing here validates trust. The DER bytes are not
+/// serialized into reports — certificate export is a separate concern.
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+pub struct SignatureCertificateResult {
+    pub subject: String,
+    pub issuer: String,
+    pub serial: String,
+    pub not_before: String,
+    pub not_after: String,
+    pub sha256: String,
+}
+
+/// Signer-attached text and certificate facts of one verified signature.
+/// Everything here is a claim by the signer, not something verification proves.
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+pub struct SignatureVerificationDetails {
+    pub reason: String,
+    pub location: String,
+    pub contact: String,
+    /// The signer's own `/M` claim, as written in the file.
+    pub signing_time: String,
+    pub certificate: Option<SignatureCertificateResult>,
+}
+
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 pub struct SignatureVerificationResult {
     pub field_id: String,
@@ -252,6 +289,9 @@ pub struct SignatureVerificationResult {
     pub integrity_verified: bool,
     pub certificate_trust_evaluated: bool,
     pub error: Option<String>,
+    /// Present when the cryptographic verification itself could run; absent
+    /// on the per-field error path.
+    pub details: Option<SignatureVerificationDetails>,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]

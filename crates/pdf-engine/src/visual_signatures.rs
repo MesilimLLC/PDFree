@@ -152,16 +152,7 @@ pub(crate) fn mark(
             }
             let font = Font::from_bytes(signature_font.family(), font_bytes(*signature_font))
                 .map_err(err)?;
-            let mut encoded = String::new();
-            let mut advance = 0.;
-            for c in text.chars() {
-                let glyph = font.encode_character(c as i32).map_err(err)?;
-                if glyph == 0 {
-                    return Err("The signature font does not contain this character. Draw or import the signature instead.".into());
-                }
-                advance += font.advance_glyph(glyph).map_err(err)?;
-                encoded.push_str(&format!("{glyph:04X}"));
-            }
+            let (encoded, advance) = encode_typed(text, &font)?;
             let mut fonts = doc.new_dict().map_err(err)?;
             fonts
                 .dict_put("Signature", doc.add_font(&font).map_err(err)?)
@@ -292,8 +283,26 @@ pub(crate) fn delete(doc: &PdfDocument, f: &FormField) -> Result<()> {
     crate::forms::remove_annotation(doc, f.spec.page, f.id.widget)
 }
 
+/// Encode `text` as hex glyph ids in `font`, returning the encoded string and
+/// the total advance width. The packaged script fonts cover Latin scripts
+/// only; a character outside coverage fails the whole signature rather than
+/// rendering a fallback glyph.
+pub(crate) fn encode_typed(text: &str, font: &Font) -> Result<(String, f32)> {
+    let mut encoded = String::new();
+    let mut advance = 0.;
+    for c in text.chars() {
+        let glyph = font.encode_character(c as i32).map_err(err)?;
+        if glyph == 0 {
+            return Err("The signature font does not contain this character. Draw or import the signature instead.".into());
+        }
+        advance += font.advance_glyph(glyph).map_err(err)?;
+        encoded.push_str(&format!("{glyph:04X}"));
+    }
+    Ok((encoded, advance))
+}
+
 /// Font files embedded in the binary, one per [`SignatureFont`].
-fn font_bytes(font: SignatureFont) -> &'static [u8] {
+pub(crate) fn font_bytes(font: SignatureFont) -> &'static [u8] {
     match font {
         SignatureFont::Caveat => include_bytes!("../../../assets/signatures/Caveat.ttf"),
         SignatureFont::MrDeHaviland => {

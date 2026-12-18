@@ -13,3 +13,12 @@ serde_json = "=1.0.154"
 schemars = "=1.2.3"
 png = "=0.18.1"
 crossbeam-channel = "0.5"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+# Encryption fixtures for the verification tests are written through MuPDF,
+# mirroring pdf-engine's own signing tests; the identical feature set reuses
+# the same build artifact.
+mupdf = { version = "=0.8.0", default-features = false, features = ["base14-fonts", "bundled-fonts-droid"] }

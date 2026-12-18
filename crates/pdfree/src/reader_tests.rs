@@ -1878,9 +1878,9 @@ fn detect_fields_on_flat_printed_form_are_shown_and_fillable() {
     let _ = std::fs::remove_file(&second);
     #[cfg(target_os = "linux")]
     {
-        let _ = std::fs::remove_dir(first.parent().unwrap());
-        let _ = std::fs::remove_dir(second.parent().unwrap());
-        state.borrow_mut().editor.print_directory = None;
+        // The targets' Drop removes the private print directories; clearing
+        // the state field here just releases them a little earlier.
+        state.borrow_mut().editor.print_target = None;
     }
 }
 

@@ -543,3 +543,95 @@ fn print_copy_rejects_documents_without_print_permission() {
     drop(engine);
     cleanup(dir);
 }
+
+#[test]
+fn failed_batch_is_atomic_and_does_not_advance_the_journal() {
+    let dir = directory();
+    let source = dir.join("source.pdf");
+    std::fs::copy(workspace().join("tests/corpus/office.pdf"), &source).unwrap();
+    let engine = Engine::spawn(1);
+    opened(&engine, source.clone());
+
+    // The first child is valid on its own; the second rotates a page far
+    // outside the document and must fail. Batch atomicity means the valid
+    // child must not survive either.
+    let batch = pdf_engine::EditCommand::Batch(vec![
+        pdf_engine::EditCommand::Add(Annotation::Note {
+            page: 0,
+            x: 75.0,
+            y: 100.0,
+            text: "must not survive the failed batch".into(),
+        }),
+        pdf_engine::EditCommand::Rotate {
+            pages: vec![999],
+            degrees: 90,
+        },
+    ]);
+    assert!(engine.edit(1, 0, 1, 2, batch));
+    let message = loop {
+        match engine.events.recv_timeout(Duration::from_secs(20)).unwrap() {
+            Event::FileError {
+                operation: 1,
+                message,
+                ..
+            } => break message,
+            Event::Changed { operation: 1, .. } => {
+                panic!("a batch with a failing child must not produce a change")
+            }
+            _ => {}
+        }
+    };
+    assert!(!message.is_empty());
+
+    // The valid child is invisible: annotations on page 1 stay empty.
+    engine.annotation_pages(1, 0, vec![0]);
+    loop {
+        match engine.events.recv_timeout(Duration::from_secs(20)).unwrap() {
+            Event::Annotations {
+                page: 0,
+                annotations,
+                ..
+            } => {
+                assert!(
+                    annotations.is_empty(),
+                    "failed batch leaked its valid child: {annotations:?}"
+                );
+                break;
+            }
+            Event::ReaderError { message, .. } => panic!("{message}"),
+            _ => {}
+        }
+    }
+
+    // The journal never advanced: undo is empty, and a fresh edit still
+    // applies at revision 0.
+    assert!(engine.edit(1, 0, 2, 3, pdf_engine::EditCommand::Undo));
+    assert!(matches!(
+        wait(&engine, |e| matches!(
+            e,
+            Event::FileError { operation: 2, .. }
+        )),
+        Event::FileError { .. }
+    ));
+    assert!(engine.edit(
+        1,
+        0,
+        3,
+        4,
+        pdf_engine::EditCommand::Add(Annotation::Note {
+            page: 0,
+            x: 75.0,
+            y: 100.0,
+            text: "post-failure edit".into(),
+        })
+    ));
+    assert!(matches!(
+        wait(&engine, |e| matches!(
+            e,
+            Event::Changed { operation: 3, .. }
+        )),
+        Event::Changed { .. }
+    ));
+    drop(engine);
+    cleanup(dir);
+}
