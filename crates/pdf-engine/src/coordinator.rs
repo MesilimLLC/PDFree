@@ -1083,6 +1083,9 @@ pub(super) fn run(
                 }
                 continue;
             }
+            // Set when a rename has already settled the source stamp from the bytes
+            // it opened, so the completion below must not re-read the path.
+            let mut stamp_settled = false;
             let result = if command.document != document_id
                 || !shared.current_document(command.document)
             {
@@ -1292,6 +1295,9 @@ pub(super) fn run(
                         match crate::files::renamed_path(&source_path, &name) {
                             Err(e) => Err(e),
                             Ok(target) if target == source_path => {
+                                // Same name: nothing moved, so the loaded stamp still
+                                // describes the bytes on screen.
+                                stamp_settled = true;
                                 Ok((source_path.clone(), FileAction::Rename))
                             }
                             Ok(target) => {
@@ -1331,10 +1337,12 @@ pub(super) fn run(
                                     match reopened {
                                         Ok((doc, stamp)) => {
                                             document = Some(doc);
-                                            revision_zero_stamp = stamp;
+                                            revision_zero_stamp = stamp.clone();
+                                            source_stamp = stamp;
                                             match moved {
                                                 Ok(()) => {
                                                     source_path = target.clone();
+                                                    stamp_settled = true;
                                                     Ok((target, FileAction::Rename))
                                                 }
                                                 Err(e) => Err(format!(
@@ -1359,7 +1367,8 @@ pub(super) fn run(
                                                     ) {
                                                         Ok((doc, stamp)) => {
                                                             document = Some(doc);
-                                                            revision_zero_stamp = stamp;
+                                                            revision_zero_stamp = stamp.clone();
+                                                            source_stamp = stamp;
                                                             Err(format!(
                                                                 "Renamed PDF could not be reopened ({e}); rename was rolled back. Original remains open."
                                                             ))
@@ -1391,10 +1400,12 @@ pub(super) fn run(
             shared.file_busy.store(false, Ordering::Release);
             let event = match result {
                 Ok((path, kind)) => {
-                    if matches!(
-                        kind,
-                        FileAction::Save | FileAction::SaveAs | FileAction::Rename
-                    ) {
+                    if !stamp_settled
+                        && matches!(
+                            kind,
+                            FileAction::Save | FileAction::SaveAs | FileAction::Rename
+                        )
+                    {
                         source_stamp = crate::digital_signatures::SourceStamp::read_for_inspection(
                             &source_path,
                         )

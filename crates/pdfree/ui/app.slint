@@ -3524,6 +3524,17 @@ export component AppWindow inherits Window {
         width: 100%; height: 100%;
         key-pressed(event) => {
             if event.text == Key.Escape { root.action("form-signature-details-close"); return accept; }
+            // Tab stays inside the dialog: Export certificate (when shown) and Close.
+            if event.text == Key.Tab {
+                if details-export.has-focus {
+                    details-close.focus-button();
+                } else if details-close.has-focus && root.signature-details-can-export {
+                    details-export.focus-button();
+                } else {
+                    details-close.focus-button();
+                }
+                return accept;
+            }
             return reject;
         }
         Rectangle {
@@ -3543,8 +3554,8 @@ export component AppWindow inherits Window {
                 }
                 Text { text: root.file-message; wrap: word-wrap; color: Theme.text-secondary; font-size: 12px; }
                 HorizontalLayout { alignment: end; spacing: 8px;
-                    ToolButton { outlined: true; text: "Export certificate…"; accessible-label: "Export signer certificate"; visible: root.signature-details-can-export; clicked => {root.action("form-signature-cert-export");} }
-                    ToolButton { tone: 1; text: "Close"; clicked => {root.action("form-signature-details-close");} }
+                    details-export := ToolButton { outlined: true; text: "Export certificate…"; accessible-label: "Export signer certificate"; visible: root.signature-details-can-export; clicked => {root.action("form-signature-cert-export");} }
+                    details-close := ToolButton { tone: 1; text: "Close"; clicked => {root.action("form-signature-details-close");} }
                 }
             }
         }

@@ -8,8 +8,8 @@ use pdfree_protocol::{
 };
 use std::path::Path;
 use viewer_core::{
-    Annotation, FieldRef, FormEdit, HIGHLIGHT_DEFAULT_OPACITY, HIGHLIGHT_DEFAULT_RGB,
-    SignatureMark, TextRect, validate_pdf_name,
+    Annotation, FieldRef, FormEdit, HIGHLIGHT_DEFAULT_RGB, SignatureMark, TextRect,
+    validate_pdf_name,
 };
 
 pub fn validate_new_output(path: &Path, extension: &str) -> Result<(), AutoError> {
