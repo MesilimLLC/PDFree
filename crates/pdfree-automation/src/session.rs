@@ -107,6 +107,17 @@ impl AutomationSession {
         if options.timeout.is_zero() {
             return Err(AutoError::invalid_input("timeout must be non-zero"));
         }
+        if options
+            .open_timeout
+            .is_some_and(|timeout| timeout.is_zero())
+        {
+            return Err(AutoError::invalid_input("open_timeout must be non-zero"));
+        }
+        // Both durations must be usable deadlines before any work starts:
+        // operations dispatch engine commands before computing their own
+        // deadlines, so an overflowing operation timeout discovered later
+        // would strand in-flight work the caller believes failed.
+        deadline_after(options.timeout)?;
         let deadline = deadline_after(options.open_timeout.unwrap_or(options.timeout))?;
         let path = std::fs::canonicalize(&options.path).map_err(|error| {
             AutoError::invalid_input(format!(
@@ -319,11 +330,12 @@ impl AutomationSession {
                         ));
                     }
                     // Cancellation at the publication gate means nothing was
-                    // published: a known outcome, reported as structured
-                    // cancellation rather than a generic engine failure.
-                    if lower.contains("cancelled") {
-                        return Err(AutoError::cancelled());
-                    }
+                    // published: a known outcome. The exact-match
+                    // classification inside engine_message reports it as
+                    // structured cancellation; substring matching must not be
+                    // used here because execution failures like "OCR
+                    // cancelled or exceeded its 30-second page limit." are
+                    // not user cancellation.
                     return Err(AutoError::engine_message(message));
                 }
                 _ => {}

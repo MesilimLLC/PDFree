@@ -87,13 +87,34 @@ fn create_platform_target(stem: &str, operation: u64) -> Result<PrintCopyTarget,
     }
     // Print copies remain on disk for the asynchronous spooler. Use a
     // process-wide sequence so concurrent documents cannot choose the same
-    // path, even when their operation counters match.
+    // path, even when their operation counters match. The engine validates
+    // the copy's file name against the 255 UTF-16 unit Windows limit, so the
+    // stem is truncated to whatever the fixed suffix leaves room for;
+    // trimming a document-name prefix never affects collision freedom, which
+    // comes from the process id and sequence.
     for _ in 0..64 {
         let id = PRINT_COPY_ID.fetch_add(1, Ordering::Relaxed);
-        let candidate = directory.join(format!(
-            "{stem}-print-{}-{operation}-{id}.pdf",
-            std::process::id()
-        ));
+        let suffix = format!("-print-{}-{operation}-{id}.pdf", std::process::id());
+        let budget = 255_usize.saturating_sub(suffix.encode_utf16().count());
+        let mut units = 0;
+        let mut end = stem.len();
+        for (index, ch) in stem.char_indices() {
+            if units + ch.len_utf16() > budget {
+                end = index;
+                break;
+            }
+            units += ch.len_utf16();
+        }
+        // Truncation can leave a trailing space or period, which Windows
+        // rejects in file names; fall back rather than produce an unusable
+        // target.
+        let trimmed = stem[..end].trim_end_matches([' ', '.']);
+        let bounded = if trimmed.is_empty() {
+            "document"
+        } else {
+            trimmed
+        };
+        let candidate = directory.join(format!("{bounded}{suffix}"));
         if std::fs::symlink_metadata(&candidate).is_err() {
             return Ok(PrintCopyTarget {
                 path: candidate,
@@ -116,6 +137,9 @@ pub fn cleanup_print_target(target: PrintCopyTarget) {
 /// Submit `path` to the operating system print path. On Windows this is the
 /// asynchronous shell `print` verb; on Linux it is the blocking `lp`
 /// submission primitive (the GUI wraps it in its own worker thread).
+///
+/// The path must be a disposable print copy the caller owns: on Linux its
+/// permissions are tightened to owner-only before submission.
 pub fn invoke_system_print(path: &Path) -> Result<PrintSubmission, AutoError> {
     platform_invoke_print(path)
 }
@@ -164,10 +188,13 @@ fn platform_invoke_print(path: &Path) -> Result<PrintSubmission, AutoError> {
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "linux")))]
-fn platform_invoke_print(_path: &Path) -> Result<PrintSubmission, AutoError> {
+fn platform_invoke_print(path: &Path) -> Result<PrintSubmission, AutoError> {
     Err(AutoError::new(
         pdfree_protocol::ERR_PLATFORM_UNAVAILABLE,
-        "Printing is only supported on Windows and Linux.",
+        format!(
+            "Printing is only supported on Windows and Linux. The print copy is at {}",
+            path.display()
+        ),
         false,
     ))
 }
@@ -183,6 +210,7 @@ fn submit_to_cups(executable: &std::ffi::OsStr, path: &Path) -> Result<(), Strin
     // A hung CUPS client or scheduler must not block saves forever.
     const TIMEOUT: Duration = Duration::from_secs(30);
 
+    let original_permissions = std::fs::metadata(path).ok().map(|meta| meta.permissions());
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
         .map_err(|error| format!("Could not protect the temporary print copy: {error}"))?;
     let mut child = match std::process::Command::new(executable)
@@ -192,13 +220,32 @@ fn submit_to_cups(executable: &std::ffi::OsStr, path: &Path) -> Result<(), Strin
         .spawn()
     {
         Ok(child) => child,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err(
-                "CUPS printing is unavailable. Install cups-client and configure a printer.".into(),
-            );
+        Err(error) => {
+            // lp never saw the file, so nothing may keep the tightened
+            // permissions behind the caller's back.
+            if let Some(permissions) = original_permissions {
+                let _ = std::fs::set_permissions(path, permissions);
+            }
+            return Err(if error.kind() == std::io::ErrorKind::NotFound {
+                "CUPS printing is unavailable. Install cups-client and configure a printer.".into()
+            } else {
+                format!("Could not submit the PDF to CUPS: {error}")
+            });
         }
-        Err(error) => return Err(format!("Could not submit the PDF to CUPS: {error}")),
     };
+    // Drain stderr concurrently: a verbose lp could fill the pipe and block
+    // mid-write (which try_wait would then misread as a hang), and reading
+    // only after exit can block forever if a leaked helper inherits the
+    // pipe. The capture arrives over a channel so even that pathology stays
+    // time-bounded.
+    let (stderr_tx, stderr_rx) = std::sync::mpsc::channel();
+    if let Some(mut pipe) = child.stderr.take() {
+        std::thread::spawn(move || {
+            let mut captured = String::new();
+            let _ = pipe.read_to_string(&mut captured);
+            let _ = stderr_tx.send(captured);
+        });
+    }
     let started = Instant::now();
     let status = loop {
         match child.try_wait() {
@@ -220,10 +267,9 @@ fn submit_to_cups(executable: &std::ffi::OsStr, path: &Path) -> Result<(), Strin
             }
         }
     };
-    let mut detail = String::new();
-    if let Some(mut stderr) = child.stderr.take() {
-        let _ = stderr.read_to_string(&mut detail);
-    }
+    let detail = stderr_rx
+        .recv_timeout(Duration::from_secs(2))
+        .unwrap_or_default();
     if status.success() {
         Ok(())
     } else if detail.trim().is_empty() {
@@ -238,6 +284,14 @@ impl AutomationSession {
     /// unsaved automation edits are included), then the platform handoff
     /// submits it. Success means submission, not physical printing.
     pub fn print(&self) -> Result<PrintResult, AutoError> {
+        // Reject unsupported platforms before any copy work: the engine write
+        // is wasted effort when no handoff exists, and the copy would be
+        // retained with no purpose.
+        if !cfg!(any(target_os = "windows", target_os = "linux")) {
+            return Err(AutoError::platform_unavailable(
+                "Printing is only supported on Windows and Linux.",
+            ));
+        }
         let _request = self.lock_request()?;
         self.ensure_active()?;
         let state = self.lock_state()?;
@@ -263,10 +317,28 @@ impl AutomationSession {
         let copy_path = match self.wait_file_done(operation) {
             Ok((path, _)) => path,
             Err(error) => {
-                cleanup_print_target(target);
+                if self.inner.outcome_unknown.load(Ordering::Acquire) {
+                    // The engine may still be staging into the private
+                    // directory or even publishing the copy. Removing files
+                    // out from under an active writer can strand a half-owned
+                    // print.pdf nobody cleans up, so the target is
+                    // intentionally leaked to the OS temp reaper instead.
+                    // The session is poisoned, so this is bounded to one
+                    // small directory per fatal failure.
+                    std::mem::forget(target);
+                } else {
+                    cleanup_print_target(target);
+                }
                 return Err(error);
             }
         };
+        // A cancel that lands after publication but before the handoff must
+        // still win: submitting anyway would start OS print work the caller
+        // explicitly asked to stop.
+        if self.is_cancelled() {
+            cleanup_print_target(target);
+            return Err(AutoError::cancelled());
+        }
         let submission = invoke_system_print(&copy_path);
         let has_private_directory = target.private_directory.is_some();
         cleanup_print_target(target);

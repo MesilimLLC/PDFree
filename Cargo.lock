@@ -3453,6 +3453,7 @@ name = "pdfree-automation"
 version = "0.1.0"
 dependencies = [
  "crossbeam-channel",
+ "mupdf",
  "pdf-engine",
  "pdfree-protocol",
  "png",

@@ -100,14 +100,16 @@ fn certificate_password_never_appears_in_signing_rejections() {
 
 #[test]
 fn timeouts_are_bounded_and_do_not_panic() {
-    // A near-zero operation timeout makes the deadline deterministic: no
-    // engine round-trip can complete inside it, whatever the hardware, cache
-    // state, or parallel load. The open handshake gets its own generous
-    // timeout so the test never depends on open latency either.
+    // A nanosecond operation timeout makes the deadline deterministic in the
+    // strict sense: it has always already expired when the wait loop first
+    // checks it, so the outcome cannot depend on engine speed, scheduling,
+    // cache state, or whether a terminal event is already queued. The open
+    // handshake gets its own generous timeout so the test never depends on
+    // open latency either.
     let session = AutomationSession::open(OpenOptions {
         path: fixture("scan.pdf"),
         password: None,
-        timeout: Duration::from_millis(1),
+        timeout: Duration::from_nanos(1),
         open_timeout: Some(Duration::from_secs(20)),
     })
     .unwrap();

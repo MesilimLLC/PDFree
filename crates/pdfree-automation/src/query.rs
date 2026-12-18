@@ -75,6 +75,7 @@ impl AutomationSession {
         let internal = external_pages(&state, pages)?;
         let revision = state.revision;
         let document = self.inner.document;
+        drop(state);
         let mut output = Vec::with_capacity(internal.len());
         for chunk in internal.chunks(16) {
             self.inner.engine.text_pages(document, chunk.to_vec());
@@ -200,6 +201,7 @@ impl AutomationSession {
         let state = self.lock_state()?;
         let revision = state.revision;
         let document = self.inner.document;
+        drop(state);
         self.inner.engine.outlines(document, revision);
         let deadline = self.deadline()?;
         loop {
@@ -241,6 +243,7 @@ impl AutomationSession {
         let internal = page_selection_or_all(&state, pages)?;
         let revision = state.revision;
         let document = self.inner.document;
+        drop(state);
         let mut output = Vec::new();
         for chunk in internal.chunks(16) {
             self.inner
@@ -312,6 +315,7 @@ impl AutomationSession {
         let internal = page_selection_or_all(&state, pages)?;
         let revision = state.revision;
         let document = self.inner.document;
+        drop(state);
         let mut output = Vec::new();
         let mut unsupported_count = 0;
         for chunk in internal.chunks(16) {

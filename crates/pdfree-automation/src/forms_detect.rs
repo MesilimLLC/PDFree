@@ -47,7 +47,7 @@ impl AutomationSession {
         crate::validate_new_output(output, "pdf")?;
         let _request = self.lock_request()?;
         self.ensure_active()?;
-        let mut state = self.lock_state()?;
+        let state = self.lock_state()?;
         let external_scope = match &pages {
             DetectScope::Pages(external) => external.clone(),
             DetectScope::Document => (1..=state.info.pages).collect(),
@@ -57,6 +57,11 @@ impl AutomationSession {
         let generation = self.next_generation();
         let operation = self.next_operation();
         let revision = state.revision;
+        // The state guard must not live across the OCR event loop — a scan
+        // can take seconds and read-only queries on a cloned session would
+        // otherwise block for its whole duration. The install handler
+        // re-acquires the lock to apply its state update.
+        drop(state);
         if !self.inner.engine.detect_fields_with_mode(
             document,
             revision,
@@ -69,6 +74,14 @@ impl AutomationSession {
             },
         ) {
             return Err(AutoError::busy("PDF engine is busy"));
+        }
+        // The engine clears its detection cancel flag when accepting the
+        // command, which swallows any cancel() that landed before dispatch.
+        // Because cancel() raises the session flag first, re-asserting here
+        // closes that window; a cancel landing afterwards sets the engine
+        // flag directly and nothing clears it mid-scan.
+        if self.is_cancelled() {
+            self.inner.engine.cancel_detection();
         }
 
         let mut candidates = Vec::new();
@@ -127,6 +140,7 @@ impl AutomationSession {
                         ));
                     }
                     saw_install_change = true;
+                    let mut state = self.lock_state()?;
                     state.info = info;
                     state.revision = new_revision;
                     state.dirty = dirty;
@@ -148,9 +162,10 @@ impl AutomationSession {
                     operation: event_operation,
                     message,
                 } if id == document && event_operation == operation => {
-                    if message.to_ascii_lowercase().contains("cancelled") {
-                        return Err(AutoError::cancelled());
-                    }
+                    // engine_message exact-matches the genuine cancellation
+                    // messages; substring matching would misclassify OCR
+                    // execution failures ("OCR cancelled or exceeded its
+                    // 30-second page limit.") as user cancellation.
                     return Err(AutoError::engine_message(message));
                 }
                 _ => {}
@@ -183,10 +198,12 @@ impl AutomationSession {
             return Err(AutoError::busy("PDF engine is busy"));
         }
         let (path, _) = self.wait_file_done(save_operation)?;
-        state.path = path.clone();
-        state.dirty = false;
-        let revision = state.revision;
-        drop(state);
+        let revision = {
+            let mut state = self.lock_state()?;
+            state.path = path.clone();
+            state.dirty = false;
+            state.revision
+        };
 
         let mut review_pages_external: Vec<u32> =
             review_pages.iter().map(|page| *page as u32 + 1).collect();

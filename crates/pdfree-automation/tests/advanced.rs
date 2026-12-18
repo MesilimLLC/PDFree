@@ -272,6 +272,35 @@ fn sign_then_verify_roundtrip_and_secret_hygiene() {
         "errors never carry the certificate password"
     );
 
+    // A wrong password against a real PKCS#12 exercises the engine's crypto
+    // failure path — unlike the pre-validation rejections, the secret
+    // actually reaches the signing machinery here. The failure must travel
+    // back as a structured error without echoing either password, and the
+    // field must remain unsigned.
+    let wrong_output = unique_output("signed-wrong-password.pdf");
+    let err = session
+        .sign(
+            &field.id,
+            &pfx,
+            pdf_engine::SecretPassword::new("sentinel-WRONG-password".into()),
+            &wrong_output,
+        )
+        .unwrap_err();
+    assert!(
+        !err.to_string().contains("sentinel-WRONG-password"),
+        "the wrong password never echoes back: {err}"
+    );
+    assert!(
+        !err.to_string().contains("sentinel-cert-password"),
+        "the real password never echoes back either: {err}"
+    );
+    let json = serde_json::to_string(&err).unwrap();
+    assert!(!json.contains("sentinel-WRONG-password"));
+    assert!(
+        !wrong_output.exists(),
+        "a failed signing never publishes output"
+    );
+
     // Happy path: sign, then verify through the same session surface.
     let result = session
         .sign(
@@ -466,4 +495,137 @@ fn print_entrypoint_exists_and_reports_platform_shape() {
     let (session, _copy) = open_copy("blank.pdf", "print");
     session.cancel();
     assert_eq!(session.print().unwrap_err().code(), "cancelled");
+}
+
+#[test]
+fn verify_authenticates_encrypted_documents_with_the_session_password() {
+    let dir = std::env::temp_dir().join(format!("pdfree-verify-enc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let pfx = test_certificate(&dir);
+
+    // Re-saving a signed document rewrites the bytes and inherently breaks
+    // signature coverage, so an encrypted signed document can only arise one
+    // way: encrypt first, then sign. Incremental signing preserves the
+    // encryption in the signed output (mirroring the engine's own
+    // encrypted-signing fixture).
+    let copy = dir.join("signable.pdf");
+    std::fs::copy(fixture("blank.pdf"), &copy).unwrap();
+    let session = AutomationSession::open(OpenOptions {
+        path: copy.clone(),
+        password: None,
+        timeout: Duration::from_secs(60),
+        open_timeout: None,
+    })
+    .unwrap();
+    session
+        .apply_ops(&OpBatch {
+            schema_version: OP_SCHEMA_VERSION,
+            operations: vec![EditOp::CreateField {
+                spec: signature_field_spec(),
+            }],
+        })
+        .unwrap();
+    session.save().unwrap();
+    drop(session);
+
+    let encrypted_unsigned = dir.join("encrypted-unsigned.pdf");
+    let pdf = mupdf::Document::open(copy.to_str().unwrap())
+        .and_then(mupdf::pdf::PdfDocument::try_from)
+        .unwrap();
+    let mut options = mupdf::pdf::PdfWriteOptions::default();
+    options
+        .set_encryption(mupdf::pdf::Encryption::Aes256)
+        .set_owner_password("owner")
+        .set_user_password("pdfree-document");
+    pdf.save_with_options(encrypted_unsigned.to_str().unwrap(), options)
+        .unwrap();
+    drop(pdf);
+
+    // Sign the encrypted document through automation; the output inherits
+    // the encryption.
+    let session = AutomationSession::open(OpenOptions {
+        path: encrypted_unsigned,
+        password: Some("pdfree-document".into()),
+        timeout: Duration::from_secs(60),
+        open_timeout: None,
+    })
+    .unwrap();
+    let field = session
+        .forms()
+        .unwrap()
+        .fields
+        .into_iter()
+        .find(|field| field.kind == FieldKindWire::DigitalSignature)
+        .expect("the digital signature field is queryable");
+    let signed = dir.join("encrypted-signed.pdf");
+    session
+        .sign(
+            &field.id,
+            &pfx,
+            pdf_engine::SecretPassword::new("sentinel-cert-password".into()),
+            &signed,
+        )
+        .unwrap();
+    drop(session);
+
+    // Opening the signed output with the document password must verify:
+    // before verification rode the engine's inspection path, the per-field
+    // reopen authenticated with an empty password and valid signatures
+    // reported as verification failures.
+    let session = AutomationSession::open(OpenOptions {
+        path: signed.clone(),
+        password: Some("pdfree-document".into()),
+        timeout: Duration::from_secs(60),
+        open_timeout: None,
+    })
+    .unwrap();
+    let verification = session.verify().unwrap();
+    assert_eq!(verification.signatures.len(), 1);
+    assert!(
+        verification.signatures[0].integrity_verified,
+        "the encrypted document's signature verifies: {:?}",
+        verification.signatures[0].error
+    );
+    assert!(verification.signatures[0].error.is_none());
+
+    // Opening without the password is a password precondition, not a
+    // verification outcome.
+    let err = AutomationSession::open(OpenOptions {
+        path: signed.clone(),
+        password: None,
+        timeout: Duration::from_secs(20),
+        open_timeout: None,
+    })
+    .unwrap_err();
+    assert_eq!(err.code(), "password_required");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn verify_rejects_unsaved_edits_as_retryable() {
+    // Signatures attest to committed bytes, so verification refuses while the
+    // session carries unsaved edits; the save-first rejection is retryable.
+    // (A signed document itself rejects further edits, so the dirty state is
+    // exercised on an editable document — the guard fires before any
+    // signature inspection either way.)
+    let (session, copy) = open_copy("office.pdf", "verify-dirty");
+    session
+        .apply_ops(&OpBatch {
+            schema_version: OP_SCHEMA_VERSION,
+            operations: vec![EditOp::AddNote {
+                page: 1,
+                x: 10.0,
+                y: 10.0,
+                text: "unsaved".into(),
+            }],
+        })
+        .unwrap();
+    let err = session.verify().unwrap_err();
+    assert_eq!(err.code(), "engine_error");
+    assert!(
+        err.retryable,
+        "the save-first rejection is retryable: {err:?}"
+    );
+    let _ = std::fs::remove_file(&copy);
 }
