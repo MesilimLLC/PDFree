@@ -66,6 +66,259 @@ fn deck_shortcut_returns_to_find_input() {
 }
 
 #[test]
+fn command_launcher_is_accessible_responsive_and_closes() {
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window: MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer),
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = new_window().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1280., 850.));
+    ui.show().unwrap();
+    let state = Rc::new(RefCell::new(State::new(
+        Trace::new(Instant::now(), None).unwrap(),
+        false,
+    )));
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_action(move |action| {
+        callback
+            .borrow_mut()
+            .action(&weak.upgrade().unwrap(), action.as_str());
+    });
+    let launcher_width = || {
+        ElementHandle::find_by_accessible_label(&ui, "Commands, Ctrl+K")
+            .next()
+            .expect("the command launcher must be accessible")
+            .size()
+            .width
+    };
+    let wide = launcher_width();
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&ui, "Commands, Ctrl+K")
+            .next()
+            .unwrap()
+            .accessible_checked(),
+        Some(false)
+    );
+    crate::capture::snapshot(&ui, "command-launcher-wide").unwrap();
+    ElementHandle::find_by_accessible_label(&ui, "Commands, Ctrl+K")
+        .next()
+        .unwrap()
+        .invoke_accessible_default_action();
+    wait(&mut state.borrow_mut(), &ui, |_, ui| ui.get_deck_visible());
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&ui, "Commands, Ctrl+K")
+            .next()
+            .unwrap()
+            .accessible_checked(),
+        Some(true)
+    );
+    press_key(&ui, Key::Escape.into());
+    assert!(!ui.get_deck_visible());
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&ui, "Commands, Ctrl+K")
+            .next()
+            .unwrap()
+            .accessible_checked(),
+        Some(false)
+    );
+
+    ui.window().dispatch_event(WindowEvent::Resized {
+        size: slint::LogicalSize::new(900., 850.),
+    });
+    slint::platform::update_timers_and_animations();
+    let medium = launcher_width();
+    crate::capture::snapshot(&ui, "command-launcher-medium").unwrap();
+    ui.window().dispatch_event(WindowEvent::Resized {
+        size: slint::LogicalSize::new(700., 850.),
+    });
+    slint::platform::update_timers_and_animations();
+    let compact = launcher_width();
+    crate::capture::snapshot(&ui, "command-launcher-compact").unwrap();
+    ui.set_dark_mode(true);
+    crate::capture::snapshot(&ui, "command-launcher-compact-dark").unwrap();
+    ui.set_high_contrast(true);
+    crate::capture::snapshot(&ui, "command-launcher-compact-contrast").unwrap();
+    assert!(
+        wide > medium && medium > compact,
+        "launcher widths must step down with the keycap and label: wide {wide}, medium {medium}, compact {compact}"
+    );
+}
+
+#[test]
+fn highlight_options_are_available_and_keyboard_usable_at_narrow_width() {
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window: MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer),
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = new_window().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(680., 480.));
+    ui.show().unwrap();
+    let state = Rc::new(RefCell::new(State::new(
+        Trace::new(Instant::now(), None).unwrap(),
+        false,
+    )));
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_action(move |action| {
+        callback
+            .borrow_mut()
+            .action(&weak.upgrade().unwrap(), action.as_str());
+    });
+    state.borrow_mut().open(&ui, fixture("blank.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |_, ui| ui.get_ready());
+    assert!(!ui.get_toolbar_wide());
+
+    let trigger = ElementHandle::find_by_accessible_label(&ui, "Highlight options")
+        .next()
+        .expect("the compact toolbar must keep highlight options accessible");
+    assert_eq!(trigger.accessible_enabled(), Some(true));
+    ui.invoke_toggle_highlight_options();
+    assert!(ui.get_highlight_options_visible());
+    crate::capture::snapshot(&ui, "highlight-options-compact").unwrap();
+    press_key(&ui, Key::RightArrow.into());
+    press_key(&ui, Key::Return.into());
+    assert_eq!(ui.get_highlight_color(), 1);
+    assert!(!ui.get_highlight_options_visible());
+
+    ui.invoke_toggle_highlight_options();
+    press_key(&ui, Key::RightArrow.into());
+    press_key(&ui, Key::Return.into());
+    assert_eq!(
+        ui.get_highlight_color(),
+        2,
+        "reopening options must start focus on the selected green swatch"
+    );
+    assert!(!ui.get_highlight_options_visible());
+
+    ui.set_highlight_color(0);
+    ui.set_highlight_opacity(1);
+    ui.invoke_toggle_highlight_options();
+    press_key(&ui, Key::DownArrow.into());
+    press_key(&ui, Key::Return.into());
+    assert_eq!(
+        ui.get_highlight_opacity(),
+        0,
+        "Down on yellow must move to the opacity choice below it"
+    );
+    assert_eq!(ui.get_highlight_color(), 0);
+    assert!(!ui.get_highlight_options_visible());
+
+    ui.invoke_toggle_highlight_options();
+    press_key(&ui, Key::UpArrow.into());
+    press_key(&ui, Key::Return.into());
+    assert_eq!(
+        ui.get_highlight_color(),
+        0,
+        "Up from 25% must return to yellow in the same column"
+    );
+    assert_eq!(ui.get_highlight_opacity(), 0);
+    assert!(!ui.get_highlight_options_visible());
+
+    ui.set_highlight_color(2);
+    ui.set_highlight_opacity(1);
+    ui.invoke_toggle_highlight_options();
+    press_key(&ui, Key::DownArrow.into());
+    press_key(&ui, Key::Return.into());
+    assert_eq!(
+        ui.get_highlight_opacity(),
+        2,
+        "Down on blue must preserve its column and land on 60% opacity"
+    );
+    assert_eq!(ui.get_highlight_color(), 2);
+    assert!(!ui.get_highlight_options_visible());
+
+    ui.set_highlight_color(3);
+    ui.set_highlight_opacity(3);
+    ui.invoke_toggle_highlight_options();
+    press_key(&ui, Key::UpArrow.into());
+    press_key(&ui, Key::RightArrow.into());
+    press_key(&ui, Key::Return.into());
+    assert_eq!(
+        ui.get_highlight_color(),
+        0,
+        "Right on pink must wrap within the color row"
+    );
+    assert_eq!(ui.get_highlight_opacity(), 3);
+    assert!(!ui.get_highlight_options_visible());
+
+    ui.invoke_toggle_highlight_options();
+    ElementHandle::find_by_accessible_label(&ui, "Highlight opacity 60%")
+        .next()
+        .expect("the opacity choices must be accessible")
+        .invoke_accessible_default_action();
+    assert_eq!(ui.get_highlight_opacity(), 2);
+    assert!(!ui.get_highlight_options_visible());
+
+    ui.set_highlight_color(3);
+    ui.invoke_toggle_highlight_options();
+    press_key(&ui, Key::RightArrow.into());
+    press_key(&ui, Key::Return.into());
+    assert_eq!(
+        ui.get_highlight_opacity(),
+        3,
+        "reopening after an opacity choice must restore focus to the opacity row"
+    );
+    assert_eq!(
+        ui.get_highlight_color(),
+        3,
+        "keyboard input after reopening must not activate the selected color instead"
+    );
+    assert!(!ui.get_highlight_options_visible());
+
+    ui.invoke_toggle_highlight_options();
+    press_key(&ui, Key::Tab.into());
+    assert!(
+        !ui.get_highlight_options_visible(),
+        "Tab must leave the popover instead of trapping keyboard focus"
+    );
+
+    ui.invoke_toggle_highlight_options();
+    press_key(&ui, Key::Backtab.into());
+    assert!(
+        !ui.get_highlight_options_visible(),
+        "Shift+Tab must leave the popover instead of trapping keyboard focus"
+    );
+
+    ui.invoke_toggle_highlight_options();
+    state.borrow_mut().open(&ui, fixture("blank.pdf"));
+    assert!(!ui.get_highlight_options_visible());
+    wait(&mut state.borrow_mut(), &ui, |_, ui| ui.get_ready());
+
+    ui.invoke_toggle_highlight_options();
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Control.into(),
+    });
+    press_key(&ui, "f".into());
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
+    assert!(!ui.get_highlight_options_visible());
+    assert!(ui.get_search_visible());
+}
+
+#[test]
+fn highlight_options_keep_keyboard_focus_after_a_form_blur_commit() {
+    let (_window, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    select_browser_row(&state, &ui, "full_name");
+    ui.set_form_value("Ada".into());
+    ui.invoke_toggle_highlight_options();
+    assert!(ui.get_highlight_options_visible());
+
+    ui.set_form_blur(ui.get_form_blur() + 1);
+    wait(&mut state.borrow_mut(), &ui, |_, ui| !ui.get_file_busy());
+    assert!(ui.get_highlight_options_visible());
+
+    press_key(&ui, Key::RightArrow.into());
+    press_key(&ui, Key::Return.into());
+    assert_eq!(ui.get_highlight_color(), 1);
+    assert!(!ui.get_highlight_options_visible());
+}
+
+#[test]
 fn page_tools_keep_errors_local_and_clear_armed_note() {
     slint::platform::set_platform(Box::new(TestPlatform {
         window: MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer),
@@ -3494,9 +3747,26 @@ fn editing_flows(state: &Rc<RefCell<State>>, ui: &AppWindow, window: &Rc<Minimal
     let original_width = state.borrow().viewport.sizes[0].width;
     let clipped_width = (a.left + b.right) / 2.0;
     state.borrow_mut().viewport.sizes[0].width = clipped_width;
+    ui.window().dispatch_event(WindowEvent::Resized {
+        size: slint::LogicalSize::new(680., 480.),
+    });
+    slint::platform::update_timers_and_animations();
+    state.borrow_mut().tick(ui);
+    assert!(!ui.get_toolbar_wide());
+    ui.set_highlight_color(2);
+    ui.set_highlight_opacity(2);
     edit_action(state, ui, "annotate-highlight");
+    ui.window().dispatch_event(WindowEvent::Resized {
+        size: slint::LogicalSize::new(1180., 850.),
+    });
+    slint::platform::update_timers_and_animations();
+    state.borrow_mut().tick(ui);
     wait_annotations(state, ui, 1);
     assert!(state.borrow().editor.notes.values().flatten().any(|a| matches!(&a.annotation,viewer_core::Annotation::Highlight{rects,..} if rects.iter().all(|r|r.right<=clipped_width&&r.left>=0.0))));
+    assert!(
+        state.borrow().editor.notes.values().flatten().any(|a| matches!(&a.annotation, viewer_core::Annotation::Highlight { rgb, opacity, .. } if (rgb[0] - 0.3).abs() < 0.01 && (rgb[1] - 0.6).abs() < 0.01 && (rgb[2] - 1.0).abs() < 0.01 && (*opacity - 0.6).abs() < 0.001)),
+        "compact-width highlight creation must use the selected color and opacity"
+    );
     // Only owned fixture copies are edited; the source remains unchanged until save.
     assert_eq!(std::fs::read(&source).unwrap(), original);
     assert!(ui.get_dirty_document());
@@ -6885,6 +7155,7 @@ fn test_form_field(page: usize, review: bool) -> viewer_core::FormField {
         export_value: String::new(),
         editable: true,
         signable: false,
+        signed: false,
         authorable: true,
         reason: String::new(),
         detection: None,
@@ -7593,6 +7864,7 @@ fn field_browser_handles_a_large_catalog_with_accent_folded_search() {
                     export_value: String::new(),
                     editable: true,
                     signable: false,
+                    signed: false,
                     authorable: true,
                     reason: String::new(),
                     detection: None,
@@ -7948,6 +8220,7 @@ fn field_browser_keyboard_crosses_section_headings_and_scrolls_back() {
                     export_value: String::new(),
                     editable: true,
                     signable: false,
+                    signed: false,
                     authorable: true,
                     reason: String::new(),
                     detection: None,

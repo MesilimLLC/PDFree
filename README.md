@@ -41,7 +41,7 @@ Bump the workspace version in `Cargo.toml`, then push a matching tag (for exampl
 
 ## Controls
 
-Open PDF or Ctrl+O opens the native picker; you can also drop one PDF into the window. Ctrl+W closes the document without quitting. Ctrl+K opens the Command Deck for actions, page numbers, current Find matches, and optional recent files. Use the scrollbars or wheel to browse, or open the status-bar page picker and enter a page number to jump, and use toolbar controls to zoom or fit the page. Ctrl +/− changes zoom, Ctrl+0 fits width, PgUp/PgDn changes page, arrows scroll, and Home/End navigates to the beginning/end. Zoom is limited to 25–400%.
+Open PDF or Ctrl+O opens the native picker; you can also drop one PDF into the window. Ctrl+W closes the document without quitting. Ctrl+K or the **Commands** launcher opens the Command Deck for actions, page numbers, current Find matches, and optional recent files. Use the scrollbars or wheel to browse, or open the status-bar page picker and enter a page number to jump, and use toolbar controls to zoom or fit the page. Ctrl +/− changes zoom, Ctrl+0 fits width, PgUp/PgDn changes page, arrows scroll, and Home/End navigates to the beginning/end. Zoom is limited to 25–400%.
 
 Choose **Read page text** from More or the Command Deck to read the current page’s text in a read-only field. It works with the PDF’s existing text layer and respects copy restrictions; it does not OCR image-only pages. In Pages, Bookmarks, and More, use Up/Down or Home/End to move and Enter to activate.
 
@@ -51,7 +51,7 @@ Encrypted PDFs show a masked password form with retry and cancel. Ctrl+F or Find
 
 Double-click the document filename in the header to rename the actual file in its current folder. Enter also saves the current highlights and notes and clears the Unsaved badge; undo/redo stays available. Confirming the current filename saves edits without moving the file. Escape cancels, and a missing `.pdf` extension is added. A conflict with another file or an invalid platform filename leaves the editor and your edits available.
 
-Select text and choose Highlight, or choose Add note and click a page. Click a saved note to edit or delete it. Annotations lists notes and highlights on the current page; highlights offer yellow, green, blue, or pink and Delete. Locked annotations and truncated note previews are read-only.
+Select text and choose Highlight, or choose Add note and click a page. The split Options control beside Highlight opens color and opacity choices at every window width. Click a saved note to edit or delete it. Annotations lists notes and highlights on the current page; existing highlights offer yellow, green, blue, or pink and Delete. Locked annotations and truncated note previews are read-only.
 
 Ctrl+S or Save commits the current PDF in place. Ctrl+Shift+S or Save As copy creates and opens a new file; existing targets are rejected. Opening another PDF or closing with unsaved changes offers Save, Discard, or Cancel. Filename changes also save current changes.
 

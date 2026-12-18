@@ -46,6 +46,10 @@ enum DialogResult {
         kind: app::FieldMapDialog,
         path: Option<PathBuf>,
     },
+    CertificateExport {
+        document: u64,
+        path: Option<PathBuf>,
+    },
 }
 
 #[cfg(windows)]
@@ -665,6 +669,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         kind,
                         path,
                     } => state.field_map_dialog_result(&ui, document, kind, path),
+                    DialogResult::CertificateExport { document, path } => {
+                        state.certificate_export_result(&ui, document, path)
+                    }
                 }
             }
             state.tick(&ui);
@@ -692,6 +699,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         document,
                         certificate,
                         target,
+                    });
+                });
+            }
+            if !state.dialog_open
+                && let Some((document, suggested)) = state.take_certificate_export_request()
+            {
+                state.dialog_open = true;
+                let send = timer_dialog_send.clone();
+                std::thread::spawn(move || {
+                    let mut dialog = rfd::FileDialog::new()
+                        .set_title("Export signer certificate")
+                        .add_filter("Certificate", &["cer"]);
+                    if let Some(folder) = suggested.parent().filter(|p| !p.as_os_str().is_empty()) {
+                        dialog = dialog.set_directory(folder);
+                    }
+                    if let Some(name) = suggested.file_name() {
+                        dialog = dialog.set_file_name(name.to_string_lossy());
+                    }
+                    let _ = send.send(DialogResult::CertificateExport {
+                        document,
+                        path: dialog.save_file(),
                     });
                 });
             }

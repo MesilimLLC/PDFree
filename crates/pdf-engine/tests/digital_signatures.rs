@@ -1,5 +1,7 @@
 #![cfg(any(windows, target_os = "linux"))]
-use pdf_engine::{EditCommand, Engine, Event, SecretPassword, SigningRequest, verify_signature};
+use pdf_engine::{
+    EditCommand, Engine, Event, SecretPassword, SigningDetails, SigningRequest, verify_signature,
+};
 use std::{path::PathBuf, process::Command, time::Duration};
 use viewer_core::{FieldKind, FieldSpec, FormEdit, TextRect};
 fn wait(e: &Engine, done: impl Fn(&Event) -> bool) -> Event {
@@ -162,6 +164,7 @@ fn run(encrypted: bool) {
         certificate: pfx.clone(),
         target,
         password: SecretPassword::new(secret.into()),
+        details: SigningDetails::default(),
     };
     let failure = |operation| loop {
         if let Event::FileError {
@@ -194,7 +197,12 @@ fn run(encrypted: bool) {
             field: field.id,
             certificate: pfx.clone(),
             target: signed.clone(),
-            password: SecretPassword::new("pdfree-test".into())
+            password: SecretPassword::new("pdfree-test".into()),
+            details: SigningDetails {
+                reason: "  I approve this document ".into(),
+                location: "Seattle".into(),
+                contact: "signer@example.test".into(),
+            },
         }
     ));
     let integrity = match wait(&e, |v| matches!(v, Event::Signed { .. })) {
@@ -209,6 +217,30 @@ fn run(encrypted: bool) {
     assert!(std::fs::read(&signed).unwrap().starts_with(&original));
     let verified = verify_signature(&signed, field.id.field, password).unwrap();
     assert!(verified.integrity_verified);
+    assert_eq!(verified.details.reason, "I approve this document");
+    assert_eq!(verified.details.location, "Seattle");
+    assert_eq!(verified.details.contact, "signer@example.test");
+    assert!(verified.details.signing_time.starts_with("D:20"));
+    let cert = verified
+        .details
+        .certificate
+        .as_ref()
+        .expect("signer certificate");
+    assert!(
+        cert.subject.contains("PDFree Test Signer"),
+        "{}",
+        cert.subject
+    );
+    assert_eq!(cert.der.first(), Some(&0x30));
+    assert!(
+        cert.not_before.len() == "2026-12-16 23:15:00 UTC".len()
+            && cert.not_before.ends_with(" UTC"),
+        "{}",
+        cert.not_before
+    );
+    assert!(cert.not_after.len() == cert.not_before.len() && cert.not_after.ends_with(" UTC"));
+    assert_eq!(cert.sha256.matches(':').count(), 31);
+    assert_eq!(integrity.details, verified.details);
     #[cfg(target_os = "linux")]
     assert_eq!(verified.signer, "PDFree Test Signer");
     // Independent cryptographic implementation, using byte ranges parsed from the PDF.
@@ -279,6 +311,27 @@ fn run(encrypted: bool) {
     };
     assert!(info.signed);
     assert!(!info.can_form && !info.can_annotate && !info.can_edit);
+    // The button's path: the worker verifies the open, saved file and answers
+    // with the same details a direct verification gives.
+    assert!(e.inspect_signature(2, 0, 20, field.id.field));
+    match wait(&e, |v| matches!(v, Event::SignatureInspected { .. })) {
+        Event::SignatureInspected { integrity, .. } => {
+            assert!(integrity.integrity_verified);
+            assert_eq!(integrity.details, verified.details);
+        }
+        _ => unreachable!(),
+    }
+    // A file replaced on disk after opening is refused, and busy is released.
+    let mut replaced = std::fs::read(&signed).unwrap();
+    replaced.extend_from_slice(b"\n% replaced outside PDFree\n");
+    retry_sharing(|| std::fs::write(&signed, &replaced));
+    assert!(e.inspect_signature(2, 0, 22, field.id.field));
+    assert!(failure(22).contains("changed outside PDFree"));
+    assert!(e.inspect_signature(2, 0, 23, field.id.field));
+    assert!(failure(23).contains("changed outside PDFree"));
+    // A stale revision is refused rather than describing another document.
+    assert!(e.inspect_signature(2, 99, 21, field.id.field));
+    assert!(failure(21).contains("Save and review"));
     drop(e);
     let resolved = std::fs::canonicalize(&dir).unwrap();
     assert!(resolved.starts_with(std::fs::canonicalize(std::env::temp_dir()).unwrap()));

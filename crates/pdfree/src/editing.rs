@@ -144,6 +144,7 @@ impl State {
         ui.set_page_tools_visible(false);
         ui.set_annotation_list_visible(false);
         ui.set_highlight_visible(false);
+        ui.set_highlight_options_visible(false);
         ui.set_note_visible(false);
         ui.set_note_placement(false);
         ui.set_motion_settings_visible(false);
@@ -180,6 +181,7 @@ impl State {
             self.save_as(ui, path);
         } else {
             self.editor.continue_after_save = false;
+            ui.invoke_focus_document();
         }
     }
     pub fn take_tool_dialog(&mut self) -> Option<(u64, ToolDialog, PathBuf)> {
@@ -624,17 +626,15 @@ impl State {
                 ui.invoke_focus_document();
             }
             "annotate-highlight" if ui.get_can_annotate() => {
-                // The swatches and opacity button are hidden in the narrow toolbar,
-                // so the default color and opacity apply there.
-                let wide = ui.get_toolbar_wide();
+                // Color and opacity stay configurable in the compact toolbar through
+                // the highlight-options popover, so the same choices apply at every width.
                 if let Some(Annotation::Highlight {
                     page,
                     mut rects,
                     rgb,
                     opacity,
                 }) = self.tools.selected_highlight(
-                    highlight_rgb(if wide { ui.get_highlight_color() } else { 0 }),
-                    // The opacity button stays visible at every width.
+                    highlight_rgb(ui.get_highlight_color()),
                     highlight_opacity(ui.get_highlight_opacity()),
                 ) {
                     if let Some(size) = self.viewport.sizes.get(page) {
@@ -960,6 +960,8 @@ impl State {
                 self.render.render_error = None;
                 if ui.get_page_tools_visible() {
                     ui.invoke_focus_page_tools();
+                } else if ui.get_highlight_options_visible() {
+                    ui.invoke_focus_highlight_options();
                 } else {
                     ui.invoke_focus_document_programmatic();
                 }

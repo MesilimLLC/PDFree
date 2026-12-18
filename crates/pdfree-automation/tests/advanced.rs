@@ -292,6 +292,44 @@ fn sign_then_verify_roundtrip_and_secret_hygiene() {
     assert_eq!(verification.signatures.len(), 1);
     assert!(verification.signatures[0].integrity_verified);
     assert!(verification.signatures[0].error.is_none());
+    // The merged signing-details model surfaces through verify: the signer's
+    // own time claim and the certificate facts (no private material) ride
+    // along additively.
+    let details = verification.signatures[0]
+        .details
+        .as_ref()
+        .expect("a verified signature carries its details");
+    assert!(
+        !details.signing_time.is_empty(),
+        "the signature's own time claim is reported"
+    );
+    let certificate = details
+        .certificate
+        .as_ref()
+        .expect("the signer certificate is embedded in the CMS");
+    assert!(!certificate.subject.is_empty());
+    assert!(
+        !certificate.sha256.is_empty(),
+        "the certificate fingerprint is reported"
+    );
+
+    // Re-signing the now-signed field is a precise invalid_input rejection
+    // before any certificate work.
+    let second_output = unique_output("signed-twice.pdf");
+    let err = signed_session
+        .sign(
+            &verification.signatures[0].field_id,
+            &pfx,
+            pdf_engine::SecretPassword::new("sentinel-cert-password".into()),
+            &second_output,
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), "invalid_input");
+    assert!(
+        err.to_string().contains("already signed"),
+        "the rejection says why: {err}"
+    );
+    assert!(!second_output.exists());
 
     // Secret hygiene over the serialized result shapes too.
     let json = serde_json::to_string(&result).unwrap();
@@ -384,8 +422,9 @@ fn cancellation_during_detection_returns_bounded_and_poisons_the_session() {
     let (session, _copy) = open_copy("flat-form.pdf", "cancel-detect");
     let worker = session.clone();
     let output = unique_output("detect-cancelled.pdf");
-    let handle =
-        std::thread::spawn(move || worker.detect_forms(DetectScope::Document, false, "eng", &output));
+    let handle = std::thread::spawn(move || {
+        worker.detect_forms(DetectScope::Document, false, "eng", &output)
+    });
     // cancel() is lock-free: it races the in-flight detection rather than
     // queueing behind the request mutex.
     session.cancel();

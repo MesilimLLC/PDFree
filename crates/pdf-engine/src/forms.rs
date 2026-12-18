@@ -6,6 +6,33 @@ use mupdf::{
 use std::collections::{BTreeSet, HashSet};
 use viewer_core::{FieldKind, FieldRef, FieldSpec, FormEdit, FormField, FormValue, TextRect};
 type Result<T> = std::result::Result<T, String>;
+/// True when `/ByteRange` has the shape the verifier accepts: four
+/// non-negative integers with the signed-out gap ordered inside the file.
+fn byte_range_shape(range: &PdfObject) -> Result<bool> {
+    if !range.is_array().map_err(err)? || range.len().map_err(err)? != 4 {
+        return Ok(false);
+    }
+    let mut r = [0_i64; 4];
+    for (i, n) in r.iter_mut().enumerate() {
+        let Some(entry) = range.get_array(i as i32).map_err(err)? else {
+            return Ok(false);
+        };
+        // Only integer objects count; MuPDF would convert a string or real.
+        if !entry.is_int().map_err(err)? {
+            return Ok(false);
+        }
+        let Ok(value) = entry.as_int() else {
+            return Ok(false);
+        };
+        let value = i64::from(value);
+        if value < 0 {
+            return Ok(false);
+        }
+        *n = value;
+    }
+    Ok(r[0] == 0 && r[1] < r[2])
+}
+
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
@@ -569,6 +596,26 @@ fn page_with_security(
                 }
             }
         }
+        let has_signature = kind == FieldKind::DigitalSignature
+            && match f.get_dict_inheritable("V").map_err(err)? {
+                // Only a signature-shaped value counts: a ByteRange whose four
+                // entries are non-negative and ordered the way the verifier needs,
+                // and a string Contents. Whether the range covers the whole current
+                // file (a later incremental update breaks that) is only known from
+                // the bytes, so it is checked when the signature is inspected.
+                Some(value) => {
+                    let range_ok = match value.get_dict("ByteRange").map_err(err)? {
+                        Some(range) => byte_range_shape(&range)?,
+                        None => false,
+                    };
+                    let contents_ok = match value.get_dict("Contents").map_err(err)? {
+                        Some(contents) => contents.is_string().map_err(err)?,
+                        None => false,
+                    };
+                    !value.is_null().map_err(err)? && range_ok && contents_ok
+                }
+                None => false,
+            };
         result.push(FormField {
             id: FieldRef {
                 field: f.as_indirect().map_err(err)?,
@@ -579,6 +626,7 @@ fn page_with_security(
             value,
             export_values: exports,
             export_value,
+            signed: has_signature,
             signable: kind == FieldKind::DigitalSignature
                 && reason == "Digital signature field"
                 && f.get_dict_inheritable("SV").map_err(err)?.is_none()

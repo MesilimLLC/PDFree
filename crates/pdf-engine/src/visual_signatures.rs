@@ -117,6 +117,7 @@ pub(crate) fn fields(doc: &PdfDocument, page: usize) -> Result<Vec<FormField>> {
             export_values: vec![],
             export_value: String::new(),
             signable: false,
+            signed: false,
             editable: reason.is_empty(),
             authorable: !signed
                 && !xfa

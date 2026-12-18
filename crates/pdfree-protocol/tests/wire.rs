@@ -96,3 +96,54 @@ fn undo_cannot_be_mixed_with_document_operations() {
     .unwrap();
     assert!(batch.validate().is_err());
 }
+
+#[test]
+fn highlight_creation_validates_opacity_and_accepts_optional_color() {
+    let valid: OpBatch = serde_json::from_value(serde_json::json!({
+        "schema_version": 1,
+        "operations": [
+            {"type":"add_highlight","page":1,"rects":[{"left":0.0,"top":0.0,"right":10.0,"bottom":10.0}],
+             "rgb":[255,200,0],"opacity":0.5}
+        ]
+    }))
+    .unwrap();
+    valid.validate().unwrap();
+
+    for bad_opacity in [0.0, -0.1, 1.1] {
+        let batch: OpBatch = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "operations": [
+                {"type":"add_highlight","page":1,"rects":[{"left":0.0,"top":0.0,"right":10.0,"bottom":10.0}],
+                 "opacity":bad_opacity}
+            ]
+        }))
+        .unwrap();
+        assert!(
+            batch.validate().is_err(),
+            "opacity {bad_opacity} must be rejected"
+        );
+    }
+
+    // Non-finite values cannot cross the wire as JSON numbers but can be
+    // constructed programmatically; the validation must reject them too.
+    for non_finite in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let batch = OpBatch {
+            schema_version: 1,
+            operations: vec![pdfree_protocol::EditOp::AddHighlight {
+                page: 1,
+                rects: vec![pdfree_protocol::RectWire {
+                    left: 0.0,
+                    top: 0.0,
+                    right: 10.0,
+                    bottom: 10.0,
+                }],
+                rgb: None,
+                opacity: Some(non_finite),
+            }],
+        };
+        assert!(
+            batch.validate().is_err(),
+            "non-finite opacity must be rejected"
+        );
+    }
+}

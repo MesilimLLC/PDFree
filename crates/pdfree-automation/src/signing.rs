@@ -3,7 +3,8 @@
 //! read-only through the engine's `verify_signature` utility.
 
 use crate::{
-    AutoError, AutomationSession, SignResult, SignatureVerificationResult, VerifyResult, file_size,
+    AutoError, AutomationSession, SignResult, SignatureCertificateResult,
+    SignatureVerificationDetails, SignatureVerificationResult, VerifyResult, file_size,
 };
 use pdf_engine::{Event, SecretPassword, SigningRequest, verify_signature};
 use std::collections::HashSet;
@@ -57,6 +58,10 @@ impl AutomationSession {
             certificate: certificate.to_path_buf(),
             target: output.to_path_buf(),
             password: certificate_password,
+            // The v1 wire surface does not expose signer-attached text; the
+            // CLI/MCP plans can add it additively when they design their
+            // signing options.
+            details: pdf_engine::SigningDetails::default(),
         };
         if !self
             .inner
@@ -136,15 +141,34 @@ impl AutomationSession {
             if !seen.insert(field.field_xref) {
                 continue;
             }
-            let (signer, integrity_verified, certificate_trust_evaluated, error) =
+            let (signer, integrity_verified, certificate_trust_evaluated, error, details) =
                 match verify_signature(&path, field.field_xref, None) {
-                    Ok(integrity) => (
-                        integrity.signer,
-                        integrity.integrity_verified,
-                        integrity.certificate_trust_evaluated,
-                        None,
-                    ),
-                    Err(message) => (String::new(), false, false, Some(message.to_string())),
+                    Ok(integrity) => {
+                        let details = SignatureVerificationDetails {
+                            reason: integrity.details.reason,
+                            location: integrity.details.location,
+                            contact: integrity.details.contact,
+                            signing_time: integrity.details.signing_time,
+                            certificate: integrity.details.certificate.map(|certificate| {
+                                SignatureCertificateResult {
+                                    subject: certificate.subject,
+                                    issuer: certificate.issuer,
+                                    serial: certificate.serial,
+                                    not_before: certificate.not_before,
+                                    not_after: certificate.not_after,
+                                    sha256: certificate.sha256,
+                                }
+                            }),
+                        };
+                        (
+                            integrity.signer,
+                            integrity.integrity_verified,
+                            integrity.certificate_trust_evaluated,
+                            None,
+                            Some(details),
+                        )
+                    }
+                    Err(message) => (String::new(), false, false, Some(message.to_string()), None),
                 };
             signatures.push(SignatureVerificationResult {
                 field_id: field.id.clone(),
@@ -152,6 +176,7 @@ impl AutomationSession {
                 integrity_verified,
                 certificate_trust_evaluated,
                 error,
+                details,
             });
         }
         Ok(VerifyResult {
@@ -197,6 +222,11 @@ impl AutomationSession {
                     if field.spec.kind != FieldKind::DigitalSignature {
                         return Err(AutoError::invalid_input(
                             "field_id does not name a digital signature field",
+                        ));
+                    }
+                    if field.signed {
+                        return Err(AutoError::invalid_input(
+                            "field_id names a digital signature field that is already signed",
                         ));
                     }
                     if !field.signable {

@@ -61,6 +61,8 @@ Inline rename now saves the current annotations too. Add notes, confirm a new fi
 
 Try opening another PDF and closing while drafts are unsaved; verify Save As, Discard and Cancel, including cancelling the native save picker and a save conflict. Resize and zoom with draft overlays. Test denied filesystem access on a disposable folder. Native file-picker interaction, physical double-click cadence, cross-reader appearance, access-denied recovery and mixed-monitor behavior require human qualification.
 
+For the workbench layout, resize across wide, medium, and compact widths. Verify the **Commands** launcher keeps Ctrl+K visible when space permits, contracts without losing keyboard access, and never competes with Save. Make an edit and confirm the explicit unsaved-changes state remains adjacent to Save and clears after saving. Open Highlight **Options** at a narrow width, change color and opacity by mouse and keyboard, and confirm the next highlight uses both choices.
+
 ## Native editing and page tools milestone
 
 This milestone adds direct Ctrl+S saving and native page/annotation changes. Use disposable PDF copies for qualification. Check saved note edit/delete and highlight colors, undo/redo before and after Save, Save As switching to the new copy, and rename saving all current changes. Close a dirty document from Manage pages and verify the Save/Discard/Cancel prompt stays visible.

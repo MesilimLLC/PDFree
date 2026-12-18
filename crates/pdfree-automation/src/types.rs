@@ -257,6 +257,31 @@ pub struct SignResult {
     pub revision: u64,
 }
 
+/// Facts read from the signer's certificate. All of it describes the
+/// certificate only; nothing here validates trust. The DER bytes are not
+/// serialized into reports — certificate export is a separate concern.
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+pub struct SignatureCertificateResult {
+    pub subject: String,
+    pub issuer: String,
+    pub serial: String,
+    pub not_before: String,
+    pub not_after: String,
+    pub sha256: String,
+}
+
+/// Signer-attached text and certificate facts of one verified signature.
+/// Everything here is a claim by the signer, not something verification proves.
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+pub struct SignatureVerificationDetails {
+    pub reason: String,
+    pub location: String,
+    pub contact: String,
+    /// The signer's own `/M` claim, as written in the file.
+    pub signing_time: String,
+    pub certificate: Option<SignatureCertificateResult>,
+}
+
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 pub struct SignatureVerificationResult {
     pub field_id: String,
@@ -264,6 +289,9 @@ pub struct SignatureVerificationResult {
     pub integrity_verified: bool,
     pub certificate_trust_evaluated: bool,
     pub error: Option<String>,
+    /// Present when the cryptographic verification itself could run; absent
+    /// on the per-field error path.
+    pub details: Option<SignatureVerificationDetails>,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
