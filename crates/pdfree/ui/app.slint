@@ -939,6 +939,12 @@ export component AppWindow inherits Window {
     }
     out property <string> digital-over-mark: root.digital-over-limit ? " ⚠" : "";
     out property <bool> digital-over-limit: root.digital-reason.character-count > 200 || root.digital-location.character-count > 200 || root.digital-contact.character-count > 200;
+    // Names the over-limit field and the overage so the state is not colour-only.
+    out property <string> digital-limit-note:
+        root.digital-reason.character-count > 200 ? "\{root.form-text.count_reason} is \{root.digital-reason.character-count - 200} characters over the 200 limit."
+        : root.digital-location.character-count > 200 ? "\{root.form-text.count_location} is \{root.digital-location.character-count - 200} characters over the 200 limit."
+        : root.digital-contact.character-count > 200 ? "\{root.form-text.count_contact} is \{root.digital-contact.character-count - 200} characters over the 200 limit."
+        : "";
     in-out property <string> digital-location;
     in-out property <string> digital-contact;
     in-out property <bool> signature-details-visible: false;
@@ -3579,6 +3585,7 @@ export component AppWindow inherits Window {
                     }
                 }
                 if root.digital-reason.character-count + root.digital-location.character-count + root.digital-contact.character-count > 0: Text { text: "\{root.form-text.count_reason} \{root.digital-reason.character-count}/200 · \{root.form-text.count_location} \{root.digital-location.character-count}/200 · \{root.form-text.count_contact} \{root.digital-contact.character-count}/200\{root.digital-over-mark}"; font-size: 12px; color: root.digital-over-limit ? Theme.warning : Theme.text-secondary; }
+                if root.digital-limit-note != "": Text { text: root.digital-limit-note; wrap: word-wrap; color: Theme.warning; font-size: 12px; }
                 if root.digital-status != "": Text { text: root.digital-status; wrap: word-wrap; color: Theme.warning; font-size: 12px; }
                 HorizontalLayout { alignment: end;
                     dcancel := ToolButton { text: root.form-text.cancel; clicked => {root.action("form-digital-cancel");} }
@@ -3629,7 +3636,7 @@ export component AppWindow inherits Window {
                         for row in root.signature-detail-rows: HorizontalLayout {
                             spacing: 12px;
                             Text { text: row.label; width: 170px; wrap: word-wrap; color: Theme.text-secondary; }
-                            Text { text: row.value; wrap: word-wrap; horizontal-stretch: 1; color: Theme.text-primary; }
+                            Text { text: row.value; width: parent.width - 182px; wrap: word-wrap; overflow: elide; color: Theme.text-primary; }
                         }
                         Text { text: "PDFree confirmed the signature matches this file. It did not check whether the certificate is trusted or revoked, and the reason, location, contact and time are the signer's own statements."; wrap: word-wrap; color: Theme.text-secondary; }
                     }
