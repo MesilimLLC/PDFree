@@ -497,6 +497,41 @@ fn print_entrypoint_exists_and_reports_platform_shape() {
     assert_eq!(session.print().unwrap_err().code(), "cancelled");
 }
 
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[test]
+fn print_submission_outcome_is_structured_and_never_poisons_the_session() {
+    // A real print submission through the session surface. CI hosts have no
+    // printer — lp is missing or CUPS has no queue on Linux, and the shell
+    // print verb has no association on Windows — so the submission typically
+    // fails, but the contract is identical either way: the outcome is a
+    // structured result or error, never a panic, never outcome-unknown.
+    let (session, _copy) = open_copy("blank.pdf", "print-submit");
+    match session.print() {
+        Ok(result) => {
+            assert!(result.submitted);
+            assert!(
+                result.platform == "windows" || result.platform == "linux",
+                "the platform shape is reported: {}",
+                result.platform
+            );
+        }
+        Err(err) => {
+            assert!(
+                matches!(err.code(), "engine_error" | "platform_unavailable"),
+                "submission failures stay structured: {} — {err}",
+                err.code()
+            );
+        }
+    }
+    // The copy write completed before the handoff either way, so the session
+    // must remain fully usable — print submission failure is not
+    // outcome-unknown.
+    assert!(
+        session.info().is_ok(),
+        "the session survives a print submission outcome"
+    );
+}
+
 #[test]
 fn verify_authenticates_encrypted_documents_with_the_session_password() {
     let dir = std::env::temp_dir().join(format!("pdfree-verify-enc-{}", std::process::id()));

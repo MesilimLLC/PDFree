@@ -928,6 +928,42 @@ mod transaction_tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    /// The positive half of the publication-gate pair (the negative half is
+    /// editing::tests::cancelled_publication_gate_leaves_no_output). Both
+    /// orders are driven deterministically because the cancellation flag is
+    /// injected into `save`/`publish` as a parameter — no thread racing.
+    #[test]
+    fn uncancelled_control_publishes_normally() {
+        let dir = temp_dir();
+        let source = dir.join("source.pdf");
+        fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/blank.pdf"),
+            &source,
+        )
+        .unwrap();
+        let doc = open(&source, None).unwrap();
+        let target = dir.join("published.pdf");
+        let cancel = AtomicBool::new(false);
+
+        let published = save(&doc, &source, None, &target, &[], || true, &cancel).unwrap();
+
+        assert!(
+            published.ends_with(target.file_name().unwrap()),
+            "the committed path is the requested target"
+        );
+        let verified = open(&target, None).unwrap();
+        assert_eq!(
+            verified.page_count().unwrap(),
+            doc.page_count().unwrap(),
+            "the committed output is a complete copy"
+        );
+        // The open document handles must close before the directory can go
+        // (Windows locks read-open files).
+        drop(verified);
+        drop(doc);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn replacement_keeps_a_recovery_copy_of_the_original() {
         let dir = temp_dir();
