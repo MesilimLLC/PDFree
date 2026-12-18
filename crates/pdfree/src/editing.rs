@@ -150,6 +150,7 @@ impl State {
         ui.set_page_tools_visible(false);
         ui.set_annotation_list_visible(false);
         ui.set_highlight_visible(false);
+        ui.set_highlight_options_visible(false);
         ui.set_note_visible(false);
         ui.set_note_placement(false);
         ui.set_motion_settings_visible(false);
@@ -974,6 +975,8 @@ impl State {
                 self.render.render_error = None;
                 if ui.get_page_tools_visible() {
                     ui.invoke_focus_page_tools();
+                } else if ui.get_highlight_options_visible() {
+                    ui.invoke_focus_highlight_options();
                 } else {
                     ui.invoke_focus_document_programmatic();
                 }

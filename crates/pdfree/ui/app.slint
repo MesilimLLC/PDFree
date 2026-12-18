@@ -1335,6 +1335,9 @@ export component AppWindow inherits Window {
         root.highlight-options-visible = false;
         highlight-options-trigger.focus-button();
     }
+    public function focus-highlight-options() {
+        if root.highlight-options-visible { highlight-yellow.focus-swatch(); }
+    }
     public function dismiss-deck() {
         root.deck-visible = false;
         if root.deck-from-toolbar { deck-trigger.focus-button(); } else if root.deck-from-more { more-btn.focus-button(); } else if root.deck-from-find && root.search-visible { root.focus-search(); } else { root.focus-document(); }
@@ -2918,6 +2921,11 @@ export component AppWindow inherits Window {
                 width: 100%; height: 100%;
                 key-pressed(event) => {
                     if event.text == Key.Escape { root.dismiss-highlight-options(); return accept; }
+                    if event.modifiers.control {
+                        if event.text == "k" || event.text == "K" { root.action("command-deck"); return accept; }
+                        if event.text == "s" || event.text == "S" { if root.ready && !root.file-busy && !root.rename-active { root.action(event.modifiers.shift ? "save-as" : "save"); } return accept; }
+                        if event.text == "f" || event.text == "F" { root.action("find"); return accept; }
+                    }
                     if event.text == Key.Tab && event.modifiers.shift { root.focus-previous-highlight-option(); return accept; }
                     if event.text == Key.Tab || event.text == Key.RightArrow || event.text == Key.DownArrow { root.focus-next-highlight-option(); return accept; }
                     if event.text == Key.LeftArrow || event.text == Key.UpArrow { root.focus-previous-highlight-option(); return accept; }

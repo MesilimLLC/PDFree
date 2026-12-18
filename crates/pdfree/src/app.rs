@@ -143,6 +143,7 @@ impl State {
         ui.set_loading(false);
         ui.set_document_signed(false);
         ui.set_search_visible(false);
+        ui.set_highlight_options_visible(false);
         ui.set_page_menu_visible(false);
         ui.set_context_visible(false);
         ui.set_page_count(0);
