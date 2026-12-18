@@ -149,6 +149,7 @@ export struct FormText {
     details_open: string,
     details_title: string,
     details_export: string,
+    details_close: string,
     page_prefix: string,
     loading_field: string,
     field_fallback: string,
@@ -921,6 +922,21 @@ export component AppWindow inherits Window {
     in-out property <string> digital-status;
     // Hint only: the validator trims surrounding spaces, which Slint cannot, so
     // the count may read high and must not block signing.
+    function digital-focus-index() -> int {
+        dpw.has-focus ? 0 : dreason.has-focus ? 1 : dloc.has-focus ? 2 : dcontact.has-focus ? 3 : dcancel.has-focus ? 4 : dsign.has-focus ? 5 : -1
+    }
+    function digital-tab(back: bool) {
+        // Sign PDF can be disabled while busy, so it is skipped in that case.
+        let last = root.file-busy ? 4 : 5;
+        let at = root.digital-focus-index();
+        let next = back ? (at <= 0 ? last : at - 1) : (at < 0 || at >= last ? 0 : at + 1);
+        if next == 0 { dpw.focus(); }
+        else if next == 1 { dreason.focus(); }
+        else if next == 2 { dloc.focus(); }
+        else if next == 3 { dcontact.focus(); }
+        else if next == 4 { dcancel.focus-button(); }
+        else { dsign.focus-button(); }
+    }
     out property <string> digital-over-mark: root.digital-over-limit ? " ⚠" : "";
     out property <bool> digital-over-limit: root.digital-reason.character-count > 200 || root.digital-location.character-count > 200 || root.digital-contact.character-count > 200;
     in-out property <string> digital-location;
@@ -1109,6 +1125,7 @@ export component AppWindow inherits Window {
         details_open: "Signature details…",
         details_title: "Signature details",
         details_export: "Export certificate…",
+        details_close: "Close",
         page_prefix: "Page ",
         field_fallback: "Field",
         fields: "Fields",
@@ -3524,7 +3541,23 @@ export component AppWindow inherits Window {
 
     Rectangle {
         visible: root.digital-visible; width: 100%; height: 100%; background: #172b4d70;
+        changed visible => {
+            // Focus moves to the password on open, and back to the document on
+            // close so the shortcuts that depend on focus keep working.
+            if self.visible { dpw.focus(); } else { root.focus-document(); }
+        }
         TouchArea {}
+        digital-keys := FocusScope {
+        width: 100%; height: 100%;
+        key-pressed(event) => {
+            if event.text == Key.Escape { root.action("form-digital-cancel"); return accept; }
+            // Tab and Shift+Tab cycle through the dialog's own controls only.
+            if event.text == Key.Tab || event.text == Key.Backtab {
+                root.digital-tab(event.modifiers.shift || event.text == Key.Backtab);
+                return accept;
+            }
+            return reject;
+        }
         Rectangle {
             width: min(parent.width - 40px, 540px); height: min(parent.height - 40px, 500px);
             x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
@@ -3538,20 +3571,21 @@ export component AppWindow inherits Window {
                     vertical-stretch: 1;
                     VerticalLayout {
                         spacing: 14px;
-                        WorkbenchLine { input-label: root.form-text.sign_password; text <=> root.digital-password; input-type: InputType.password; placeholder-text: root.form-text.sign_password_hint; key-pressed(event)=>{if event.text==Key.Escape{root.action("form-digital-cancel");return accept;}return reject;} accepted => {root.action("form-digital-apply");} }
-                        WorkbenchLine { input-label: root.form-text.sign_reason; text <=> root.digital-reason; placeholder-text: root.form-text.sign_reason_hint; key-pressed(event)=>{if event.text==Key.Escape{root.action("form-digital-cancel");return accept;}return reject;} }
-                        WorkbenchLine { input-label: root.form-text.sign_location; text <=> root.digital-location; placeholder-text: root.form-text.sign_location_hint; key-pressed(event)=>{if event.text==Key.Escape{root.action("form-digital-cancel");return accept;}return reject;} }
-                        WorkbenchLine { input-label: root.form-text.sign_contact; text <=> root.digital-contact; placeholder-text: root.form-text.sign_contact_hint; key-pressed(event)=>{if event.text==Key.Escape{root.action("form-digital-cancel");return accept;}return reject;} }
+                        dpw := WorkbenchLine { input-label: root.form-text.sign_password; text <=> root.digital-password; input-type: InputType.password; placeholder-text: root.form-text.sign_password_hint; key-pressed(event)=>{if event.text==Key.Escape{root.action("form-digital-cancel");return accept;}return reject;} accepted => {root.action("form-digital-apply");} }
+                        dreason := WorkbenchLine { input-label: root.form-text.sign_reason; text <=> root.digital-reason; placeholder-text: root.form-text.sign_reason_hint; key-pressed(event)=>{if event.text==Key.Escape{root.action("form-digital-cancel");return accept;}return reject;} }
+                        dloc := WorkbenchLine { input-label: root.form-text.sign_location; text <=> root.digital-location; placeholder-text: root.form-text.sign_location_hint; key-pressed(event)=>{if event.text==Key.Escape{root.action("form-digital-cancel");return accept;}return reject;} }
+                        dcontact := WorkbenchLine { input-label: root.form-text.sign_contact; text <=> root.digital-contact; placeholder-text: root.form-text.sign_contact_hint; key-pressed(event)=>{if event.text==Key.Escape{root.action("form-digital-cancel");return accept;}return reject;} }
                                         Text { text: root.form-text.sign_note; wrap: word-wrap; color: Theme.text-secondary; }
                     }
                 }
                 if root.digital-reason.character-count + root.digital-location.character-count + root.digital-contact.character-count > 0: Text { text: "\{root.form-text.count_reason} \{root.digital-reason.character-count}/200 · \{root.form-text.count_location} \{root.digital-location.character-count}/200 · \{root.form-text.count_contact} \{root.digital-contact.character-count}/200\{root.digital-over-mark}"; font-size: 12px; color: root.digital-over-limit ? Theme.warning : Theme.text-secondary; }
                 if root.digital-status != "": Text { text: root.digital-status; wrap: word-wrap; color: Theme.warning; font-size: 12px; }
                 HorizontalLayout { alignment: end;
-                    ToolButton { text: root.form-text.cancel; clicked => {root.action("form-digital-cancel");} }
-                    ToolButton { tone: 1; text: root.form-text.sign_apply; enabled: !root.file-busy; clicked => {root.action("form-digital-apply");} }
+                    dcancel := ToolButton { text: root.form-text.cancel; clicked => {root.action("form-digital-cancel");} }
+                    dsign := ToolButton { tone: 1; text: root.form-text.sign_apply; enabled: !root.file-busy; clicked => {root.action("form-digital-apply");} }
                 }
             }
+        }
         }
     }
 
@@ -3603,7 +3637,7 @@ export component AppWindow inherits Window {
                 if root.signature-details-message != "": Text { text: root.signature-details-message; wrap: word-wrap; color: root.signature-details-error ? Theme.warning : Theme.text-secondary; font-size: 12px; }
                 HorizontalLayout { alignment: end; spacing: 8px;
                     details-export := ToolButton { outlined: true; text: root.form-text.details_export; accessible-label: root.form-text.details_export; visible: root.signature-details-can-export; clicked => {root.action("form-signature-cert-export");} }
-                    details-close := ToolButton { tone: 1; text: root.form-text.close; clicked => {root.action("form-signature-details-close");} }
+                    details-close := ToolButton { tone: 1; text: root.form-text.details_close; clicked => {root.action("form-signature-details-close");} }
                 }
             }
         }

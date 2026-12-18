@@ -539,16 +539,11 @@ pub(crate) fn verify_signature_bytes(
             .map_err(err)?;
         *n = usize::try_from(value).map_err(|_| "Negative byte range")?;
     }
-    // A signature that ends before the end of the file means the file was
-    // changed after signing; say so instead of a generic coverage failure.
-    if r[0] == 0 && r[1] < r[2] && r[2].checked_add(r[3]).is_some_and(|end| end < bytes.len()) {
-        return Err(
-            "This file was changed after it was signed, so the signature no longer covers all of it.".into(),
-        );
-    }
+    let end = r[2].checked_add(r[3]);
     if r[0] != 0
         || r[1] >= r[2]
-        || r[2].checked_add(r[3]) != Some(bytes.len())
+        || r[2] > bytes.len()
+        || end.is_none_or(|end| end > bytes.len())
         || r[1] >= bytes.len()
         || bytes[r[1]] != b'<'
         || bytes[r[2] - 1] != b'>'
@@ -575,6 +570,13 @@ pub(crate) fn verify_signature_bytes(
         })
     {
         return Err("Signature contents do not match the excluded byte range.".into());
+    }
+    // Only a structurally valid signature that stops short of the end of the
+    // file is reported as changed after signing.
+    if end != Some(bytes.len()) {
+        return Err(
+            "This file was changed after it was signed, so the signature no longer covers all of it.".into(),
+        );
     }
     let end = der_length(&cms)?;
     if cms[end..].iter().any(|b| *b != 0) {
