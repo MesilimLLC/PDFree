@@ -1,5 +1,7 @@
 use super::State;
-use crate::{AppWindow, FormBrowserRow, FormIssueRow, FormOption, FormSurface, FormText};
+use crate::{
+    AppWindow, FormBrowserRow, FormIssueRow, FormOption, FormSurface, FormText, SignatureDetailRow,
+};
 use pdf_engine::FormValuesMode;
 use pdf_engine::{EditCommand, Event};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
@@ -1246,6 +1248,7 @@ impl State {
         ui.set_form_review_confirm_label("".into());
         ui.set_signature_visible(false);
         ui.set_digital_visible(false);
+        ui.set_digital_status("".into());
         ui.set_digital_signing(false);
         ui.set_digital_password("".into());
         ui.set_digital_reason("".into());
@@ -1253,7 +1256,8 @@ impl State {
         ui.set_digital_contact("".into());
         ui.set_signature_details_visible(false);
         ui.set_signature_details_can_export(false);
-        ui.set_signature_detail_lines(ModelRc::default());
+        ui.set_signature_detail_rows(ModelRc::default());
+        ui.set_signature_details_message("".into());
         ui.set_document_signed(false);
         ui.set_form_mode(0);
         ui.set_form_selected(false);
@@ -2406,7 +2410,7 @@ impl State {
         if let Err(message) =
             validate_export_destination(self.document.path.as_deref(), &path, "cer")
         {
-            ui.set_file_message(message.into());
+            ui.set_signature_details_message(message.into());
             return;
         }
         let message = match write_export_atomic(&path, der) {
@@ -2416,7 +2420,7 @@ impl State {
             ),
             Err(e) => format!("Could not export the certificate: {e}"),
         };
-        ui.set_file_message(message.into());
+        ui.set_signature_details_message(message.into());
     }
     fn inspect_signature(&mut self, ui: &AppWindow) {
         let Some(field) = self.selected_form().map(|f| f.id.field) else {
@@ -2446,10 +2450,16 @@ impl State {
         integrity: &pdf_engine::SignatureIntegrity,
     ) {
         let d = &integrity.details;
-        let mut lines = vec![format!("Signer: {}", integrity.signer)];
+        let mut rows: Vec<SignatureDetailRow> = vec![SignatureDetailRow {
+            label: "Signer".into(),
+            value: integrity.signer.as_str().into(),
+        }];
         let mut add = |label: &str, value: &str| {
             if !value.is_empty() {
-                lines.push(format!("{label}: {value}"));
+                rows.push(SignatureDetailRow {
+                    label: label.into(),
+                    value: value.into(),
+                });
             }
         };
         add("Reason", &d.reason);
@@ -2465,19 +2475,16 @@ impl State {
             add("Serial number", &c.serial);
             add("Valid from", &c.not_before);
             add("Valid until", &c.not_after);
-            add("SHA-256 fingerprint", &c.sha256);
+            // Spaces after each byte let a long fingerprint wrap in the dialog.
+            add("SHA-256 fingerprint", &c.sha256.replace(':', ": "));
         } else {
             add(
                 "Certificate",
                 "The signature matched this file, but its certificate could not be read for display.",
             );
         }
-        ui.set_signature_detail_lines(ModelRc::new(VecModel::from(
-            lines
-                .into_iter()
-                .map(slint::SharedString::from)
-                .collect::<Vec<_>>(),
-        )));
+        ui.set_signature_detail_rows(ModelRc::new(VecModel::from(rows)));
+        ui.set_signature_details_message("".into());
         self.forms.inspected_certificate = d.certificate.as_ref().map(|c| c.der.clone());
         ui.set_signature_details_can_export(self.forms.inspected_certificate.is_some());
         ui.set_signature_details_visible(true);
@@ -3278,6 +3285,7 @@ impl State {
         match action {
             "form-digital-cancel" => {
                 ui.set_digital_visible(false);
+                ui.set_digital_status("".into());
                 ui.set_digital_password("".into());
                 ui.set_digital_reason("".into());
                 ui.set_digital_location("".into());
@@ -4382,6 +4390,7 @@ impl State {
             self.forms.certificate = Some(certificate);
             self.forms.signed_target = Some(target);
             ui.set_digital_password("".into());
+            ui.set_digital_status("".into());
             ui.set_digital_visible(true);
         } else {
             self.forms.certificate_target = None;
@@ -4399,7 +4408,8 @@ impl State {
             contact: ui.get_digital_contact().to_string(),
         };
         if let Err(message) = details.validate() {
-            self.form_error(ui, &message);
+            let locale = crate::i18n::locale_for_index(ui.get_form_locale());
+            ui.set_digital_status(crate::i18n::status(locale, &message).into());
             return;
         }
         let (Some(f), Some(certificate), Some(target)) = (
@@ -4416,6 +4426,7 @@ impl State {
         ui.set_digital_reason("".into());
         ui.set_digital_location("".into());
         ui.set_digital_contact("".into());
+        ui.set_digital_status("".into());
         ui.set_digital_visible(false);
         self.editor.operation += 1;
         let ok = self.engine.sign(

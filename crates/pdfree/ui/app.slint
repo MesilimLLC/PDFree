@@ -20,6 +20,7 @@ export struct BookmarkItem { index: int, title: string }
 export struct AnnotationItem { index: int, label: string, editable: bool }
 export struct FormSurface { index: int, x: float, y: float, w: float, h: float, label: string, selected: bool, review: bool, kind: int }
 export struct ShortcutRow { action: string, keys: string }
+export struct SignatureDetailRow { label: string, value: string }
 export struct DeckRow { label: string, detail: string, available: bool }
 export struct MapTick { position: float, search: bool }
 export struct FormOption { label: string, selected: bool }
@@ -900,10 +901,13 @@ export component AppWindow inherits Window {
     in-out property <string> digital-password;
     in-out property <string> digital-target;
     in-out property <string> digital-reason;
+    in-out property <string> digital-status;
+    out property <bool> digital-over-limit: root.digital-reason.character-count > 200 || root.digital-location.character-count > 200 || root.digital-contact.character-count > 200;
     in-out property <string> digital-location;
     in-out property <string> digital-contact;
     in-out property <bool> signature-details-visible: false;
-    in-out property <[string]> signature-detail-lines;
+    in-out property <[SignatureDetailRow]> signature-detail-rows;
+    in-out property <string> signature-details-message;
     in-out property <bool> signature-details-can-export: false;
     in-out property <bool> document-signed: false;
     callback form-select(int);
@@ -3489,24 +3493,25 @@ export component AppWindow inherits Window {
             background: Theme.surface; border-radius: Theme.radius;
             VerticalLayout {
                 padding: 20px; spacing: 14px;
-                ScrollView {
-                    vertical-stretch: 1;
-                    VerticalLayout {
-                spacing: 14px;
                 Text { text: "Digital signature"; font-size: 22px; font-weight: 700; color: Theme.text-primary; }
                 Text { text: "Sign the saved PDF with your local certificate. The new signed output opens read-only."; wrap: word-wrap; color: Theme.text-secondary; }
                 Text { text: root.digital-target; wrap: word-wrap; color: Theme.text-secondary; }
-                WorkbenchLine { input-label: "Certificate password"; text <=> root.digital-password; input-type: InputType.password; placeholder-text: "PKCS#12 certificate password"; key-pressed(event)=>{if event.text==Key.Escape{root.action("form-digital-cancel");return accept;}return reject;} accepted => {root.action("form-digital-apply");} }
-                WorkbenchLine { input-label: "Reason (optional)"; text <=> root.digital-reason; placeholder-text: "Why you are signing (up to 200 characters)"; key-pressed(event)=>{if event.text==Key.Escape{root.action("form-digital-cancel");return accept;}return reject;} }
-                WorkbenchLine { input-label: "Location (optional)"; text <=> root.digital-location; placeholder-text: "Where you are signing (up to 200 characters)"; key-pressed(event)=>{if event.text==Key.Escape{root.action("form-digital-cancel");return accept;}return reject;} }
-                WorkbenchLine { input-label: "Contact (optional)"; text <=> root.digital-contact; placeholder-text: "Email or phone for questions (up to 200 characters)"; key-pressed(event)=>{if event.text==Key.Escape{root.action("form-digital-cancel");return accept;}return reject;} }
-                Text { text: root.form-status; wrap: word-wrap; color: Theme.warning; font-size: 12px; }
-                Text { text: "Reason, location and contact are your own statements; the certificate does not prove them. Signature integrity will be checked. Certificate trust and revocation are not checked."; wrap: word-wrap; color: Theme.text-secondary; }
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        spacing: 14px;
+                        WorkbenchLine { input-label: "Certificate password"; text <=> root.digital-password; input-type: InputType.password; placeholder-text: "PKCS#12 certificate password"; key-pressed(event)=>{if event.text==Key.Escape{root.action("form-digital-cancel");return accept;}return reject;} accepted => {root.action("form-digital-apply");} }
+                        WorkbenchLine { input-label: "Reason (optional)"; text <=> root.digital-reason; placeholder-text: "Why you are signing (up to 200 characters)"; key-pressed(event)=>{if event.text==Key.Escape{root.action("form-digital-cancel");return accept;}return reject;} }
+                        WorkbenchLine { input-label: "Location (optional)"; text <=> root.digital-location; placeholder-text: "Where you are signing (up to 200 characters)"; key-pressed(event)=>{if event.text==Key.Escape{root.action("form-digital-cancel");return accept;}return reject;} }
+                        WorkbenchLine { input-label: "Contact (optional)"; text <=> root.digital-contact; placeholder-text: "Email or phone for questions (up to 200 characters)"; key-pressed(event)=>{if event.text==Key.Escape{root.action("form-digital-cancel");return accept;}return reject;} }
+                        Text { text: "Reason \{root.digital-reason.character-count}/200 · Location \{root.digital-location.character-count}/200 · Contact \{root.digital-contact.character-count}/200"; font-size: 12px; color: root.digital-over-limit ? Theme.warning : Theme.text-secondary; }
+                        if root.digital-status != "": Text { text: root.digital-status; wrap: word-wrap; color: Theme.warning; font-size: 12px; }
+                        Text { text: "Reason, location and contact are your own statements; the certificate does not prove them. Signature integrity will be checked. Certificate trust and revocation are not checked."; wrap: word-wrap; color: Theme.text-secondary; }
                     }
                 }
                 HorizontalLayout { alignment: end;
                     ToolButton { text: "Cancel"; clicked => {root.action("form-digital-cancel");} }
-                    ToolButton { tone: 1; text: "Sign PDF"; clicked => {root.action("form-digital-apply");} }
+                    ToolButton { tone: 1; text: "Sign PDF"; enabled: !root.file-busy && !root.digital-over-limit; clicked => {root.action("form-digital-apply");} }
                 }
             }
         }
@@ -3548,11 +3553,15 @@ export component AppWindow inherits Window {
                     vertical-stretch: 1;
                     VerticalLayout {
                         spacing: 8px;
-                        for line in root.signature-detail-lines: Text { text: line; wrap: word-wrap; color: Theme.text-primary; }
+                        for row in root.signature-detail-rows: HorizontalLayout {
+                            spacing: 12px;
+                            Text { text: row.label; width: 170px; wrap: word-wrap; color: Theme.text-secondary; }
+                            Text { text: row.value; wrap: word-wrap; horizontal-stretch: 1; color: Theme.text-primary; }
+                        }
                         Text { text: "PDFree confirmed the signature matches this file. It did not check whether the certificate is trusted or revoked, and the reason, location, contact and time are the signer's own statements."; wrap: word-wrap; color: Theme.text-secondary; }
                     }
                 }
-                Text { text: root.file-message; wrap: word-wrap; color: Theme.text-secondary; font-size: 12px; }
+                if root.signature-details-message != "": Text { text: root.signature-details-message; wrap: word-wrap; color: Theme.text-secondary; font-size: 12px; }
                 HorizontalLayout { alignment: end; spacing: 8px;
                     details-export := ToolButton { outlined: true; text: "Export certificate…"; accessible-label: "Export signer certificate"; visible: root.signature-details-can-export; clicked => {root.action("form-signature-cert-export");} }
                     details-close := ToolButton { tone: 1; text: "Close"; clicked => {root.action("form-signature-details-close");} }
