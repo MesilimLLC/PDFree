@@ -256,6 +256,7 @@ fn highlight_options_are_available_and_keyboard_usable_at_narrow_width() {
         centers.windows(2).all(|w| w[0] + 5.0 < w[1]),
         "strength thumb must occupy four distinct increasing positions: {centers:?}"
     );
+    let slider_y = slider.absolute_position().y + slider.size().height / 2.0;
     ui.set_highlight_opacity(2);
     slider.invoke_accessible_increment_action();
     assert_eq!(ui.get_highlight_opacity(), 3);
@@ -269,6 +270,29 @@ fn highlight_options_are_available_and_keyboard_usable_at_narrow_width() {
     press_key(&ui, Key::Return.into());
     assert_eq!(ui.get_highlight_color(), 2);
     assert!(!ui.get_highlight_options_visible());
+
+    for step in [3, 1, 0, 2] {
+        ui.invoke_toggle_highlight_options();
+        assert!(ui.get_highlight_options_visible());
+        let pos = slint::LogicalPosition::new(centers[step as usize], slider_y);
+        ui.window().dispatch_event(WindowEvent::PointerPressed {
+            position: pos,
+            button: PointerEventButton::Left,
+        });
+        ui.window().dispatch_event(WindowEvent::PointerReleased {
+            position: pos,
+            button: PointerEventButton::Left,
+        });
+        assert_eq!(
+            ui.get_highlight_opacity(),
+            step,
+            "clicking strength stop {step} must select it via step-for-x"
+        );
+        assert!(
+            !ui.get_highlight_options_visible(),
+            "a non-drag click on the strength slider must commit and close options"
+        );
+    }
 
     ui.set_highlight_color(3);
     ui.invoke_toggle_highlight_options();
