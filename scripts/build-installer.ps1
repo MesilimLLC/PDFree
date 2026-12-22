@@ -10,8 +10,10 @@ Set-Location -LiteralPath $root
 $packagePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Package)
 $outputPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Output)
 $script = Join-Path $root 'installer\pdfree.iss'
-if (!(Test-Path -LiteralPath (Join-Path $packagePath 'pdfree.exe'))) {
-    throw 'Run scripts/build.ps1 -Release and scripts/package.ps1 first.'
+foreach ($binary in @('pdfree.exe', 'pdfree-cli.exe')) {
+    if (!(Test-Path -LiteralPath (Join-Path $packagePath $binary) -PathType Leaf)) {
+        throw "The package has no $binary. Run scripts/build.ps1 -Release and scripts/package.ps1 first."
+    }
 }
 if (!$Iscc) {
     $Iscc = @(

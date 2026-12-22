@@ -7,7 +7,7 @@ PDFree has two ways for a local agent to work with a window that is already open
 | Slint MCP | Screenshots, the element tree, clicking and typing | `SLINT_MCP_PORT` |
 | Local control socket (IPC) | Reading state and driving the window through a limited, token-protected interface | `--agent-ipc` |
 
-To read or change PDF files without a window, use PDFree's document automation instead.
+To read or change PDF files without a window, use [`pdfree-cli`](cli.md) or its [MCP server](mcp.md) instead.
 
 ## Slint MCP
 

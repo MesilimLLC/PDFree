@@ -482,6 +482,12 @@ pub(super) fn run(
     let mut pending_values: Option<(u64, u64, crate::FormValuesMode)> = None;
     let mut annotation_cache = HashMap::new();
     let mut source_path = std::path::PathBuf::new();
+    // Whether the bytes at `source_path` were published with an external
+    // annotation overlay. Overlay annotations never enter the journal or the
+    // in-memory document, so only this flag tells a later same-name write
+    // that publishing without them would change the file — and therefore
+    // must happen.
+    let mut published_overlay = false;
     let mut source_stamp: Option<crate::digital_signatures::SourceStamp> = None;
     // Detection cache identity for revision 0. Save As can change
     // `source_stamp` for later signing while the in-memory/history baseline
@@ -582,6 +588,7 @@ pub(super) fn run(
             queue.replace(Vec::new());
             document_id = open.document;
             source_path = open.path.clone().unwrap_or_default();
+            published_overlay = false;
             // When a bounded snapshot is available, both the cache key and
             // MuPDF derive from exactly these bytes. If not, open the path
             // without a revision-zero cache identity.
@@ -1086,6 +1093,9 @@ pub(super) fn run(
             // Set when a rename has already settled the source stamp from the bytes
             // it opened, so the completion below must not re-read the path.
             let mut stamp_settled = false;
+            // Set when a rename resolves to the existing name: nothing is
+            // written or moved, so FileDone must report written=false.
+            let mut noop_rename = false;
             let result = if command.document != document_id
                 || !shared.current_document(command.document)
             {
@@ -1213,6 +1223,7 @@ pub(super) fn run(
                                 Ok(path)=>{
                                 if switch {
                                     source_path = path.clone();
+                                    published_overlay = false;
                                     document = baseline;
                                     // The baseline/history describe the
                                     // pre-save in-memory document, not the
@@ -1232,6 +1243,32 @@ pub(super) fn run(
                         }
                     }
                     FileCommandAction::RenameAndSave { ref annotations,.. } if journal.is_some()&&!annotations.is_empty()=>Err("Use native editing commands before saving; external drafts cannot bypass undo history".into()),
+                    FileCommandAction::RenameAndSave { name, annotations }
+                        if annotations.is_empty()
+                            && !journal.as_ref().is_some_and(|h| h.dirty())
+                            && !published_overlay
+                            && crate::files::renamed_path(&source_path, &name)
+                                .is_ok_and(|target| target == source_path) =>
+                    {
+                        // Nothing to write: the document on screen is already
+                        // what this file holds. Writing anyway would replace
+                        // whatever another program wrote since the load, for
+                        // nothing — and report written=true for bytes that
+                        // should never have existed. The overlay flag is part
+                        // of "nothing to write": annotations committed by an
+                        // earlier publication live only in the file, so an
+                        // empty list here is a rewrite that removes them.
+                        stamp_settled = true;
+                        noop_rename = true;
+                        Ok((
+                            source_path.clone(),
+                            if direct_save {
+                                FileAction::Save
+                            } else {
+                                FileAction::Rename
+                            },
+                        ))
+                    }
                     FileCommandAction::RenameAndSave { name, annotations } => {
                         match crate::files::prepare_rename(
                             doc,
@@ -1270,6 +1307,7 @@ pub(super) fn run(
                                     match result {
                                         Ok(path) => {
                                             source_path = path.clone();
+                                            published_overlay = !annotations.is_empty();
                                             if let Some(h) = journal.as_mut() {
                                                 h.mark_saved();
                                             }
@@ -1298,6 +1336,7 @@ pub(super) fn run(
                                 // Same name: nothing moved, so the loaded stamp still
                                 // describes the bytes on screen.
                                 stamp_settled = true;
+                                noop_rename = true;
                                 Ok((source_path.clone(), FileAction::Rename))
                             }
                             Ok(target) => {
@@ -1344,6 +1383,12 @@ pub(super) fn run(
                                                     source_path = target.clone();
                                                     stamp_settled = true;
                                                     Ok((target, FileAction::Rename))
+                                                }
+                                                Err(e)
+                                                    if e.kind()
+                                                        == std::io::ErrorKind::AlreadyExists =>
+                                                {
+                                                    Err("That filename already exists. Choose a new name.".into())
                                                 }
                                                 Err(e) => Err(format!(
                                                     "Could not rename PDF: {e}. Original remains open."
@@ -1400,6 +1445,21 @@ pub(super) fn run(
             shared.file_busy.store(false, Ordering::Release);
             let event = match result {
                 Ok((path, kind)) => {
+                    let written = !noop_rename && !matches!(kind, FileAction::Print);
+                    // Capture publication metadata first, microseconds after
+                    // the write settled inside this thread and before the
+                    // full-file read below widens the window: a consumer
+                    // reading metadata only after receiving the event would
+                    // race an external modification landing in the
+                    // event-delivery window and adopt foreign bytes as the
+                    // clean baseline.
+                    let stamp = if written {
+                        std::fs::metadata(&path)
+                            .ok()
+                            .and_then(|m| m.modified().ok().map(|t| (m.len(), t)))
+                    } else {
+                        None
+                    };
                     if !stamp_settled
                         && matches!(
                             kind,
@@ -1416,6 +1476,8 @@ pub(super) fn run(
                         operation: command.operation,
                         path,
                         kind,
+                        written,
+                        stamp,
                     }
                 }
                 Err(message) => Event::FileError {

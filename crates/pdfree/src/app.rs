@@ -189,7 +189,7 @@ impl State {
         self.document.invalidate();
         self.engine.unload(self.document.document);
         self.reset_document_ui(ui);
-        ui.set_document_name("Your documents. Your desktop.".into());
+        ui.set_document_name("".into());
         ui.set_status("Open a PDF to get started".into());
         ui.set_detail("".into());
         ui.invoke_focus_document();

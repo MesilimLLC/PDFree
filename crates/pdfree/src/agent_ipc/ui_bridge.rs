@@ -66,6 +66,8 @@ impl GuiControl for UiGuiControl<'_> {
                 "Enter a page from 1 to {count}."
             )));
         }
+        // Leaving a field editor applies what was typed in it.
+        self.keep_field_draft()?;
         if self
             .state
             .borrow_mut()
@@ -81,6 +83,7 @@ impl GuiControl for UiGuiControl<'_> {
         if !self.ui.get_ready() || self.blocked() {
             return Err(GuiError::Unavailable(BUSY));
         }
+        self.keep_field_draft()?;
         self.ui.set_search_visible(true);
         self.ui.set_search_query(query.as_str().into());
         self.state.borrow_mut().search(self.ui, query);

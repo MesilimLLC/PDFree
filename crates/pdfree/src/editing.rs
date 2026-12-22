@@ -714,7 +714,7 @@ impl State {
                             to: to - 1,
                         },
                     ),
-                    _ => self.page_tool_message(ui, "Enter a valid destination page number."),
+                    _ => self.page_tool_message(ui, "Enter a page number in this PDF."),
                 }
             }
             "blank-page" if ui.get_can_assemble() => self.submit_edit(
@@ -972,6 +972,7 @@ impl State {
                 operation,
                 path,
                 kind,
+                ..
             } if *document == self.document.document && *operation == self.editor.operation => {
                 ui.set_file_busy(false);
                 if *kind == FileAction::Print {

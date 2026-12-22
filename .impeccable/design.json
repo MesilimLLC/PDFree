@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-12T12:09:46Z",
+  "generatedAt": "2026-12-22T11:40:48Z",
   "title": "Design System: PDFree",
   "extensions": {
     "colorMeta": {
@@ -21,15 +21,16 @@
     },
     "shadows": [],
     "motion": [
-      { "name": "quick-motion", "value": "120ms ease-out", "purpose": "Menu and floating Find entrances; disabled by Windows reduced motion or Motion settings Off." },
-      { "name": "calm-motion", "value": "150ms ease-out", "purpose": "Dock and dialog entrances and first page reveal; disabled by Windows reduced motion or Motion settings Off." },
-      { "name": "stepped-zoom", "value": "140ms cubic ease-out", "purpose": "Interruptible cached preview for discrete keyboard and button zoom in Follow Windows mode, when Windows allows motion." }
+      { "name": "quick-motion", "value": "120ms ease-out", "purpose": "Menu and floating Find entrances; disabled by Windows reduced motion or the Off setting under Animation settings." },
+      { "name": "calm-motion", "value": "150ms ease-out", "purpose": "Dock and dialog entrances and first page reveal; disabled by Windows reduced motion or the Off setting under Animation settings." },
+      { "name": "stepped-zoom", "value": "140ms cubic ease-out", "purpose": "Interruptible cached preview for discrete keyboard and button zoom in Follow system mode, when Windows allows motion." }
     ],
     "breakpoints": [
       { "name": "caption-labels", "value": "780px", "purpose": "Caption file actions become labeled; below this width they use compact icons." },
       { "name": "document-map", "value": "900px", "purpose": "Show the document map rail." },
+      { "name": "command-shortcut", "value": "1000px", "purpose": "Show Ctrl+K on the Commands button." },
       { "name": "thumbnail-dock", "value": "1080px", "purpose": "Pages can open the thumbnail dock instead of the page picker." },
-      { "name": "wide-toolbar", "value": "1140px", "purpose": "Show Manage pages and Annotations directly in the editing toolbar." },
+      { "name": "wide-toolbar", "value": "1140px", "purpose": "Show Manage pages and Notes & highlights directly in the editing toolbar." },
       { "name": "toolbar-labels", "value": "1280px", "purpose": "Show labels for the editing toolbar actions." }
     ]
   },
@@ -77,7 +78,7 @@
   ],
   "narrative": {
     "northStar": "The Local Workbench",
-    "overview": "PDFree is a tool that lives on the desk, not in a browser tab. Its chrome is a set of close-to-hand controls arranged in fixed bars, the way a workbench keeps its tools in reach. Everything it needs is local, so the interface never implies that a file is leaving the machine. The page is the work, and the controls are arranged around it for fast, repeated use.",
+    "overview": "PDFree is a tool that lives on the desk, not in a browser tab. Its chrome is a set of close-to-hand controls arranged in fixed bars, the way a workbench keeps its tools in reach. Everything it needs is local, so the interface never implies that a file is leaving the machine. The page is the work, and the controls are arranged around it for fast, repeated use.\n\nThe system is dense and precise. Two toolbar rows sit above the document, a status bar sits below it, and optional panels (pages, bookmarks, form fields) dock at the sides. Panels are resizable, and modals are used only for decisions that interrupt the work: saving before close, managing pages, or signing.\n\nConfirmed rejections: cloud upload tools. No bright gradients, no upload-first flow, and no marketing banners that imply the file leaves the machine. Upload-style framing contradicts the offline promise in PRODUCT.md.",
     "keyCharacteristics": [
       "Two fixed toolbar rows (44px and 38px) above the document, and a 32px status bar below it.",
       "Tonal layering for depth, with light and dark modes that flip every surface value.",
@@ -92,20 +93,20 @@
       { "name": "The Tonal Step Rule", "body": "Depth is a change in surface value, not a shadow. A panel is one step lighter or darker than the layer beneath it.", "section": "elevation" }
     ],
     "dos": [
-      "Do keep the page #ffffff in both modes.",
-      "Do reserve Workbench Blue for focus, selection and the wordmark.",
+      "Do keep the page #ffffff in both modes (see The Page Is Always White Rule).",
+      "Do reserve Workbench Blue for focus, selection and the wordmark (see The Working Blue Rule).",
       "Do create depth with a tonal step between surfaces, never with a drop shadow.",
       "Do keep body text at 14px and labels at 12px, and use display or title sizes only for headings.",
       "Do make a new panel resizable from its inner edge, within its documented min and max width.",
       "Do keep modal decisions to the smallest set of buttons the choice needs."
     ],
     "donts": [
-      "Don't add drop shadows to panels, dialogs or the page.",
-      "Don't use gradients or a bright marketing palette.",
-      "Don't imply that a file is uploaded or leaves the machine, in copy or in visuals.",
-      "Don't use the amber Warning colours for decoration.",
+      "Don't add drop shadows to panels, dialogs or the page. Tonal steps and the scrim do this job.",
+      "Don't use gradients or a bright marketing palette. The system is cool and functional.",
+      "Don't imply that a file is uploaded or leaves the machine, in copy or in visuals (see the cloud upload anti-reference in Overview).",
+      "Don't use the amber Warning colours for decoration. They mark unsaved state, file messages, errors and review.",
       "Don't add a third intermediate type size.",
-      "Don't add new emoji icons; new icons follow the monoline target."
+      "Don't add new emoji icons. New icons follow the monoline target in Buttons."
     ]
   }
 }

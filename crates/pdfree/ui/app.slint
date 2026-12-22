@@ -135,6 +135,7 @@ export struct FormText {
     sign_explain: string,
     sign_password: string,
     sign_password_hint: string,
+    sign_target_prefix: string,
     sign_reason: string,
     sign_reason_hint: string,
     sign_location: string,
@@ -267,24 +268,40 @@ export global Icons {
     out property <string> help: "M12 3.5 A8.5 8.5 0 1 0 12 20.5 A8.5 8.5 0 1 0 12 3.5 Z M9.6 9.3 Q9.6 6.9 12 6.9 Q14.4 6.9 14.4 9.2 Q14.4 11.1 12.8 12 L12.1 12.5 V14.2 M12 16.6 V17.4";
 }
 
-// Custom lettering: squared PDF capitals, with a folded D and softer
-// lowercase letterforms. Paths share a baseline and do not depend on fonts.
+// Clean typographic wordmark: bold PD, accent shared F, regular ree.
 component Wordmark inherits Rectangle {
-    width: 88px;
-    height: 20px;
     accessible-role: text;
     accessible-label: "PDFree";
-    Path {
-        width: 100%; height: 100%;
-        viewbox-width: 88; viewbox-height: 20;
-        fill: Theme.accent;
-        commands: "M1 3 H9.2 Q13.8 3 13.8 7.8 Q13.8 12.6 9.2 12.6 H4.1 V17 H1 Z M4.1 5.7 V9.9 H8.8 Q10.7 9.9 10.7 7.8 Q10.7 5.7 8.8 5.7 Z M16.5 3 H25 L30.6 8.6 V12.2 Q30.6 17 25.9 17 H16.5 Z M19.6 5.7 V14.3 H25.3 Q27.5 14.3 27.5 12 V9.7 L23.6 5.7 Z M33.6 3 H46 V5.8 H36.7 V9.4 H44.4 V12.1 H36.7 V17 H33.6 Z";
-    }
-    Path {
-        width: 100%; height: 100%;
-        viewbox-width: 88; viewbox-height: 20;
-        fill: Theme.text-primary;
-        commands: "M50 6.5 H52.6 V8 Q53.7 6.2 56.8 6.3 V8.9 H55.4 Q52.8 8.9 52.8 11.7 V17 H50 Z M60.5 11.8 Q60.5 6.2 66 6.2 Q71.3 6.2 71.3 12.5 H63.3 Q63.6 15 66.4 15 Q68.5 15 69.8 13.8 L71 15.6 Q69.2 17.3 66.2 17.3 Q60.5 17.3 60.5 11.8 Z M63.4 10.5 H68.5 Q68.3 8.4 66 8.4 Q63.9 8.4 63.4 10.5 Z M74 11.8 Q74 6.2 79.5 6.2 Q84.8 6.2 84.8 12.5 H76.8 Q77.1 15 79.9 15 Q82 15 83.3 13.8 L84.5 15.6 Q82.7 17.3 79.7 17.3 Q74 17.3 74 11.8 Z M76.9 10.5 H82 Q81.8 8.4 79.5 8.4 Q77.4 8.4 76.9 10.5 Z";
+    HorizontalLayout {
+        spacing: 0px;
+        alignment: start;
+        Text {
+            text: "PD";
+            font-size: 16px;
+            font-weight: 700;
+            letter-spacing: -0.3px;
+            color: Theme.text-primary;
+            vertical-alignment: center;
+            accessible-role: AccessibleRole.none;
+        }
+        Text {
+            text: "F";
+            font-size: 16px;
+            font-weight: 700;
+            letter-spacing: -0.3px;
+            color: Theme.accent;
+            vertical-alignment: center;
+            accessible-role: AccessibleRole.none;
+        }
+        Text {
+            text: "ree";
+            font-size: 16px;
+            font-weight: 400;
+            letter-spacing: -0.3px;
+            color: Theme.text-primary;
+            vertical-alignment: center;
+            accessible-role: AccessibleRole.none;
+        }
     }
 }
 
@@ -448,7 +465,7 @@ component HighlightSwatch inherits Rectangle {
     width: 26px; height: 26px;
     border-radius: 13px;
     // The swatch is drawn as the color it leaves on the page: the chosen opacity over white.
-    background: root.enabled ? root.swatch.mix(#ffffff, 100% - root.fill-percent * 1%) : root.swatch.mix(#ffffff, 80%);
+    background: root.enabled ? root.swatch.mix(#ffffff, root.fill-percent * 1%) : root.swatch.mix(#ffffff, 20%);
     // Selected: dark ring and dot, readable on every hue. Hover: a lighter ring.
     border-width: root.checked ? 2px : 1px;
     // Fixed dark ink: the theme text color is light in dark and high-contrast themes,
@@ -485,6 +502,135 @@ component HighlightSwatch inherits Rectangle {
         clicked => { root.clicked(); }
     }
     Tooltip { text: @markdown("\{root.hint}"); }
+}
+
+// Discrete 4-step highlight strength slider (25%, 40%, 60%, 100%).
+// Exposes the percentage only via tooltip and assistive technology.
+component StrengthSlider inherits Rectangle {
+    in-out property <int> value: 1;
+    in property <bool> enabled: true;
+    out property <int> percent: [25, 40, 60, 100][max(0, min(3, root.value))];
+    out property <bool> has-focus: fs.has-focus;
+    property <float> ratio: max(0, min(3, root.value)) / 3.0;
+    callback changed();
+    callback commit();
+    callback focused();
+    public function focus-slider() { fs.focus(); }
+
+    function step-for-x(px: length) -> int {
+        return max(0, min(3, round(((px - 13px) / max(1px, root.width - 26px)) * 3.0)));
+    }
+    function set-step(next: int) {
+        if !root.enabled { return; }
+        if next != root.value {
+            root.value = next;
+            root.changed();
+        }
+    }
+
+    height: 26px;
+    accessible-role: AccessibleRole.slider;
+    accessible-label: "Highlight strength";
+    accessible-enabled: root.enabled;
+    accessible-value: "\{root.value}";
+    accessible-description: "\{root.percent}%";
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 3;
+    accessible-value-step: 1;
+    accessible-action-increment => { root.set-step(min(3, root.value + 1)); }
+    accessible-action-decrement => { root.set-step(max(0, root.value - 1)); }
+
+    // Track background
+    Rectangle {
+        x: 13px;
+        y: (parent.height - 4px) / 2;
+        width: max(0px, parent.width - 26px);
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.border;
+    }
+    // Active track fill
+    Rectangle {
+        x: 13px;
+        y: (parent.height - 4px) / 2;
+        width: max(0px, parent.width - 26px) * root.ratio;
+        height: 4px;
+        border-radius: 2px;
+        background: root.enabled ? Theme.accent : Theme.action-border;
+    }
+    // Discrete 4-stop scale aligned with the swatch centers above
+    for stop in [0, 1, 2, 3]: Rectangle {
+        x: 13px + max(0px, parent.width - 26px) * (stop / 3.0) - 3px;
+        y: (parent.height - 6px) / 2;
+        width: 6px;
+        height: 6px;
+        border-radius: 3px;
+        background: Theme.surface;
+        border-width: 1.5px;
+        border-color: root.enabled ? (stop <= root.value ? Theme.accent : Theme.action-border) : (stop <= root.value ? Theme.action-border : Theme.border);
+    }
+    // Focus halo around thumb
+    if fs.has-focus: Rectangle {
+        x: 13px + max(0px, parent.width - 26px) * root.ratio - 10px;
+        y: (parent.height - 20px) / 2;
+        width: 20px;
+        height: 20px;
+        border-radius: 10px;
+        border-width: 2px;
+        border-color: Theme.accent;
+    }
+    // Thumb
+    thumb := Rectangle {
+        x: 13px + max(0px, parent.width - 26px) * root.ratio - 7px;
+        y: (parent.height - 14px) / 2;
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        background: Theme.surface;
+        border-width: 2px;
+        border-color: root.enabled ? Theme.accent : Theme.action-border;
+    }
+    fs := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if !root.enabled { return reject; }
+            if event.text == Key.LeftArrow { root.set-step(max(0, root.value - 1)); return accept; }
+            if event.text == Key.RightArrow { root.set-step(min(3, root.value + 1)); return accept; }
+            if event.text == Key.Home { root.set-step(0); return accept; }
+            if event.text == Key.End { root.set-step(3); return accept; }
+            if event.text == " " || event.text == Key.Return { root.commit(); return accept; }
+            return reject;
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        property <length> down-x;
+        property <bool> dragged;
+        mouse-cursor: root.enabled ? (self.pressed ? MouseCursor.grabbing : MouseCursor.grab) : MouseCursor.default;
+        pointer-event(event) => {
+            if !root.enabled || event.button != PointerEventButton.left { return EventResult.reject; }
+            if event.kind == PointerEventKind.down {
+                self.down-x = self.mouse-x;
+                self.dragged = false;
+                fs.focus();
+                root.focused();
+                root.set-step(root.step-for-x(self.mouse-x));
+                return EventResult.accept;
+            } else if event.kind == PointerEventKind.up && !self.dragged {
+                root.commit();
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+        moved => {
+            if root.enabled && self.pressed {
+                if abs(self.mouse-x - self.down-x) > 3px { self.dragged = true; }
+                root.set-step(root.step-for-x(self.mouse-x));
+            }
+        }
+    }
+    Tooltip { text: @markdown("\{root.percent}%"); }
 }
 
 // A row in a popup menu: icon, label and an optional shortcut hint.
@@ -773,7 +919,7 @@ export component AppWindow inherits Window {
     min-width: 680px;
     min-height: 480px;
     background: Theme.window-background;
-    in-out property <string> document-name: "Your documents. Your desktop.";
+    in-out property <string> document-name: "";
     in-out property <string> status: "Open a PDF to get started";
     in-out property <string> detail;
     in-out property <bool> ready: false;
@@ -1075,7 +1221,7 @@ export component AppWindow inherits Window {
         help_short: "Click a field on the page and type.",
         help_toggle: "Keyboard help",
         check_form: "Check form",
-        check_form_name: "Check form for missing or invalid fields",
+        check_form_name: "Check for missing answers or errors",
         cancel: "Cancel",
         cancel_name: "Cancel the pending action",
         issue_help: "Ctrl+Up/Down jumps to the next or previous problem.",
@@ -1090,8 +1236,8 @@ export component AppWindow inherits Window {
         text_type: "Text",
         choice_type: "Choice",
         signature_type: "Signature",
-        draw: "Draw a new field",
-        drawing: "Drawing — drag on page",
+        draw: "Draw a field",
+        drawing: "Drag on the page to draw a field",
         field_properties: "Field properties",
         label: "Label",
         section: "Section: ",
@@ -1105,7 +1251,7 @@ export component AppWindow inherits Window {
         decimals: "Decimal places (0–12)",
         local_format: "Local format: ",
         radio_group: "Radio group name",
-        choice_options: "Choice options, one per line",
+        choice_options: "Choices, one per line",
         apply_properties: "Apply properties",
         duplicate: "Duplicate",
         delete: "Delete",
@@ -1119,15 +1265,16 @@ export component AppWindow inherits Window {
         scope_whole: "Whole document",
         pages: "Pages, e.g. 1-3",
         detect: "Detect fields",
-        review_uncertain: "Review uncertain",
-        cancel_detection: "Cancel detection",
+        review_uncertain: "Review suggested fields",
+        cancel_detection: "Stop looking for fields",
+        clear_cache: "Clear saved scan results",
         select_all_shown: "Select all shown",
-        values_file: "Values file",
-        values_help: "Use a CSV file to export or import the values of fillable fields. The Name column is the stable key.",
-        export_values: "Export values",
-        import_values: "Import values",
+        values_file: "Form answers",
+        values_help: "Save or load answers as a CSV file. Leave the Name column unchanged so answers go into the right fields.",
+        export_values: "Save answers",
+        import_values: "Load answers",
         field_list: "Field list",
-        field_list_help: "Save this form's field layout as a JSON file, then apply it to another copy of the same form.",
+        field_list_help: "Save where the fields are and reuse that layout on another copy of this form.",
         save_field_list: "Save field list",
         apply_field_list: "Apply field list",
         selected_field: "Selected field",
@@ -1144,7 +1291,7 @@ export component AppWindow inherits Window {
         review_partial_many: "At least ",
         field_prefix: "Form field: ",
         review_suffix: "needs review",
-        review_queue: "Review queue",
+        review_queue: "Fields to review",
         value_for: "Value for ",
         password_for: "Password for ",
         move_field: "Move field ",
@@ -1159,16 +1306,17 @@ export component AppWindow inherits Window {
         kind_list: "List",
         kind_visual_signature: "Visual signature",
         kind_digital_signature: "Digital signature",
-        sign_explain: "Sign the saved PDF with your local certificate. The new signed output opens read-only.",
+        sign_explain: "Use your certificate to sign a copy of the saved PDF. The signed copy opens for viewing only.",
         sign_password: "Certificate password",
-        sign_password_hint: "PKCS#12 certificate password",
+        sign_password_hint: "Password for the certificate file",
+        sign_target_prefix: "Save signed copy to: ",
         sign_reason: "Reason (optional)",
         sign_reason_hint: "Why you are signing",
         sign_location: "Location (optional)",
         sign_location_hint: "Where you are signing",
         sign_contact: "Contact (optional)",
         sign_contact_hint: "Email or phone for questions",
-        sign_note: "Reason, location and contact are your own statements; the certificate does not prove them. Signature integrity will be checked. Certificate trust and revocation are not checked.",
+        sign_note: "PDFree checks that the signature matches the file. It does not check whether the certificate is trusted or the issuer has withdrawn it. You provide the reason, location, and contact details.",
         sign_apply: "Sign PDF",
         count_reason: "Reason",
         count_location: "Location",
@@ -1178,7 +1326,7 @@ export component AppWindow inherits Window {
         limit_over_contact: "Contact exceeds the {limit}-character limit by {n}.",
         details_open: "Signature details…",
         details_title: "Signature details",
-        details_note: "PDFree confirmed the signature matches this file. It did not check whether the certificate is trusted or revoked, and the reason, location, contact and time are the signer's own statements.",
+        details_note: "PDFree confirmed the signature matches this file. It did not check whether the certificate is trusted or the issuer has withdrawn it. The signer provided the reason, location, contact details, and time.",
         details_export: "Export certificate…",
         details_close: "Close",
         page_prefix: "Page ",
@@ -1213,14 +1361,14 @@ export component AppWindow inherits Window {
     in-out property <int> form-review-count: 0;
     // True when some pages could not be checked, so the count is a lower bound.
     in-out property <bool> form-review-partial: false;
-    // Review queue hint for the selected field. Rust fills both strings from
+    // Review hint for the selected field. Rust fills both strings from
     // the caption; empty means no suggestion.
     in-out property <string> form-review-suggestion;
     in-out property <string> form-review-suggestion-action;
     in-out property <bool> form-review-signature-empty-required: false;
     // Number of reviewed fields whose detection score is high.
     in-out property <int> form-review-high-count: 0;
-    // "Confirm high confidence" with that count, built by Rust.
+    // "Confirm likely matches" with that count, built by Rust.
     in-out property <string> form-review-confirm-label;
     // Toolbar tiers: wide shows every tool with a label; medium moves Manage pages and
     // Annotations into the More menu; labels are dropped before the default width.
@@ -1300,7 +1448,7 @@ export component AppWindow inherits Window {
     in property <[ShortcutRow]> shortcut-rows: [
         {action: "File", keys: ""}, {action: "Open PDF", keys: "Ctrl+O"}, {action: "Close document", keys: "Ctrl+W"},
         {action: "Save", keys: "Ctrl+S"}, {action: "Save a copy", keys: "Ctrl+Shift+S"}, {action: "Print", keys: "Ctrl+P"},
-        {action: "Find & navigation", keys: ""}, {action: "Find", keys: "Ctrl+F"}, {action: "Command Deck", keys: "Ctrl+K"},
+        {action: "Find & navigation", keys: ""}, {action: "Find", keys: "Ctrl+F"}, {action: "Commands", keys: "Ctrl+K"},
         {action: "Previous / next page", keys: "Page Up / Page Down"}, {action: "First / last page", keys: "Home / End"},
         {action: "Editing & zoom", keys: ""}, {action: "Copy selection", keys: "Ctrl+C"}, {action: "Undo / Redo", keys: "Ctrl+Z / Ctrl+Y"},
         {action: "Zoom in / out", keys: "Ctrl++ / Ctrl+-"}, {action: "Fit width", keys: "Ctrl+0"}
@@ -1432,13 +1580,13 @@ export component AppWindow inherits Window {
         }
     }
     function highlight-option-column() -> int {
-        if highlight-green.has-focus || opacity-40.has-focus { return 1; }
-        if highlight-blue.has-focus || opacity-60.has-focus { return 2; }
-        if highlight-pink.has-focus || opacity-100.has-focus { return 3; }
+        if highlight-green.has-focus { return 1; }
+        if highlight-blue.has-focus { return 2; }
+        if highlight-pink.has-focus { return 3; }
         return 0;
     }
     function highlight-option-row() -> int {
-        if opacity-25.has-focus || opacity-40.has-focus || opacity-60.has-focus || opacity-100.has-focus { return 1; }
+        if strength-slider.has-focus { return 1; }
         return 0;
     }
     function move-highlight-option(row: int, column: int) {
@@ -1449,17 +1597,20 @@ export component AppWindow inherits Window {
             else if column == 3 { highlight-pink.focus-swatch(); }
             else { highlight-yellow.focus-swatch(); }
         } else {
-            if column == 1 { opacity-40.focus-button(); }
-            else if column == 2 { opacity-60.focus-button(); }
-            else if column == 3 { opacity-100.focus-button(); }
-            else { opacity-25.focus-button(); }
+            strength-slider.focus-slider();
         }
     }
     function move-highlight-option-horizontal(delta: int) {
-        root.move-highlight-option(root.highlight-option-row(), Math.mod(root.highlight-option-column() + delta + 4, 4));
+        if root.highlight-option-row() == 0 {
+            root.move-highlight-option(0, Math.mod(root.highlight-option-column() + delta + 4, 4));
+        }
     }
     function move-highlight-option-vertical() {
-        root.move-highlight-option(1 - root.highlight-option-row(), root.highlight-option-column());
+        if root.highlight-option-row() == 0 {
+            root.move-highlight-option(1, 0);
+        } else {
+            root.move-highlight-option(0, root.highlight-color);
+        }
     }
     public function dismiss-highlight-options() {
         root.highlight-options-visible = false;
@@ -1468,7 +1619,7 @@ export component AppWindow inherits Window {
     public function focus-highlight-options() {
         if root.highlight-options-visible {
             if root.highlight-options-last-row == 1 {
-                root.move-highlight-option(1, root.highlight-opacity);
+                root.move-highlight-option(1, 0);
             } else {
                 root.move-highlight-option(0, root.highlight-color);
             }
@@ -1642,11 +1793,15 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     padding-left: Theme.space-m; padding-right: Theme.space-m; padding-top: 5px; padding-bottom: 5px; spacing: 6px;
                     Rectangle {
-                        width: 92px;
-                        Wordmark { x: 2px; y: (parent.height - self.height) / 2; }
-                        CaptionDrag { begin-drag => { root.caption-action("drag"); } toggle-maximize => { root.caption-action("maximize"); } }
+                        HorizontalLayout {
+                            padding-left: 2px;
+                            padding-right: 2px;
+                            alignment: start;
+                            Wordmark { }
+                        }
+                        CaptionDrag { width: 100%; height: 100%; begin-drag => { root.caption-action("drag"); } toggle-maximize => { root.caption-action("maximize"); } }
                     }
-                    Rectangle { width: 1px; Rectangle { y: 7px; width: 100%; height: parent.height - 14px; background: Theme.border; } }
+                    if root.document-name != "": Rectangle { width: 1px; Rectangle { y: 7px; width: 100%; height: parent.height - 14px; background: Theme.border; } }
                     Rectangle {
                         horizontal-stretch: 1; min-width: 0px;
                         if !root.rename-active: Text { width: 100%; height: 100%; text: root.document-name; color: root.ready ? Theme.text-primary : Theme.text-secondary; font-weight: root.ready ? 500 : 400; overflow: elide; vertical-alignment: center; }
@@ -1665,7 +1820,7 @@ export component AppWindow inherits Window {
                             key-pressed(event) => { if event.text == Key.Escape { root.action("rename-cancel"); return accept; } return reject; }
                         }
                     }
-                    command-deck-btn := ToolButton { accessible-id: "pdfree.toolbar.command_deck"; text: "Commands"; icon: Icons.command; outlined: true; leading: true; font-size: Theme.font-s; compact: root.caption-compact; trailing-text: root.caption-show-shortcut ? "Ctrl+K" : ""; checkable: true; checked: root.deck-visible; hint: "Command Deck — actions, pages, matches, and recent files (Ctrl+K)";
+                    command-deck-btn := ToolButton { accessible-id: "pdfree.toolbar.command_deck"; text: "Commands"; icon: Icons.command; outlined: true; leading: true; font-size: Theme.font-s; compact: root.caption-compact; trailing-text: root.caption-show-shortcut ? "Ctrl+K" : ""; checkable: true; checked: root.deck-visible; hint: "Find commands, pages, and recent files (Ctrl+K)";
                         accessible-label: "Commands, Ctrl+K"; enabled: !root.file-busy && !root.rename-active;
                         clicked => { root.deck-from-toolbar = true; root.action("command-deck"); } }
                     Rectangle { width: 1px; background: Theme.border; }
@@ -1700,7 +1855,7 @@ export component AppWindow inherits Window {
                         highlight-options-btn := ToolButton { accessible-id: "pdfree.toolbar.highlight_options"; text: "Options"; trailing-icon: Icons.chevron-down; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } hint: "Highlight options"; accessible-label: "Highlight options"; checkable: true; checked: root.highlight-options-visible; enabled: root.can-annotate && !root.file-busy; clicked => { root.toggle-highlight-options(); } }
                     }
                     note-btn := ToolButton { accessible-id: "pdfree.toolbar.note"; text: root.note-placement ? "Cancel note" : "Add note"; checkable: true; checked: root.note-placement; icon: root.note-placement ? Icons.close : Icons.add-note; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: root.note-placement ? "Cancel note" : "Add note"; enabled: root.can-annotate && !root.file-busy; clicked => { if root.note-placement { root.action("cancel-note"); } else { root.action("annotate-note"); } } }
-                    if root.toolbar-wide: annotations-btn := ToolButton { accessible-id: "pdfree.toolbar.annotations"; text: "Annotations"; icon: Icons.annotations; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: "Annotations on this page"; enabled: root.ready && !root.file-busy; clicked => { root.action("annotation-list"); } }
+                    if root.toolbar-wide: annotations-btn := ToolButton { accessible-id: "pdfree.toolbar.annotations"; text: "Notes & highlights"; icon: Icons.annotations; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: "Notes and highlights on this page"; enabled: root.ready && !root.file-busy; clicked => { root.action("annotation-list"); } }
                     Rectangle { width: 1px; background: Theme.border; }
                     form-btn := ToolButton { accessible-id: "pdfree.toolbar.form"; text: "Form"; icon: Icons.form; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: "Toggle form panel"; checkable: true; checked: root.form-mode > 0; enabled: root.ready && !root.file-busy; clicked => { root.action(root.form-mode == 0 ? "form-fill" : "form-close"); } }
                     if root.toolbar-wide: page-tools-btn := ToolButton { accessible-id: "pdfree.toolbar.page_tools"; text: "Manage pages"; icon: Icons.manage-pages; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: "Manage pages"; enabled: root.ready && !root.file-busy && !root.rename-active; clicked => { root.action("page-tools"); } }
@@ -2900,7 +3055,7 @@ export component AppWindow inherits Window {
                     page-count-text := ToolButton { accessible-id: "pdfree.navigation.page_count"; text: root.ready ? "Page \{root.current-page-number} of \{root.page-count}" : "No document"; font-size: Theme.font-s; accessible-label: "Choose page"; hint: "Choose page"; hover-hint(value) => { root.tool-hint = value; } enabled: root.ready; clicked => { root.show-page-picker(); } }
                     next-page-btn := ToolButton { accessible-id: "pdfree.navigation.next_page"; width: 30px; icon: Icons.chevron-right; compact: true; accessible-label: "Next page"; enabled: root.ready; clicked => { root.action("next"); } }
                     Rectangle { width: 1px; background: Theme.border; }
-                    Text { text: map-rail.scrub-page > 0 ? "Go to page " + map-rail.scrub-page : map-rail.hovering ? "Blue: Find matches · Amber: annotations on checked pages" : root.tool-hint != "" ? root.tool-hint : root.render-message != "" ? root.render-message : root.search-visible && small-search.small && root.search-status != "" ? root.search-status : ""; color: Theme.text-secondary; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; min-width: 0px; overflow: elide; }
+                    Text { text: map-rail.scrub-page > 0 ? "Go to page " + map-rail.scrub-page : map-rail.hovering ? "Blue: Find matches · Amber: notes and highlights on checked pages" : root.tool-hint != "" ? root.tool-hint : root.render-message != "" ? root.render-message : root.search-visible && small-search.small && root.search-status != "" ? root.search-status : ""; color: Theme.text-secondary; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; min-width: 0px; overflow: elide; }
                     // Compact zoom and view controls live in the status bar.
                     Rectangle { width: 1px; background: Theme.border; }
                     zoom-out-btn := ToolButton { accessible-id: "pdfree.view.zoom_out"; width: 30px; icon: Icons.zoom-out; compact: true; accessible-label: "Zoom out"; enabled: root.ready; clicked => { root.action("zoom-out"); } }
@@ -3053,7 +3208,7 @@ export component AppWindow inherits Window {
             }
         }
         Rectangle {
-            width: 248px; height: 132px;
+            width: 172px; height: highlight-options-content.preferred-height;
             x: max(8px, min(parent.width - self.width - 8px,
                 highlight-options-btn.absolute-position.x - parent.absolute-position.x));
             y: max(8px, highlight-options-btn.absolute-position.y - parent.absolute-position.y + highlight-options-btn.height + 5px);
@@ -3074,23 +3229,24 @@ export component AppWindow inherits Window {
                     if event.text == Key.DownArrow || event.text == Key.UpArrow { root.move-highlight-option-vertical(); return accept; }
                     return reject;
                 }
-                VerticalLayout {
-                    padding: 10px; spacing: 6px;
+                highlight-options-content := VerticalLayout {
+                    padding: 12px; spacing: 6px;
                     Text { text: "Color"; color: Theme.text-secondary; font-size: Theme.font-s; }
                     HorizontalLayout {
-                        height: 26px; spacing: 8px;
+                        height: 26px; alignment: space-between;
                         highlight-yellow := HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #ffd900; hint: "Highlight color: yellow"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 0; clicked => { root.highlight-options-last-row = 0; root.highlight-color = 0; root.dismiss-highlight-options(); } }
                         highlight-green := HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #4dff4d; hint: "Highlight color: green"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 1; clicked => { root.highlight-options-last-row = 0; root.highlight-color = 1; root.dismiss-highlight-options(); } }
                         highlight-blue := HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #4d99ff; hint: "Highlight color: blue"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 2; clicked => { root.highlight-options-last-row = 0; root.highlight-color = 2; root.dismiss-highlight-options(); } }
                         highlight-pink := HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #ff66b3; hint: "Highlight color: pink"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 3; clicked => { root.highlight-options-last-row = 0; root.highlight-color = 3; root.dismiss-highlight-options(); } }
                     }
-                    Text { text: "Opacity"; color: Theme.text-secondary; font-size: Theme.font-s; }
-                    HorizontalLayout {
-                        height: 26px; spacing: 4px;
-                        opacity-25 := ToolButton { width: 52px; text: "25%"; font-size: Theme.font-s; checkable: true; checked: root.highlight-opacity == 0; hint: "Highlight opacity 25%"; accessible-label: "Highlight opacity 25%"; enabled: root.can-annotate && !root.file-busy; clicked => { root.highlight-options-last-row = 1; root.highlight-opacity = 0; root.dismiss-highlight-options(); } }
-                        opacity-40 := ToolButton { width: 52px; text: "40%"; font-size: Theme.font-s; checkable: true; checked: root.highlight-opacity == 1; hint: "Highlight opacity 40%"; accessible-label: "Highlight opacity 40%"; enabled: root.can-annotate && !root.file-busy; clicked => { root.highlight-options-last-row = 1; root.highlight-opacity = 1; root.dismiss-highlight-options(); } }
-                        opacity-60 := ToolButton { width: 52px; text: "60%"; font-size: Theme.font-s; checkable: true; checked: root.highlight-opacity == 2; hint: "Highlight opacity 60%"; accessible-label: "Highlight opacity 60%"; enabled: root.can-annotate && !root.file-busy; clicked => { root.highlight-options-last-row = 1; root.highlight-opacity = 2; root.dismiss-highlight-options(); } }
-                        opacity-100 := ToolButton { width: 52px; text: "100%"; font-size: Theme.font-s; checkable: true; checked: root.highlight-opacity == 3; hint: "Highlight opacity 100%"; accessible-label: "Highlight opacity 100%"; enabled: root.can-annotate && !root.file-busy; clicked => { root.highlight-options-last-row = 1; root.highlight-opacity = 3; root.dismiss-highlight-options(); } }
+                    Text { text: "Strength"; color: Theme.text-secondary; font-size: Theme.font-s; }
+                    strength-slider := StrengthSlider {
+                        width: 100%;
+                        value <=> root.highlight-opacity;
+                        enabled: root.can-annotate && !root.file-busy;
+                        focused => { root.highlight-options-last-row = 1; }
+                        changed => { root.highlight-options-last-row = 1; }
+                        commit => { root.highlight-options-last-row = 1; root.dismiss-highlight-options(); }
                     }
                 }
             }
@@ -3130,8 +3286,8 @@ export component AppWindow inherits Window {
                     padding: 12px; spacing: 6px;
                     HorizontalLayout {
                         height: 30px; spacing: 8px;
-                        Text { text: root.deck-visible ? "Command Deck" : root.help-title; color: Theme.text-primary; font-size: Theme.font-l; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
-                        if root.deck-visible: ToolButton { compact: true; outlined: true; icon: Icons.close; accessible-label: "Close Command Deck"; clicked => { root.dismiss-help(); } }
+                        Text { text: root.deck-visible ? "Commands" : root.help-title; color: Theme.text-primary; font-size: Theme.font-l; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                        if root.deck-visible: ToolButton { compact: true; outlined: true; icon: Icons.close; accessible-label: "Close Commands"; clicked => { root.dismiss-help(); } }
                     }
                     deck-input := WorkbenchLine { input-id: "pdfree.deck.input";
                         visible: root.deck-visible; height: self.visible ? 38px : 0px; border-color: self.focused ? Theme.accent : Theme.action-border; text <=> root.deck-query; input-label: "Search commands";
@@ -3161,22 +3317,22 @@ export component AppWindow inherits Window {
                     }
                     if root.deck-visible: Rectangle { height: 1px; background: Theme.border; }
                     if root.deck-visible: Text { text: "Arrow keys to choose · Enter to run · Esc to close"; color: Theme.text-secondary; font-size: Theme.font-s; }
-                    if root.motion-settings-visible: Text { height: 18px; text: "Motion mode"; color: Theme.text-primary; }
-                    motion-choice := WorkbenchChoice { input-id: "pdfree.settings.motion";
+                    if root.motion-settings-visible: Text { height: 18px; text: "Animations"; color: Theme.text-primary; }
+                    motion-choice := WorkbenchChoice {input-id: "pdfree.settings.motion";
                         visible: root.motion-settings-visible;
                         height: self.visible ? 34px : 0px; border-color: self.focused ? Theme.accent : Theme.action-border;
-                        input-label: root.reduced-motion ? "Motion mode. System reduced motion is active" : "Motion mode";
+                        input-label: root.reduced-motion ? "Animations. Your system is set to reduce motion" : "Animations";
                         model: ["Follow system", "Interface only", "Off"];
                         current-index <=> root.motion-mode;
                     }
                     if root.motion-settings-visible: Text {
-                        text: root.motion-mode == 0 ? "Animate interface transitions, the first page reveal, and keyboard or button zoom steps."
-                            : root.motion-mode == 1 ? "Animate interface transitions and the first page reveal. Zoom is instant."
-                            : "All PDFree transitions are instant.";
+                        text: root.motion-mode == 0 ? "Animate menus, fade in the first page, and animate zoom from buttons and shortcuts."
+                            : root.motion-mode == 1 ? "Animate menus and fade in the first page. Zoom is instant."
+                            : "Turn off PDFree animations.";
                         wrap: word-wrap; color: Theme.text-secondary;
                     }
                     if root.motion-settings-visible: Text { text: "Changes apply immediately."; color: Theme.text-secondary; font-size: Theme.font-s; }
-                    if root.motion-settings-visible && root.reduced-motion: Text { text: "System reduced motion is active. Animations are off."; wrap: word-wrap; color: Theme.warning; font-size: Theme.font-s; }
+                    if root.motion-settings-visible && root.reduced-motion: Text { text: "Animations are off because your system is set to reduce motion."; wrap: word-wrap; color: Theme.warning; font-size: Theme.font-s; }
                     if root.keyboard-help-visible: ScrollView {
                         vertical-stretch: 1;
                         VerticalLayout {
@@ -3197,7 +3353,7 @@ export component AppWindow inherits Window {
                         }
                     }
                     if !root.deck-visible && !root.motion-settings-visible && !root.keyboard-help-visible: Text { text: root.help-body; wrap: word-wrap; color: Theme.text-secondary; vertical-stretch: 1; }
-                    if !root.deck-visible && root.missing-recent != "": ToolButton { text: "Remove from recents"; clicked => { root.action("remove-missing-recent"); } }
+                    if !root.deck-visible && root.missing-recent != "": ToolButton { text: "Remove from recent files"; clicked => { root.action("remove-missing-recent"); } }
                     HorizontalLayout {
                         height: root.deck-visible ? 0px : 30px; alignment: end;
                         help-close := ToolButton { visible: !root.deck-visible; outlined: true; text: "Close"; clicked => { root.dismiss-help(); } }
@@ -3281,7 +3437,7 @@ export component AppWindow inherits Window {
                     more-theme := MenuItem { height: 28px; text: root.dark-mode ? "Light mode" : "Dark mode"; icon: root.dark-mode ? Icons.sun : Icons.moon; clicked => { root.more-menu-visible = false; root.dark-mode = !root.dark-mode; root.focus-document(); } }
                     more-contrast := MenuItem { height: 28px; text: root.high-contrast ? "Use normal contrast" : "Use high contrast"; clicked => { root.more-menu-visible = false; root.high-contrast = !root.high-contrast; root.focus-document(); } }
                     more-read := MenuItem { height: 28px; text: "Read page text"; enabled: root.ready && !root.file-busy && !root.rename-active; clicked => { root.more-menu-visible = false; root.action("read-page-text"); } }
-                    more-deck := MenuItem { height: 28px; text: "Command Deck"; hint: "Ctrl+K"; clicked => { root.deck-from-more = true; root.more-menu-visible = false; root.action("command-deck"); } }
+                    more-deck := MenuItem { height: 28px; text: "Commands"; hint: "Ctrl+K"; clicked => { root.deck-from-more = true; root.more-menu-visible = false; root.action("command-deck"); } }
                     more-close := MenuItem { height: 28px; text: "Close document"; hint: "Ctrl+W"; enabled: root.ready || root.loading || root.password-required; clicked => { root.more-menu-visible = false; root.action("close-document"); } }
                     more-help := MenuItem { height: 28px; text: "Keyboard shortcuts"; clicked => { root.more-menu-visible = false; root.action("keyboard-help"); } }
                     more-about := MenuItem { height: 28px; text: "About PDFree"; clicked => { root.more-menu-visible = false; root.action("about"); } }
@@ -3290,10 +3446,10 @@ export component AppWindow inherits Window {
                     more-cache := MenuItem { height: 28px; text: root.form-text.clear_cache; enabled: !root.file-busy && !root.rename-active && !root.note-placement; clicked => { root.more-menu-visible = false; root.action("form-clear-cache"); root.focus-document(); } }
                     if !root.toolbar-wide: Rectangle { height: 1px; background: Theme.border; }
                     more-pages := MenuItem { visible: !root.toolbar-wide; height: self.visible ? 28px : 0px; text: "Manage pages"; icon: Icons.manage-pages; enabled: self.visible && root.ready && !root.file-busy && !root.rename-active; clicked => { root.more-menu-visible = false; root.action("page-tools"); } }
-                    more-annotations := MenuItem { visible: !root.toolbar-wide; height: self.visible ? 28px : 0px; text: "Annotations"; icon: Icons.annotations; enabled: self.visible && root.ready && !root.file-busy; clicked => { root.more-menu-visible = false; root.action("annotation-list"); } }
+                    more-annotations := MenuItem { visible: !root.toolbar-wide; height: self.visible ? 28px : 0px; text: "Notes & highlights"; icon: Icons.annotations; enabled: self.visible && root.ready && !root.file-busy; clicked => { root.more-menu-visible = false; root.action("annotation-list"); } }
                     more-motion := MenuItem {
                         height: 28px;
-                        text: "Motion settings…";
+                        text: "Animation settings…";
                         enabled: !root.file-busy && !root.pending-open && !root.rename-active
                             && !root.note-visible && !root.page-tools-visible
                             && !root.annotation-list-visible && !root.highlight-visible
@@ -3482,7 +3638,7 @@ export component AppWindow inherits Window {
                     spacing: 6px;
                     ToolButton { outlined: true; text: "Rotate left"; enabled: root.can-assemble && !root.file-busy; clicked => { root.action("rotate-left"); } }
                     ToolButton { outlined: true; text: "Rotate right"; enabled: root.can-assemble && !root.file-busy; clicked => { root.action("rotate-right"); } }
-                    ToolButton { outlined: true; text: "Extract…"; enabled: root.can-copy && root.can-assemble && !root.file-busy; clicked => { root.action("extract-pages"); } }
+                    ToolButton { outlined: true; text: "Copy pages…"; enabled: root.can-copy && root.can-assemble && !root.file-busy; clicked => { root.action("extract-pages"); } }
                     delete-trigger := ToolButton { tone: 2; text: "Delete pages…"; enabled: root.can-assemble && !root.file-busy; clicked => { root.action("delete-pages"); } }
                 }
                 Rectangle { height: 1px; background: Theme.border; }
@@ -3532,7 +3688,7 @@ export component AppWindow inherits Window {
                     HighlightSwatch { fill-percent: root.highlight-current-opacity; swatch: #4d99ff; hint: "Highlight color: blue"; enabled: root.annotation-editable && !root.file-busy; checked: root.highlight-current == 2; clicked => { root.action("highlight-blue"); } }
                     HighlightSwatch { fill-percent: root.highlight-current-opacity; swatch: #ff66b3; hint: "Highlight color: pink"; enabled: root.annotation-editable && !root.file-busy; checked: root.highlight-current == 3; clicked => { root.action("highlight-pink"); } }
                 }
-                Text { text: "Opacity " + root.highlight-current-opacity + "% (fixed once placed)"; color: Theme.text-secondary; font-size: 12px; }
+                Text { text: "Strength " + root.highlight-current-opacity + "% (set when added)"; color: Theme.text-secondary; font-size: 12px; }
                 if root.file-message != "": Text { text: root.file-message; wrap: word-wrap; color: Theme.warning; font-size: 12px; }
                 HorizontalLayout {
                     alignment: end; spacing: 8px;
@@ -3550,8 +3706,8 @@ export component AppWindow inherits Window {
             background: Theme.surface; border-radius: Theme.radius;
             VerticalLayout {
                 padding: 20px; spacing: 12px;
-                Text { text: "Annotations on this page"; color: Theme.text-primary; font-size: 21px; font-weight: 600; }
-                Text { text: "Select a note or highlight to view it. Available edits depend on the document permissions."; wrap: word-wrap; color: Theme.text-secondary; font-size: 12px; }
+                Text { text: "Notes and highlights on this page"; color: Theme.text-primary; font-size: 21px; font-weight: 600; }
+                Text { text: "Select a note or highlight to view it. The PDF may limit what you can change."; wrap: word-wrap; color: Theme.text-secondary; font-size: 12px; }
                 ScrollView {
                     vertical-stretch: 1;
                     VerticalLayout {
@@ -3561,7 +3717,7 @@ export component AppWindow inherits Window {
                             enabled: !root.file-busy;
                             clicked => { root.annotation-click(item.index); }
                         }
-                        if root.annotation-items.length == 0: Text { text: "No supported annotations on this page."; color: Theme.text-secondary; wrap: word-wrap; }
+                        if root.annotation-items.length == 0: Text { text: "No notes or highlights to show on this page."; color: Theme.text-secondary; wrap: word-wrap; }
                     }
                 }
                 if root.file-message != "": Text { text: root.file-message; wrap: word-wrap; color: Theme.warning; font-size: 12px; }
@@ -3581,7 +3737,7 @@ export component AppWindow inherits Window {
             VerticalLayout {
                 padding: 20px; spacing: 12px;
                 Text { text: "Visual signature"; font-size: 22px; font-weight: 700; color: Theme.text-primary; }
-                Text { text: "This places a visible mark in the PDF. Certificate signing is a separate action."; wrap: word-wrap; color: Theme.text-secondary; }
+                Text { text: "Add a signature people can see on the page. Use a digital signature field to sign with a certificate."; wrap: word-wrap; color: Theme.text-secondary; }
                 if root.signature-mode==0: signature-text-input := WorkbenchLine { input-id: "pdfree.signature.text"; text <=> root.signature-text; placeholder-text: "Signature text"; key-pressed(event)=>{if event.text==Key.Escape{root.action("form-sign-cancel");return accept;}return reject;} }
                 Rectangle {
                     width: 420px; height: 140px; background: Theme.page; border-width: 1px; border-color: Theme.border;
@@ -3636,6 +3792,7 @@ export component AppWindow inherits Window {
                 // A long path scrolls on its own, so it never pushes the fields
                 // or buttons out of a small window.
                 target-box := Rectangle {
+                    property <string> description: root.form-text.sign_target_prefix + root.digital-target;
                     height: min(target-lines.preferred-height, clamp(root.height - 416px, 64px, 160px));
                     // The focus ring sits outside the text.
                     Rectangle {
@@ -3646,12 +3803,12 @@ export component AppWindow inherits Window {
                     target-keys := FocusScope {
                         enabled: root.digital-target-overflows;
                         accessible-role: AccessibleRole.text;
-                        accessible-label: root.digital-target;
+                        accessible-label: target-box.description;
                         key-pressed(event) => { return root.digital-target-key(event); }
                         target-scroll := ScrollView {
                             target-lines := VerticalLayout {
                                 alignment: start;
-                                Text { text: root.digital-target; wrap: word-wrap; color: Theme.text-secondary; accessible-role: AccessibleRole.none; }
+                                Text { text: target-box.description; wrap: word-wrap; color: Theme.text-secondary; accessible-role: AccessibleRole.none; }
                             }
                         }
                     }

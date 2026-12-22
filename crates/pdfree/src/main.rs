@@ -241,11 +241,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "render_notifier",
         serde_json::json!({"available":notifier.is_ok()}),
     );
-    settings::remove_legacy_detection_cache();
+    // The cache can be rebuilt, so a folder that cannot go now is not an error.
+    let _ = pdfree_automation::remove_legacy_detection_cache();
     let state = Rc::new(RefCell::new(app::State::new_with_detection_cache(
         trace.clone(),
         benchmark,
-        settings::detection_cache_dir(),
+        pdfree_automation::detection_cache_dir(),
     )));
     sync_motion(&ui, &trace, true);
     // Winit emits one event per path. Collect the drop batch before opening
@@ -729,7 +730,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 std::thread::spawn(move || {
                     let certificate = rfd::FileDialog::new()
                         .set_title("Choose signing certificate")
-                        .add_filter("PKCS#12 certificate", &["pfx", "p12"])
+                        .add_filter("Signing certificate", &["pfx", "p12"])
                         .pick_file();
                     let target = if certificate.is_some() {
                         rfd::FileDialog::new()
@@ -813,7 +814,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 .unwrap_or_default()
                                 .to_string_lossy();
                             dialog
-                                .set_title("Extract selected pages to a PDF")
+                                .set_title("Copy selected pages to a new PDF")
                                 .set_file_name(format!("{stem}-extracted.pdf"))
                                 .save_file()
                                 .into_iter()
@@ -838,19 +839,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 state.dialog_open = true;
                 let send = timer_dialog_send.clone();
                 std::thread::spawn(move || {
-                    let mut dialog = rfd::FileDialog::new().add_filter("CSV values file", &["csv"]);
+                    let mut dialog =
+                        rfd::FileDialog::new().add_filter("Form answers (CSV)", &["csv"]);
                     if let Some(directory) = suggested.parent() {
                         dialog = dialog.set_directory(directory);
                     }
                     let path = match kind {
                         app::ValuesDialog::Export => dialog
-                            .set_title("Export form values")
+                            .set_title("Save form answers")
                             .set_file_name(
                                 suggested.file_name().unwrap_or_default().to_string_lossy(),
                             )
                             .save_file(),
                         app::ValuesDialog::Import => {
-                            dialog.set_title("Import form values").pick_file()
+                            dialog.set_title("Load form answers").pick_file()
                         }
                     };
                     let _ = send.send(DialogResult::Values {
