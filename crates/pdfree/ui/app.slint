@@ -779,6 +779,7 @@ component WorkbenchLine inherits InputFrame {
             font-size: Theme.font-m;
             selection-background-color: Theme.accent-soft;
             selection-foreground-color: Theme.text-primary;
+            enabled: root.enabled;
             read-only: root.read-only || !root.enabled;
             accessible-role: AccessibleRole.text-input;
             accessible-enabled: root.enabled;
@@ -831,6 +832,7 @@ component WorkbenchText inherits InputFrame {
             font-size: Theme.font-m;
             selection-background-color: Theme.accent-soft;
             selection-foreground-color: Theme.text-primary;
+            enabled: root.enabled;
             read-only: root.read-only || !root.enabled;
             accessible-role: AccessibleRole.text-input;
             accessible-enabled: root.enabled;
