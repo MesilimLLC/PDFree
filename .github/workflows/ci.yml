@@ -22,7 +22,8 @@ jobs:
     runs-on: windows-latest
     env:
       MUPDF_MSVC_PLATFORM_TOOLSET: v145
-      CARGO_BUILD_JOBS: 1
+      CARGO_BUILD_JOBS: 2
+      SLINT_EMIT_DEBUG_INFO: '1'
       LIBCLANG_PATH: ${{ github.workspace }}\.tools\python\clang\native
       BINDGEN_EXTRA_CLANG_ARGS: '-include "${{ github.workspace }}\scripts\msvc-bindgen.h"'
       PDFREE_OCR_DIR: ${{ github.workspace }}\.tools\forms\ocr
@@ -41,6 +42,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           cache-directories: .tools
+          cache-on-failure: true
 
       - name: Set up Python
         uses: actions/setup-python@v6
@@ -51,13 +53,13 @@ jobs:
       - name: Check module wiring
         run: python scripts/check-module-wiring.py
 
-      - name: Install build dependencies
-        run: |
-          pip install cmake ninja
-          Write-Host "Build dependencies installed"
-
       - name: Bootstrap native build prerequisites
-        run: ./scripts/bootstrap.ps1
+        run: |
+          if (!(Test-Path -LiteralPath "$env:LIBCLANG_PATH\libclang.dll")) {
+            ./scripts/bootstrap.ps1
+          } else {
+            Write-Host "Using cached libclang and cmake from .tools"
+          }
 
       - name: Bootstrap offline form OCR resources
         run: |
@@ -85,8 +87,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run cargo test
-        env:
-          SLINT_EMIT_DEBUG_INFO: '1'
         run: |
           & cargo test --workspace --locked
           exit $LASTEXITCODE
@@ -95,7 +95,7 @@ jobs:
     name: Linux compatibility (Ubuntu 24.04)
     runs-on: ubuntu-24.04
     env:
-      CARGO_BUILD_JOBS: 2
+      CARGO_BUILD_JOBS: 4
       BINDGEN_EXTRA_CLANG_ARGS: -include stddef.h
     steps:
       - name: Checkout repository
@@ -119,6 +119,8 @@ jobs:
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
 
       - name: Run Linux checks
         run: bash scripts/check-linux.sh
@@ -138,7 +140,7 @@ jobs:
     runs-on: ubuntu-24.04
     container: debian:13
     env:
-      CARGO_BUILD_JOBS: 2
+      CARGO_BUILD_JOBS: 4
       BINDGEN_EXTRA_CLANG_ARGS: -include stddef.h
     steps:
       - name: Install checkout prerequisites
@@ -166,6 +168,8 @@ jobs:
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
 
       - name: Run Linux checks
         run: bash scripts/check-linux.sh
