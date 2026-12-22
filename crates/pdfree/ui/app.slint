@@ -926,6 +926,8 @@ export component AppWindow inherits Window {
     in-out property <string> digital-status;
     in property <int> digital-field-limit: 200;
     pure callback digital-field-count(string) -> int;
+    // Signing rejects control characters, so the wrapped note fields hold one line.
+    pure callback digital-single-line(string) -> string;
     pure callback digital-format-overage(string, int) -> string;
     property <int> digital-reason-count: root.digital-field-count(root.digital-reason);
     property <int> digital-location-count: root.digital-field-count(root.digital-location);
@@ -941,6 +943,10 @@ export component AppWindow inherits Window {
             return accept;
         }
         return reject;
+    }
+    function digital-note-key(event: KeyEvent) -> EventResult {
+        if event.text == Key.Return { return accept; }
+        return root.digital-dialog-key(event);
     }
     function reveal-digital-field(top: length, height: length) {
         signing-scroll.content-y = root.reveal_row(signing-scroll.content-y, signing-scroll.visible-height, top, height);
@@ -3633,8 +3639,11 @@ export component AppWindow inherits Window {
                                 text <=> root.digital-reason;
                                 placeholder-text: root.form-text.sign_reason_hint;
                                 wrap: word-wrap; min-height: 64px;
-                                edited => { root.digital-status = ""; }
-                                key-pressed(event) => { return root.digital-dialog-key(event); }
+                                edited => {
+                                    root.digital-reason = root.digital-single-line(root.digital-reason);
+                                    root.digital-status = "";
+                                }
+                                key-pressed(event) => { return root.digital-note-key(event); }
                             }
                         }
                         location-row := VerticalLayout {
@@ -3645,8 +3654,11 @@ export component AppWindow inherits Window {
                                 text <=> root.digital-location;
                                 placeholder-text: root.form-text.sign_location_hint;
                                 wrap: word-wrap; min-height: 64px;
-                                edited => { root.digital-status = ""; }
-                                key-pressed(event) => { return root.digital-dialog-key(event); }
+                                edited => {
+                                    root.digital-location = root.digital-single-line(root.digital-location);
+                                    root.digital-status = "";
+                                }
+                                key-pressed(event) => { return root.digital-note-key(event); }
                             }
                         }
                         contact-row := VerticalLayout {
@@ -3657,8 +3669,11 @@ export component AppWindow inherits Window {
                                 text <=> root.digital-contact;
                                 placeholder-text: root.form-text.sign_contact_hint;
                                 wrap: word-wrap; min-height: 64px;
-                                edited => { root.digital-status = ""; }
-                                key-pressed(event) => { return root.digital-dialog-key(event); }
+                                edited => {
+                                    root.digital-contact = root.digital-single-line(root.digital-contact);
+                                    root.digital-status = "";
+                                }
+                                key-pressed(event) => { return root.digital-note-key(event); }
                             }
                         }
                     }

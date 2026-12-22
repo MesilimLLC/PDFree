@@ -5809,6 +5809,63 @@ fn signing_dialog_limit_disables_submit_and_matches_validation() {
 }
 
 #[test]
+fn signing_dialog_note_fields_stay_on_one_line() {
+    let clipboard = Rc::new(RefCell::new(String::new()));
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window: MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer),
+        clipboard: clipboard.clone(),
+    }))
+    .unwrap();
+    let ui = new_window().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1440., 900.));
+    ui.show().unwrap();
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let captured = actions.clone();
+    ui.on_action(move |name| captured.borrow_mut().push(name.to_string()));
+    ui.set_digital_visible(true);
+    slint::platform::update_timers_and_animations();
+    let paste = |text: &str| {
+        *clipboard.borrow_mut() = text.into();
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Control.into(),
+        });
+        press_key(&ui, "v".into());
+        ui.window().dispatch_event(WindowEvent::KeyReleased {
+            text: Key::Control.into(),
+        });
+    };
+    let values: [fn(&AppWindow) -> slint::SharedString; 3] = [
+        AppWindow::get_digital_reason,
+        AppWindow::get_digital_location,
+        AppWindow::get_digital_contact,
+    ];
+    for value in values {
+        // Tab moves from the password through each note field in turn.
+        press_key(&ui, Key::Tab.into());
+        paste("Madrid\r\nEspaña\tUE\n");
+        assert_eq!(value(&ui), "Madrid España UE ");
+        press_key(&ui, Key::Return.into());
+        assert_eq!(value(&ui), "Madrid España UE ", "Enter adds no line break");
+        press_key(&ui, "!".into());
+        assert_eq!(
+            value(&ui),
+            "Madrid España UE !",
+            "typing carries on at the end"
+        );
+    }
+    assert!(
+        actions.borrow().is_empty(),
+        "Enter in a note field does not sign"
+    );
+    let details = pdf_engine::SigningDetails {
+        reason: ui.get_digital_reason().to_string(),
+        location: ui.get_digital_location().to_string(),
+        contact: ui.get_digital_contact().to_string(),
+    };
+    assert_eq!(details.validate(), Ok(()));
+}
+
+#[test]
 fn signing_dialog_details_height_grows_with_rows_and_stays_in_view() {
     slint::platform::set_platform(Box::new(TestPlatform {
         window: MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer),

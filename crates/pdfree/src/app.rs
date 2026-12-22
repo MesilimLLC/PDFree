@@ -49,6 +49,13 @@ pub fn new_window() -> Result<AppWindow, slint::PlatformError> {
         ))
         .unwrap_or(i32::MAX)
     });
+    // A pasted line break or tab becomes a space, as it would in a one-line field.
+    ui.on_digital_single_line(|value| {
+        value
+            .replace("\r\n", " ")
+            .replace(['\r', '\n', '\t'], " ")
+            .into()
+    });
     ui.on_digital_format_overage(move |template, excess| {
         crate::i18n::interpolate_overage(template.as_str(), excess, limit).into()
     });
