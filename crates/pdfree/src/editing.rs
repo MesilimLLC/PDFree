@@ -52,6 +52,7 @@ pub(crate) struct Editor {
     dialog_pages: Vec<usize>,
     dialog_page: usize,
     page_tool_operation: Option<u64>,
+    page_tool_summary: Option<String>,
     delete_preview: Option<(u64, u64, Vec<usize>)>,
     close: bool,
     // Print copies actually handed to the OS printer (recorded under tests).
@@ -74,6 +75,7 @@ impl State {
         ui.set_note_placement(false);
         ui.set_note_anchor_visible(false);
         ui.set_page_tools_message("".into());
+        ui.set_page_tools_error(false);
         ui.set_pending_open(false);
         ui.set_pending_close(false);
         ui.set_pending_unload(false);
@@ -213,6 +215,11 @@ impl State {
                 } else {
                     self.editor.dialog_page + 1
                 };
+                self.editor.page_tool_summary = Some(if matches!(kind, ToolDialog::Merge) {
+                    format!("Merged PDF after page {at}. Ctrl+S to save.")
+                } else {
+                    format!("Inserted PDF after page {at}. Ctrl+S to save.")
+                });
                 self.submit_edit(ui, EditCommand::Insert { paths, at });
             }
             ToolDialog::Extract | ToolDialog::Split => {
@@ -238,26 +245,31 @@ impl State {
             }
         }
     }
-    fn page_tool_message(&self, ui: &AppWindow, message: impl Into<slint::SharedString>) {
+    fn page_tool_notice(
+        &self,
+        ui: &AppWindow,
+        message: impl Into<slint::SharedString>,
+        error: bool,
+    ) {
         if ui.get_page_tools_visible() {
             ui.set_page_tools_message(message.into());
+            ui.set_page_tools_error(error);
         } else {
             ui.set_file_message(message.into());
         }
+    }
+    fn page_tool_message(&self, ui: &AppWindow, message: impl Into<slint::SharedString>) {
+        self.page_tool_notice(ui, message, true);
     }
     fn page_tool_started(&mut self, ui: &AppWindow, ok: bool, message: &str) {
         if ok {
             self.editor.page_tool_operation = Some(self.editor.operation);
             ui.set_file_busy(true);
+            self.page_tool_notice(ui, message, false);
+        } else {
+            self.editor.page_tool_summary = None;
+            self.page_tool_notice(ui, "A file operation is already running. Try again.", true);
         }
-        self.page_tool_message(
-            ui,
-            if ok {
-                message
-            } else {
-                "A file operation is already running. Try again."
-            },
-        );
     }
     fn file_started(&self, ui: &AppWindow, ok: bool, message: &str) {
         if ok {
@@ -485,9 +497,11 @@ impl State {
             }
             "close-page-tools" => {
                 self.editor.delete_preview = None;
+                self.editor.page_tool_summary = None;
                 ui.set_delete_pages_preview("".into());
                 ui.set_page_tools_visible(false);
                 ui.set_page_tools_message("".into());
+                ui.set_page_tools_error(false);
                 ui.invoke_focus_document();
             }
             "cancel-delete-pages" => {
@@ -505,6 +519,11 @@ impl State {
                         && ui.get_can_assemble()
                         && !self.edit_blocked(ui)
                     {
+                        let count = pages.len();
+                        self.editor.page_tool_summary = Some(format!(
+                            "Deleted {count} {}. Ctrl+S to save.",
+                            if count == 1 { "page" } else { "pages" }
+                        ));
                         self.submit_edit(ui, EditCommand::DeletePages { pages });
                     } else {
                         self.page_tool_message(
@@ -610,10 +629,13 @@ impl State {
             "page-tools" if ui.get_ready() && !ui.get_note_visible() => {
                 ui.set_note_placement(false);
                 ui.set_note_anchor_visible(false);
-                ui.set_page_tools_message("".into());
-                ui.set_page_range((self.page_now() + 1).to_string().into());
-                ui.set_move_to((self.page_now() + 1).to_string().into());
-                ui.set_page_tools_visible(true);
+                if !ui.get_page_tools_visible() {
+                    ui.set_page_tools_message("".into());
+                    ui.set_page_tools_error(false);
+                    ui.set_page_range((self.page_now() + 1).to_string().into());
+                    ui.set_move_to((self.page_now() + 1).to_string().into());
+                    ui.set_page_tools_visible(true);
+                }
                 ui.invoke_focus_page_tools();
             }
             "annotation-list" if ui.get_ready() && !ui.get_note_visible() => {
@@ -678,6 +700,7 @@ impl State {
                                 self.page_tool_message(ui, "Keep at least one page in the PDF.");
                             } else {
                                 ui.set_page_tools_message("".into());
+                                ui.set_page_tools_error(false);
                                 ui.set_delete_pages_count(pages.len() as i32);
                                 ui.set_delete_pages_preview(page_ranges(&pages).into());
                                 self.editor.delete_preview =
@@ -696,36 +719,57 @@ impl State {
                                 });
                             }
                         }
-                        "rotate-left" | "rotate-right" if ui.get_can_assemble() => self
-                            .submit_edit(
+                        "rotate-left" | "rotate-right" if ui.get_can_assemble() => {
+                            let direction = if action == "rotate-left" {
+                                "left"
+                            } else {
+                                "right"
+                            };
+                            let range = page_ranges(&pages);
+                            let noun = if pages.len() == 1 { "page" } else { "pages" };
+                            self.editor.page_tool_summary = Some(format!(
+                                "Rotated {noun} {range} {direction}. Ctrl+S to save."
+                            ));
+                            self.submit_edit(
                                 ui,
                                 EditCommand::Rotate {
                                     pages,
                                     degrees: if action == "rotate-left" { -90 } else { 90 },
                                 },
-                            ),
+                            );
+                        }
                         _ => self.page_tool_message(ui, "This PDF does not allow that operation."),
                     },
                 }
             }
             "move-page" if ui.get_can_assemble() => {
                 match ui.get_move_to().trim().parse::<usize>() {
-                    Ok(to) if to > 0 && to <= self.viewport.sizes.len() => self.submit_edit(
-                        ui,
-                        EditCommand::Move {
-                            page: self.page_now(),
-                            to: to - 1,
-                        },
-                    ),
+                    Ok(to) if to > 0 && to <= self.viewport.sizes.len() => {
+                        let from = self.page_now() + 1;
+                        if to == from {
+                            self.page_tool_message(ui, "Page is already at that position.");
+                        } else {
+                            self.editor.page_tool_summary =
+                                Some(format!("Moved page {from} to {to}. Ctrl+S to save."));
+                            self.submit_edit(
+                                ui,
+                                EditCommand::Move {
+                                    page: from - 1,
+                                    to: to - 1,
+                                },
+                            );
+                        }
+                    }
                     _ => self.page_tool_message(ui, "Enter a page number in this PDF."),
                 }
             }
-            "blank-page" if ui.get_can_assemble() => self.submit_edit(
-                ui,
-                EditCommand::Blank {
-                    at: self.page_now() + 1,
-                },
-            ),
+            "blank-page" if ui.get_can_assemble() => {
+                let after = self.page_now() + 1;
+                self.editor.page_tool_summary = Some(format!(
+                    "Inserted blank page after page {after}. Ctrl+S to save."
+                ));
+                self.submit_edit(ui, EditCommand::Blank { at: after });
+            }
             "insert-pdf" | "merge-pdf" if ui.get_can_assemble() => {
                 self.editor.dialog_page = self.page_now();
                 self.editor.tool_dialog = Some(if action == "insert-pdf" {
@@ -905,16 +949,19 @@ impl State {
                 ui.set_note_anchor_visible(false);
                 ui.set_highlight_visible(false);
                 if self.editor.page_tool_operation.take() == Some(*operation) {
-                    self.page_tool_message(
-                        ui,
-                        if ui.get_page_tools_visible() {
-                            "Change applied. Close Manage pages, then press Ctrl+S to save."
-                        } else {
-                            "Change applied. Ctrl+S to save."
-                        },
-                    );
+                    let message = self
+                        .editor
+                        .page_tool_summary
+                        .take()
+                        .unwrap_or_else(|| "Change applied. Ctrl+S to save.".into());
+                    self.page_tool_notice(ui, message, false);
                 } else {
-                    ui.set_file_message("Change applied. Ctrl+S to save.".into());
+                    self.editor.page_tool_summary = None;
+                    if ui.get_page_tools_visible() {
+                        self.page_tool_notice(ui, "Change applied. Ctrl+S to save.", false);
+                    } else {
+                        ui.set_file_message("Change applied. Ctrl+S to save.".into());
+                    }
                 }
                 self.viewport.generation = self.viewport.generation.max(*generation);
                 let old_anchor = self.viewport.layout.anchor(-ui.get_scroll_y());
@@ -1023,7 +1070,7 @@ impl State {
                 } else {
                     let message = format!("Pages exported to {}", path.display());
                     if self.editor.page_tool_operation.take() == Some(*operation) {
-                        self.page_tool_message(ui, message);
+                        self.page_tool_notice(ui, message, false);
                     } else {
                         ui.set_file_message(message.into());
                     }
@@ -1043,8 +1090,10 @@ impl State {
                 ui.set_file_busy(false);
                 self.editor.continue_after_save = false;
                 if self.editor.page_tool_operation.take() == Some(*operation) {
+                    self.editor.page_tool_summary = None;
                     self.page_tool_message(ui, message.as_str());
                 } else if self.forms.detection_scope.is_none() {
+                    self.editor.page_tool_summary = None;
                     ui.set_file_message(message.as_str().into());
                 }
                 self.editor.pending_rename = None;

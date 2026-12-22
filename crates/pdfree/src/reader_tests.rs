@@ -381,13 +381,19 @@ fn page_tools_keep_errors_local_and_clear_armed_note() {
     assert!(ui.get_page_tools_visible());
     assert!(!ui.get_note_placement());
     assert!(ui.get_page_tools_message().is_empty());
+    assert!(!ui.get_page_tools_error());
     ui.set_page_range("5000".into());
     state.action(&ui, "rotate-left");
     assert!(!ui.get_page_tools_message().is_empty());
+    assert!(ui.get_page_tools_error());
     assert_eq!(ui.get_file_message(), "Existing reader status");
     state.action(&ui, "close-page-tools");
     assert!(!ui.get_page_tools_visible());
     assert!(ui.get_page_tools_message().is_empty());
+    assert!(!ui.get_page_tools_error());
+    ui.set_page_tools_error(true);
+    state.action(&ui, "page-tools");
+    assert!(!ui.get_page_tools_error());
 
     for reduced in [false, true] {
         ui.set_reduced_motion(reduced);
@@ -1375,7 +1381,7 @@ fn forms_drawing_filling_and_type_conversion_use_native_history() {
     ui.set_signature_text("東京".into());
     ui.invoke_action("form-sign-apply".into());
     wait(&mut state.borrow_mut(), &ui, |_, u| {
-        !u.get_file_busy() && u.get_form_status().contains("font")
+        !u.get_file_busy() && u.get_signature_status().contains("font")
     });
     assert!(ui.get_signature_visible());
     assert_eq!(ui.get_signature_text(), "東京");
@@ -4126,8 +4132,9 @@ fn editing_flows(state: &Rc<RefCell<State>>, ui: &AppWindow, window: &Rc<Minimal
     assert_eq!(ui.get_page_count(), 21);
     assert_eq!(ui.get_page_entry(), "2");
     assert!(
-        ui.get_page_tools_message()
-            .contains("Close Manage pages, then press Ctrl+S")
+        ui.get_page_tools_message().contains("Inserted blank page")
+            && ui.get_page_tools_message().contains("Ctrl+S to save")
+            && !ui.get_page_tools_error()
     );
     state.borrow_mut().action(ui, "page-tools");
     ui.set_page_range("2".into());
@@ -5747,18 +5754,15 @@ fn sign_gate_holds_for_other_fields_and_cancel_releases_it() {
     assert!(ui.get_form_signable());
     state.action(&ui, "certificate-select");
     let deadline = Instant::now() + std::time::Duration::from_secs(20);
-    let mut request = None;
     while Instant::now() < deadline {
         state.tick(&ui);
-        if let Some(document) = state.take_certificate_request() {
-            request = Some(document);
+        if ui.get_digital_visible() {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    assert_eq!(
-        request,
-        Some(state.document.document),
+    assert!(
+        ui.get_digital_visible(),
         "the signature field must not hold its own signing"
     );
     assert!(
@@ -5850,12 +5854,16 @@ fn signing_dialog_limit_disables_submit_and_matches_validation() {
         press_key(&ui, Key::Tab.into());
     }
     press_key(&ui, Key::Tab.into());
+    press_key(&ui, Key::Tab.into());
+    press_key(&ui, Key::Tab.into());
     press_key(&ui, "q".into());
     assert_eq!(
         ui.get_digital_password(),
         "pq",
-        "Tab from Cancel must skip disabled Sign PDF"
+        "Tab from Cancel must visit pickers, skip disabled Sign PDF, and return to password"
     );
+    press_key(&ui, Key::Backtab.into());
+    press_key(&ui, Key::Backtab.into());
     press_key(&ui, Key::Backtab.into());
     press_key(&ui, Key::Return.into());
     assert_eq!(actions.borrow().as_slice(), ["form-digital-cancel"]);
@@ -5899,7 +5907,7 @@ fn signing_dialog_limit_disables_submit_and_matches_validation() {
     press_key(&ui, " ".into());
     assert_eq!(actions.borrow().as_slice(), ["form-digital-apply"]);
     assert_eq!(ui.get_digital_password(), "pq", "focus was on Sign PDF");
-    for _ in 0..4 {
+    for _ in 0..6 {
         press_key(&ui, Key::Tab.into());
     }
     let contact = ElementHandle::find_by_accessible_label(&ui, "Contacto (opcional)")
@@ -12340,9 +12348,10 @@ fn signing_dialog_long_output_path_scrolls_from_the_keyboard() {
         ui.get_digital_target_offset()
     };
 
-    // A path taller than its box is a stop just before the password.
+    // A path taller than its box sits just before the target picker and password.
     let long = path(214);
     open(&long);
+    press_key(&ui, Key::Backtab.into());
     press_key(&ui, Key::Backtab.into());
     press_key(&ui, Key::DownArrow.into());
     assert_eq!(offset(), -16.);
@@ -12359,6 +12368,7 @@ fn signing_dialog_long_output_path_scrolls_from_the_keyboard() {
     press_key(&ui, Key::Home.into());
     assert_eq!(offset(), 0.);
     press_key(&ui, Key::Tab.into());
+    press_key(&ui, Key::Tab.into());
     press_key(&ui, "p".into());
     assert_eq!(ui.get_digital_password(), "p");
     press_key(&ui, Key::Backtab.into());
@@ -12369,9 +12379,11 @@ fn signing_dialog_long_output_path_scrolls_from_the_keyboard() {
     open(&long);
     assert_eq!(offset(), 0.);
 
-    // A path that fits adds no stop.
+    // A path that fits adds no stop (only target and certificate pickers sit between Sign PDF and password).
     let short = path(1);
     open(&short);
+    press_key(&ui, Key::Backtab.into());
+    press_key(&ui, Key::Backtab.into());
     press_key(&ui, Key::Backtab.into());
     press_key(&ui, " ".into());
     assert_eq!(actions.borrow().as_slice(), ["form-digital-apply"]);
@@ -12383,6 +12395,8 @@ fn signing_dialog_long_output_path_scrolls_from_the_keyboard() {
     ui.window().set_size(slint::LogicalSize::new(680., 900.));
     open(&medium);
     assert!(shown(&medium) > 64., "{}", shown(&medium));
+    press_key(&ui, Key::Backtab.into());
+    press_key(&ui, Key::Backtab.into());
     press_key(&ui, Key::Backtab.into());
     press_key(&ui, " ".into());
     assert_eq!(actions.borrow().as_slice(), ["form-digital-apply"]);

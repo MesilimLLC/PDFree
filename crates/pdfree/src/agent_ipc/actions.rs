@@ -130,6 +130,11 @@ static ACTIONS: &[ActionSpec] = &[
         "form-digital-cancel",
         "Close the signing panel and clear its entries",
     ),
+    full("form-digital-pick-cert", "Choose a signing certificate"),
+    full(
+        "form-digital-pick-target",
+        "Choose where to save the signed PDF",
+    ),
     safe("form-digital-stop", "Stop a running signature"),
     full("form-duplicate", "Duplicate the selected field"),
     full(
@@ -175,7 +180,14 @@ static ACTIONS: &[ActionSpec] = &[
     full("form-sign-apply", "Apply the visual signature"),
     full("form-sign-cancel", "Close the visual signature panel"),
     full("form-sign-clear", "Remove the visual signature"),
-    full("form-sign-draw", "Draw a visual signature"),
+    full(
+        "form-sign-mode-draw",
+        "Switch visual signature to draw mode",
+    ),
+    full(
+        "form-sign-mode-type",
+        "Switch visual signature to type mode",
+    ),
     full("form-sign-redo", "Redo a signature stroke"),
     full("form-sign-reset", "Clear the signature drawing"),
     full("form-sign-type", "Type a visual signature"),

@@ -294,6 +294,12 @@ pub fn status(locale: Locale, message: &str) -> String {
         "The signature matched this file, but its certificate could not be read for display." => {
             "La firma coincide con este archivo, pero no se pudo leer su certificado para mostrarlo.".into()
         }
+        "Choose a signing certificate first." => {
+            "Elija primero un certificado de firma.".into()
+        }
+        "Choose where to save the signed PDF." => {
+            "Elija dónde guardar el PDF firmado.".into()
+        }
         _ if message.starts_with("Choose a .") && message.ends_with(" file for this export.") => {
             let extension = message
                 .trim_start_matches("Choose a ")
@@ -557,8 +563,28 @@ pub fn text(locale: Locale) -> FormText {
             sign_type: "Escribir firma visual".into(),
             sign_draw: "Dibujar firma visual".into(),
             sign_import: "Importar imagen de firma".into(),
+            sign_add: "Agregar firma visual…".into(),
             sign_clear: "Borrar firma visual".into(),
             sign_certificate: "Firmar con certificado…".into(),
+            sign_visual_explain: "Agregue una firma visible en la página. Use un campo de firma digital para firmar con un certificado.".into(),
+            sign_tab_type: "Escribir".into(),
+            sign_tab_draw: "Dibujar".into(),
+            sign_tab_import: "Importar imagen…".into(),
+            sign_text_label: "Texto de firma".into(),
+            sign_text_hint: "Escriba su nombre".into(),
+            sign_font_label: "Fuente de firma".into(),
+            sign_draw_hint: "Dibuje su firma aquí".into(),
+            sign_place: "Colocar firma".into(),
+            sign_clear_short: "Borrar".into(),
+            sign_cert_label: "Certificado".into(),
+            sign_choose: "Elegir…".into(),
+            sign_not_chosen: "Sin elegir".into(),
+            sign_signing: "Firmando…".into(),
+            sign_save_first: "Guarde los cambios antes de firmar con un certificado.".into(),
+            sign_undo_stroke: "Deshacer trazo".into(),
+            sign_redo_stroke: "Rehacer trazo".into(),
+            sign_undo_short: "Deshacer".into(),
+            sign_redo_short: "Rehacer".into(),
             cancel_signing: "Cancelar firma".into(),
             review_one: "1 campo detectado necesita revisión".into(),
             review_many: " campos detectados necesitan revisión".into(),
@@ -605,6 +631,8 @@ pub fn text(locale: Locale) -> FormText {
             details_title: "Detalles de la firma".into(),
             details_note: "PDFree confirmó que la firma coincide con este archivo. No comprobó si el certificado es de confianza o si quien lo emitió lo ha retirado. El firmante indicó el motivo, la ubicación, los datos de contacto y la hora.".into(),
             details_export: "Exportar certificado…".into(),
+            details_copy: "Copiar detalles".into(),
+            details_copied: "Detalles de la firma copiados.".into(),
             details_close: "Cerrar".into(),
             page_prefix: "Página ".into(),
             loading_field: "Cargando el campo seleccionado…".into(),
@@ -713,8 +741,28 @@ pub fn text(locale: Locale) -> FormText {
             sign_type: "Type visual signature".into(),
             sign_draw: "Draw visual signature".into(),
             sign_import: "Import signature image".into(),
+            sign_add: "Add visual signature…".into(),
             sign_clear: "Clear visual signature".into(),
             sign_certificate: "Sign with certificate…".into(),
+            sign_visual_explain: "Add a signature people can see on the page. Use a digital signature field to sign with a certificate.".into(),
+            sign_tab_type: "Type".into(),
+            sign_tab_draw: "Draw".into(),
+            sign_tab_import: "Import image…".into(),
+            sign_text_label: "Signature text".into(),
+            sign_text_hint: "Type your name".into(),
+            sign_font_label: "Signature font".into(),
+            sign_draw_hint: "Draw your signature here".into(),
+            sign_place: "Place signature".into(),
+            sign_clear_short: "Clear".into(),
+            sign_cert_label: "Certificate".into(),
+            sign_choose: "Choose…".into(),
+            sign_not_chosen: "Not chosen".into(),
+            sign_signing: "Signing…".into(),
+            sign_save_first: "Save changes before signing with a certificate.".into(),
+            sign_undo_stroke: "Undo last stroke".into(),
+            sign_redo_stroke: "Redo stroke".into(),
+            sign_undo_short: "Undo".into(),
+            sign_redo_short: "Redo".into(),
             cancel_signing: "Cancel signing".into(),
             review_one: "1 detected field needs review".into(),
             review_many: " detected fields need review".into(),
@@ -761,6 +809,8 @@ pub fn text(locale: Locale) -> FormText {
             details_title: "Signature details".into(),
             details_note: "PDFree confirmed the signature matches this file. It did not check whether the certificate is trusted or the issuer has withdrawn it. The signer provided the reason, location, contact details, and time.".into(),
             details_export: "Export certificate…".into(),
+            details_copy: "Copy details".into(),
+            details_copied: "Copied signature details.".into(),
             details_close: "Close".into(),
             page_prefix: "Page ".into(),
             loading_field: "Loading the selected field…".into(),
