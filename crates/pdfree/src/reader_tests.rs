@@ -10811,13 +10811,20 @@ fn selecting_a_browser_row_cancels_waiting_review_next() {
 #[test]
 fn ordinary_next_field_skips_a_failed_form_page() {
     let (_window, ui, state) = browser_review_form_on_three_pages();
-    state.borrow_mut().form_refresh(&ui, &[0, 2]);
-    wait(&mut state.borrow_mut(), &ui, |s, _| {
-        s.forms.records.contains_key(&0)
-            && !s.forms.records.contains_key(&1)
-            && s.forms.records.contains_key(&2)
+    // Finish every page read before simulating the failure: the app rightly
+    // lets a successful read clear an earlier one, so a read of page 1 still in
+    // progress would undo it. The engine counts review fields one page per
+    // turn, so its answer arrives after the page reads queued ahead of it.
+    load_three_review_pages(&ui, &state);
+    ui.set_form_review_count(0);
+    let (document, revision) = {
+        let state = state.borrow();
+        (state.document.document, state.editor.revision)
+    };
+    state.borrow().engine.review_count(document, revision);
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_form_review_count() == 3
     });
-    let document = state.borrow().document.document;
     assert!(!state.borrow_mut().form_event(
         &ui,
         &Event::ReaderError {
@@ -10827,6 +10834,13 @@ fn ordinary_next_field_skips_a_failed_form_page() {
             message: "Could not read the page.".into(),
         }
     ));
+    // Drop the page's loaded fields; the failed mark keeps it unrequested.
+    state.borrow_mut().form_refresh(&ui, &[0, 2]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        s.forms.records.contains_key(&0)
+            && !s.forms.records.contains_key(&1)
+            && s.forms.records.contains_key(&2)
+    });
     assert!(
         state.borrow().forms.failed_pages.contains(&1),
         "the failed page is still recorded so navigation skips it"
