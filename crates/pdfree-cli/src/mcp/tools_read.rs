@@ -137,6 +137,13 @@ fn forms(call: &Call, input: DocumentInput) -> Result<FormsResult, AutoError> {
 }
 
 fn render_page(call: &Call, input: RenderInput) -> Result<RenderResult, AutoError> {
+    // Validate before dispatch: the engine rejects other rotations too, but
+    // as an engine error — a bad argument is invalid_input.
+    if ![0, 90, 180, 270].contains(&input.rotation) {
+        return Err(AutoError::invalid_input(
+            "rotation must be one of 0, 90, 180 or 270",
+        ));
+    }
     call.session(&input.document)?.render_page(
         input.page as usize,
         input.scale,

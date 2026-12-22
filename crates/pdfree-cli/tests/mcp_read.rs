@@ -135,4 +135,13 @@ fn render_page_requires_absolute_output_and_writes_png() {
     let error = client.err("pdfree_render_page", render(&output));
     assert_eq!(error["data"]["code"], "output_exists");
     assert_eq!(std::fs::read(&output).unwrap(), bytes);
+
+    // A rotation outside the quarter turns is a bad argument, not an engine
+    // failure, and renders nothing.
+    let mut invalid = render(&directory.join("never.png"));
+    invalid["rotation"] = json!(45);
+    let error = client.err("pdfree_render_page", invalid);
+    assert_eq!(error["data"]["code"], "invalid_input");
+    assert_eq!(error["code"], -32602);
+    assert!(!directory.join("never.png").exists());
 }
