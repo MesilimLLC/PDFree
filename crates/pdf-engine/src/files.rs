@@ -739,8 +739,14 @@ fn publish_with_options(
     if guards.cancel.load(Ordering::Acquire) {
         return Err("File operation cancelled; no output was published.".into());
     }
-    move_no_replace(&temporary.0, &target)
-        .map_err(|e| format!("Could not publish saved copy: {e}"))?;
+    move_no_replace(&temporary.0, &target).map_err(|e| {
+        // Another program took the name after the check above.
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            "That filename already exists. Choose a new name.".into()
+        } else {
+            format!("Could not publish saved copy: {e}")
+        }
+    })?;
     sync_parent(&target);
     Ok(target)
 }

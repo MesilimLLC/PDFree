@@ -350,7 +350,7 @@ impl AutomationSession {
                     path,
                     kind,
                 } if document == self.inner.document && id == operation => {
-                    return Ok((path, kind));
+                    return Ok((conventional_path(path), kind));
                 }
                 Event::FileError {
                     document,
@@ -533,6 +533,22 @@ mod tests {
             path.display()
         );
         assert!(path.is_file());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn output_paths_omit_the_verbatim_prefix() {
+        let output =
+            std::env::temp_dir().join(format!("pdfree-output-path-{}.pdf", std::process::id()));
+        let _ = std::fs::remove_file(&output);
+        let result = open_session().save_as(&output).unwrap();
+        assert!(
+            !result.output.to_string_lossy().starts_with(r"\\?\"),
+            "{}",
+            result.output.display()
+        );
+        assert!(output.is_file());
+        let _ = std::fs::remove_file(&output);
     }
 
     #[test]

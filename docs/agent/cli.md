@@ -23,7 +23,7 @@ Every command prints one JSON object and a newline on stdout:
   except where noted.
 - `error` has `code`, `message`, `retryable` and `details`. Use `code` in
   programs. The message can change.
-- `diagnostics` is a list of `{severity, code, message, details}`.
+- `diagnostics` is a list of `{severity, code, message, page, details}`.
 
 Four things print something else: `schema` prints a JSON Schema, and `guide`,
 `--help` and `--version` print text. Nothing is written to stderr.

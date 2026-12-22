@@ -35,7 +35,8 @@ fn edit_from_an_ops_file_creates_the_output_and_reports_the_revision() {
         text(&output),
     ])
     .report(0);
-    assert_eq!(report["output"], text(&output));
+    // Compared as files: Windows temporary folders can have a short alias.
+    assert!(same_file(&report["output"], &output));
     assert_eq!(report["result"]["revision"], 1);
     assert_eq!(report["result"]["dirty"], false);
     assert_eq!(report["result"]["changed_pages"], json!([1]));
