@@ -230,6 +230,33 @@ fn highlight_options_are_available_and_keyboard_usable_at_narrow_width() {
         .next()
         .expect("the strength slider must be accessible");
     assert_eq!(slider.accessible_value().as_deref(), Some("2"));
+    let thumb = ElementHandle::find_by_element_id(&ui, "StrengthSlider::thumb")
+        .next()
+        .expect("strength slider thumb");
+    let mut centers = Vec::new();
+    for (step, label) in [
+        (0, "Highlight color: yellow"),
+        (1, "Highlight color: green"),
+        (2, "Highlight color: blue"),
+        (3, "Highlight color: pink"),
+    ] {
+        ui.set_highlight_opacity(step);
+        let thumb_center = thumb.absolute_position().x + thumb.size().width / 2.0;
+        let swatch = ElementHandle::find_by_accessible_label(&ui, label)
+            .next()
+            .expect("highlight swatch");
+        let swatch_center = swatch.absolute_position().x + swatch.size().width / 2.0;
+        assert!(
+            (thumb_center - swatch_center).abs() <= 1.0,
+            "strength stop {step} ({thumb_center}) must align with {label} ({swatch_center})"
+        );
+        centers.push(thumb_center);
+    }
+    assert!(
+        centers.windows(2).all(|w| w[0] + 5.0 < w[1]),
+        "strength thumb must occupy four distinct increasing positions: {centers:?}"
+    );
+    ui.set_highlight_opacity(2);
     slider.invoke_accessible_increment_action();
     assert_eq!(ui.get_highlight_opacity(), 3);
     assert_eq!(slider.accessible_value().as_deref(), Some("3"));

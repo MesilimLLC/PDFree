@@ -269,8 +269,6 @@ export global Icons {
 
 // Clean typographic wordmark: bold PD, accent shared F, regular ree.
 component Wordmark inherits Rectangle {
-    width: 70px;
-    height: 22px;
     accessible-role: text;
     accessible-label: "PDFree";
     HorizontalLayout {
@@ -512,18 +510,19 @@ component StrengthSlider inherits Rectangle {
     in property <bool> enabled: true;
     out property <int> percent: [25, 40, 60, 100][max(0, min(3, root.value))];
     out property <bool> has-focus: fs.has-focus;
-    callback changed(int);
+    property <float> ratio: max(0, min(3, root.value)) / 3.0;
+    callback changed();
     callback commit();
     public function focus-slider() { fs.focus(); }
 
     function step-for-x(px: length) -> int {
-        return max(0, min(3, round(((px - 7px) / max(1px, root.width - 14px)) * 3)));
+        return max(0, min(3, round(((px - 13px) / max(1px, root.width - 26px)) * 3.0)));
     }
     function set-step(next: int) {
         if !root.enabled { return; }
         if next != root.value {
             root.value = next;
-            root.changed(next);
+            root.changed();
         }
     }
 
@@ -541,25 +540,34 @@ component StrengthSlider inherits Rectangle {
 
     // Track background
     Rectangle {
-        x: 7px;
+        x: 13px;
         y: (parent.height - 4px) / 2;
-        width: max(0px, parent.width - 14px);
+        width: max(0px, parent.width - 26px);
         height: 4px;
         border-radius: 2px;
         background: Theme.border;
     }
     // Active track fill
     Rectangle {
-        x: 7px;
+        x: 13px;
         y: (parent.height - 4px) / 2;
-        width: max(0px, parent.width - 14px) * (max(0, min(3, root.value)) / 3);
+        width: max(0px, parent.width - 26px) * root.ratio;
         height: 4px;
         border-radius: 2px;
         background: root.enabled ? Theme.accent : Theme.action-border;
     }
+    // Discrete 4-stop scale aligned with the swatch centers above
+    for stop in [0, 1, 2, 3]: Rectangle {
+        x: 13px + max(0px, parent.width - 26px) * (stop / 3.0) - 2.5px;
+        y: (parent.height - 5px) / 2;
+        width: 5px;
+        height: 5px;
+        border-radius: 2.5px;
+        background: stop <= root.value ? (root.enabled ? Theme.accent : Theme.action-border) : Theme.action-border;
+    }
     // Focus halo around thumb
     if fs.has-focus: Rectangle {
-        x: max(0px, parent.width - 14px) * (max(0, min(3, root.value)) / 3) - 3px;
+        x: 13px + max(0px, parent.width - 26px) * root.ratio - 10px;
         y: (parent.height - 20px) / 2;
         width: 20px;
         height: 20px;
@@ -568,8 +576,8 @@ component StrengthSlider inherits Rectangle {
         border-color: Theme.accent;
     }
     // Thumb
-    Rectangle {
-        x: max(0px, parent.width - 14px) * (max(0, min(3, root.value)) / 3);
+    thumb := Rectangle {
+        x: 13px + max(0px, parent.width - 26px) * root.ratio - 7px;
         y: (parent.height - 14px) / 2;
         width: 14px;
         height: 14px;
@@ -1764,11 +1772,15 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     padding-left: Theme.space-m; padding-right: Theme.space-m; padding-top: 5px; padding-bottom: 5px; spacing: 6px;
                     Rectangle {
-                        width: 74px;
-                        Wordmark { x: 2px; y: (parent.height - self.height) / 2; }
-                        CaptionDrag { begin-drag => { root.caption-action("drag"); } toggle-maximize => { root.caption-action("maximize"); } }
+                        HorizontalLayout {
+                            padding-left: 2px;
+                            padding-right: 2px;
+                            alignment: start;
+                            Wordmark { }
+                        }
+                        CaptionDrag { width: 100%; height: 100%; begin-drag => { root.caption-action("drag"); } toggle-maximize => { root.caption-action("maximize"); } }
                     }
-                    Rectangle { width: 1px; Rectangle { visible: root.document-name != ""; y: 7px; width: 100%; height: parent.height - 14px; background: Theme.border; } }
+                    if root.document-name != "": Rectangle { width: 1px; Rectangle { y: 7px; width: 100%; height: parent.height - 14px; background: Theme.border; } }
                     Rectangle {
                         horizontal-stretch: 1; min-width: 0px;
                         if !root.rename-active: Text { width: 100%; height: 100%; text: root.document-name; color: root.ready ? Theme.text-primary : Theme.text-secondary; font-weight: root.ready ? 500 : 400; overflow: elide; vertical-alignment: center; }
@@ -3171,7 +3183,7 @@ export component AppWindow inherits Window {
             }
         }
         Rectangle {
-            width: 172px; height: 122px;
+            width: 172px; height: highlight-options-content.preferred-height;
             x: max(8px, min(parent.width - self.width - 8px,
                 highlight-options-trigger.absolute-position.x - parent.absolute-position.x));
             y: max(8px, highlight-options-trigger.absolute-position.y - parent.absolute-position.y + highlight-options-trigger.height + 5px);
@@ -3192,7 +3204,7 @@ export component AppWindow inherits Window {
                     if event.text == Key.DownArrow || event.text == Key.UpArrow { root.move-highlight-option-vertical(); return accept; }
                     return reject;
                 }
-                VerticalLayout {
+                highlight-options-content := VerticalLayout {
                     padding: 12px; spacing: 6px;
                     Text { text: "Color"; color: Theme.text-secondary; font-size: Theme.font-s; }
                     HorizontalLayout {
@@ -3207,7 +3219,7 @@ export component AppWindow inherits Window {
                         width: 100%;
                         value <=> root.highlight-opacity;
                         enabled: root.can-annotate && !root.file-busy;
-                        changed(v) => { root.highlight-options-last-row = 1; root.highlight-opacity = v; }
+                        changed => { root.highlight-options-last-row = 1; }
                         commit => { root.highlight-options-last-row = 1; root.dismiss-highlight-options(); }
                     }
                 }
