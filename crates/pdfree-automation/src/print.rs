@@ -239,6 +239,8 @@ fn submit_to_cups(executable: &std::ffi::OsStr, path: &Path) -> Result<(), Strin
     };
     let mut child = match std::process::Command::new(executable)
         .arg(path)
+        // The parent's stdin can be a protocol stream that belongs to it alone.
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::from(capture))
         .spawn()

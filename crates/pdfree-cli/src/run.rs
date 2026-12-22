@@ -46,5 +46,6 @@ pub fn run(cli: Cli) -> Outcome {
         Command::Verify(args) => advanced::verify(args),
         Command::Print(args) => advanced::print(args),
         Command::ClearCache => advanced::clear_cache(),
+        Command::Mcp(args) => crate::mcp::run(args),
     }
 }

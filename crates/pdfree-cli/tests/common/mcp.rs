@@ -1,0 +1,233 @@
+//! A minimal MCP client over a real `pdfree-cli mcp` process. It speaks raw
+//! JSON-RPC, so the tests see exactly the bytes a client would.
+
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::Path;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+/// Only bounds a hang; no test expects a wait to end this way.
+const PATIENCE: Duration = Duration::from_secs(120);
+
+pub struct Mcp {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    lines: Receiver<String>,
+    stderr: Option<JoinHandle<String>>,
+    /// Everything the server wrote to stdout, in order.
+    pub transcript: Vec<Value>,
+    last_id: u64,
+    pub server: Value,
+}
+
+pub struct McpExit {
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// Start a server and complete the handshake as a client without tasks.
+pub fn mcp(flags: &[&str]) -> Mcp {
+    Mcp::start(flags, &[], json!({}))
+}
+
+/// The same, as a client that supports the tasks extension.
+pub fn mcp_with_tasks(flags: &[&str]) -> Mcp {
+    Mcp::start(
+        flags,
+        &[],
+        json!({"extensions": {"io.modelcontextprotocol/tasks": {}}}),
+    )
+}
+
+impl Mcp {
+    pub fn start(flags: &[&str], environment: &[(&str, &str)], capabilities: Value) -> Self {
+        let mut client = Self::connect(flags, environment);
+        let id = client.request(
+            "initialize",
+            json!({
+                "protocolVersion": "2025-11-25",
+                "capabilities": capabilities,
+                "clientInfo": {"name": "pdfree-tests", "version": "0"},
+            }),
+        );
+        client.server = client.response(id)["result"].clone();
+        client.notify("notifications/initialized", json!({}));
+        client
+    }
+
+    /// Start a server without the handshake.
+    pub fn connect(flags: &[&str], environment: &[(&str, &str)]) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_pdfree-cli"))
+            .arg("mcp")
+            .args(flags)
+            .envs(environment.iter().copied())
+            // Nothing may depend on where the client starts the server.
+            .current_dir(std::env::temp_dir())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut stderr = child.stderr.take().unwrap();
+        let (sender, lines) = channel();
+        std::thread::spawn(move || {
+            for line in stdout.lines() {
+                if sender.send(line.unwrap()).is_err() {
+                    break;
+                }
+            }
+        });
+        let stderr = std::thread::spawn(move || {
+            let mut text = String::new();
+            stderr.read_to_string(&mut text).unwrap();
+            text
+        });
+        Self {
+            stdin: child.stdin.take(),
+            child,
+            lines,
+            stderr: Some(stderr),
+            transcript: Vec::new(),
+            last_id: 0,
+            server: Value::Null,
+        }
+    }
+
+    pub fn send(&mut self, line: &str) {
+        let stdin = self.stdin.as_mut().unwrap();
+        stdin.write_all(line.as_bytes()).unwrap();
+        stdin.write_all(b"\n").unwrap();
+        stdin.flush().unwrap();
+    }
+
+    pub fn request(&mut self, method: &str, params: Value) -> u64 {
+        self.last_id += 1;
+        let id = self.last_id;
+        self.send(
+            &json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string(),
+        );
+        id
+    }
+
+    pub fn notify(&mut self, method: &str, params: Value) {
+        self.send(&json!({"jsonrpc": "2.0", "method": method, "params": params}).to_string());
+    }
+
+    /// The response to one request, whatever order responses arrive in.
+    pub fn response(&mut self, id: u64) -> Value {
+        loop {
+            if let Some(response) = self.transcript.iter().find(|frame| frame["id"] == id) {
+                return response.clone();
+            }
+            let line = self
+                .lines
+                .recv_timeout(PATIENCE)
+                .unwrap_or_else(|error| panic!("no response to request {id}: {error}"));
+            self.transcript.push(frame(&line));
+        }
+    }
+
+    pub fn start_call(&mut self, tool: &str, arguments: Value) -> u64 {
+        self.request("tools/call", json!({"name": tool, "arguments": arguments}))
+    }
+
+    pub fn call(&mut self, tool: &str, arguments: Value) -> Value {
+        let id = self.start_call(tool, arguments);
+        self.response(id)
+    }
+
+    /// Call a tool that must succeed and return its structured result.
+    pub fn ok(&mut self, tool: &str, arguments: Value) -> Value {
+        let response = self.call(tool, arguments);
+        let result = &response["result"];
+        assert_eq!(result["isError"], false, "{tool}: {response:#}");
+        assert!(
+            result["structuredContent"].is_object(),
+            "{tool}: {response:#}"
+        );
+        result["structuredContent"].clone()
+    }
+
+    /// Call a tool that must fail and return the JSON-RPC error.
+    pub fn err(&mut self, tool: &str, arguments: Value) -> Value {
+        let response = self.call(tool, arguments);
+        let error = &response["error"];
+        assert!(error["data"]["code"].is_string(), "{tool}: {response:#}");
+        assert_eq!(error["message"], error["data"]["message"]);
+        let expected = if error["data"]["code"] == "invalid_input" {
+            -32602
+        } else {
+            -32000
+        };
+        assert_eq!(error["code"], expected, "{tool}: {response:#}");
+        error.clone()
+    }
+
+    /// Open a document and return its handle.
+    pub fn open(&mut self, path: &Path) -> String {
+        self.ok("pdfree_open", json!({"path": path}))["document"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    pub fn tools(&mut self) -> Vec<Value> {
+        let id = self.request("tools/list", json!({}));
+        self.response(id)["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    pub fn tool_names(&mut self) -> Vec<String> {
+        self.tools()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// Disconnect and wait for the server to end by itself.
+    pub fn finish(mut self) -> McpExit {
+        drop(self.stdin.take());
+        // The reader's channel closes when the process closes stdout.
+        loop {
+            match self.lines.recv_timeout(PATIENCE) {
+                Ok(line) => self.transcript.push(frame(&line)),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(error) => panic!("the server did not stop: {error}"),
+            }
+        }
+        let code = self.child.wait().unwrap().code();
+        McpExit {
+            code,
+            stdout: self
+                .transcript
+                .iter()
+                .map(|frame| format!("{frame}\n"))
+                .collect(),
+            stderr: self.stderr.take().unwrap().join().unwrap(),
+        }
+    }
+}
+
+impl Drop for Mcp {
+    /// A failed test must not leave a server behind.
+    fn drop(&mut self) {
+        drop(self.stdin.take());
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Every line on stdout must be a protocol frame.
+fn frame(line: &str) -> Value {
+    let frame: Value = serde_json::from_str(line)
+        .unwrap_or_else(|error| panic!("stdout has a line that is not JSON ({error}): {line}"));
+    assert_eq!(frame["jsonrpc"], "2.0", "not a protocol frame: {line}");
+    frame
+}

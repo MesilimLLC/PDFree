@@ -1,6 +1,8 @@
 //! Subprocess harness shared by the CLI integration tests.
 #![allow(dead_code)]
 
+pub mod mcp;
+
 use serde_json::Value;
 use std::io::Write;
 use std::path::{Path, PathBuf};

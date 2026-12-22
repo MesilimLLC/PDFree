@@ -16,6 +16,9 @@ pub enum Body {
     Json(Value),
     /// Plain text for the guide, help and version output.
     Text(String),
+    /// Nothing: the MCP server owned stdout, and only protocol frames may
+    /// appear there.
+    Silent,
 }
 
 pub struct Outcome {
@@ -28,6 +31,13 @@ impl Outcome {
         Self {
             body: Body::Json(value),
             exit_code: 0,
+        }
+    }
+
+    pub fn silent(exit_code: i32) -> Self {
+        Self {
+            body: Body::Silent,
+            exit_code,
         }
     }
 
@@ -132,6 +142,7 @@ pub fn write_outcome(outcome: &Outcome, stdout: &mut impl Write) -> io::Result<(
     let mut text = match &outcome.body {
         Body::Json(value) => value.to_string(),
         Body::Text(text) => text.clone(),
+        Body::Silent => return Ok(()),
     };
     if !text.ends_with('\n') {
         text.push('\n');

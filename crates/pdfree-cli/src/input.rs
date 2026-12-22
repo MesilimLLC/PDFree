@@ -158,21 +158,25 @@ pub fn load_ops(source: &Path, stdin: &mut impl Read) -> Result<OpBatch, AutoErr
     batch
         .validate()
         .map_err(|error| AutoError::invalid_input(error.to_string()))?;
-    for operation in &mut batch.operations {
-        match operation {
-            EditOp::InsertPdf { paths, .. } | EditOp::MergePdf { paths } => {
-                for path in paths {
-                    *path = absolute(&base.join(&*path))?;
-                }
-            }
+    for path in batch_paths(&mut batch) {
+        *path = absolute(&base.join(&*path))?;
+    }
+    Ok(batch)
+}
+
+/// Every file that a batch reads.
+pub fn batch_paths(batch: &mut OpBatch) -> impl Iterator<Item = &mut PathBuf> {
+    batch
+        .operations
+        .iter_mut()
+        .flat_map(|operation| match operation {
+            EditOp::InsertPdf { paths, .. } | EditOp::MergePdf { paths } => paths.iter_mut(),
             EditOp::PlaceVisualSignature {
                 mark: SignatureMarkWire::ImagePath { path },
                 ..
-            } => *path = absolute(&base.join(&*path))?,
-            _ => {}
-        }
-    }
-    Ok(batch)
+            } => std::slice::from_mut(path).iter_mut(),
+            _ => Default::default(),
+        })
 }
 
 fn read_ops(reader: &mut impl Read) -> Result<Vec<u8>, AutoError> {
@@ -191,9 +195,7 @@ fn read_ops(reader: &mut impl Read) -> Result<Vec<u8>, AutoError> {
     Ok(bytes)
 }
 
-/// Parse exactly one batch. serde quotes the values it rejects, and those can
-/// be document text, so errors only say where the problem is and, for a
-/// missing field, which field it is.
+/// Parse exactly one batch.
 fn parse_ops(bytes: &[u8]) -> Result<OpBatch, AutoError> {
     // Windows editors and PowerShell often add a byte order mark.
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
@@ -208,6 +210,13 @@ fn parse_ops(bytes: &[u8]) -> Result<OpBatch, AutoError> {
             error.column()
         ))
     })?;
+    batch_from_value(value)
+}
+
+/// Read a batch from parsed JSON. serde quotes the values it rejects, and those
+/// can be document text, so errors only say where the problem is and, for a
+/// missing field, which field it is.
+pub fn batch_from_value(value: Value) -> Result<OpBatch, AutoError> {
     let bad_operation = value
         .get("operations")
         .and_then(Value::as_array)

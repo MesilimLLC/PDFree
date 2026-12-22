@@ -262,3 +262,13 @@ Deletes the form detection results that the desktop app cached for this user.
 They hold field names and labels from scanned documents, so clear them when that
 matters for privacy. Returns `directory`, `files` and `bytes`. If a file could
 not be deleted, `ok` is false and `result` still has the counts.
+
+## Serving MCP
+
+### `pdfree-cli mcp [--read-only] [--max-docs N] [--allow-...]`
+
+Serves the same operations to one MCP client over stdin and stdout until the
+client disconnects. It prints protocol messages instead of a report; only a
+rejected command line gets a report. `--allow-in-place-save`, `--allow-rename`,
+`--allow-signing` and `--allow-print` each add one sensitive tool and cannot be
+combined with `--read-only`.

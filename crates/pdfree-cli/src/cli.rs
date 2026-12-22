@@ -67,9 +67,8 @@ pub enum Command {
     Print(InputArgs),
     /// Delete cached form detection results from this user's cache folder
     ClearCache,
-    // MCP insertion point: `mcp` is added here by the MCP server plan
-    // (docs/superpowers/plans/2026-12-14-agent-mcp.md), which also turns on
-    // the `mcp` flag in `capabilities`.
+    /// Serve MCP over stdin and stdout until the client disconnects
+    Mcp(McpArgs),
 }
 
 #[derive(Debug, Args)]
@@ -264,6 +263,33 @@ pub struct SignArgs {
     /// PDF to create; it must not exist
     #[arg(long, value_name = "PDF")]
     pub output: PathBuf,
+}
+
+#[derive(Debug, Args)]
+pub struct McpArgs {
+    /// Offer only tools that create no files and change no document
+    #[arg(long, conflicts_with_all = [
+        "allow_in_place_save", "allow_rename", "allow_signing", "allow_print",
+    ])]
+    pub read_only: bool,
+    /// Offer pdfree_save, which replaces the opened PDF
+    #[arg(long)]
+    pub allow_in_place_save: bool,
+    /// Offer pdfree_rename, which moves the opened PDF
+    #[arg(long)]
+    pub allow_rename: bool,
+    /// Offer pdfree_sign
+    #[arg(long)]
+    pub allow_signing: bool,
+    /// Offer pdfree_print, which uses the default printer
+    #[arg(long)]
+    pub allow_print: bool,
+    /// Documents that can be open at once, from 1 to 16
+    #[arg(long, value_name = "N", default_value_t = 4,
+          value_parser = clap::value_parser!(u8).range(1..=16))]
+    pub max_docs: u8,
+    #[command(flatten)]
+    pub limits: LimitArgs,
 }
 
 /// Every command name, read from the command tree so it cannot drift.

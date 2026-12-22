@@ -8,6 +8,7 @@ mod cli;
 mod commands;
 mod guide;
 mod input;
+mod mcp;
 mod reporting;
 mod run;
 
