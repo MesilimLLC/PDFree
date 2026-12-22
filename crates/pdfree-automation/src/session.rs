@@ -140,7 +140,6 @@ pub(crate) struct SessionInner {
     pub generation: AtomicU64,
     pub operation: AtomicU64,
     pub search: AtomicU64,
-    pub timeout: Duration,
     /// Set for sessions whose caller reports and exits rather than waiting:
     /// the close must not synchronously join work that outlived its deadline.
     pub detached: AtomicBool,
@@ -201,6 +200,8 @@ impl Drop for SessionInner {
 #[derive(Clone)]
 pub struct AutomationSession {
     pub(crate) inner: Arc<SessionInner>,
+    /// Deadline for each engine operation started through this handle.
+    timeout: Duration,
 }
 
 impl std::fmt::Debug for AutomationSession {
@@ -299,10 +300,24 @@ impl AutomationSession {
                 generation: AtomicU64::new(generation),
                 operation: AtomicU64::new(1),
                 search: AtomicU64::new(1),
-                timeout: options.timeout,
                 detached: AtomicBool::new(false),
                 retained_save_lock: Mutex::new(None),
             }),
+            timeout: options.timeout,
+        })
+    }
+
+    /// The same session with a different deadline for the operations started
+    /// through the returned handle. A long-lived session needs this because
+    /// one OCR scan can take far longer than every other operation.
+    pub fn with_timeout(&self, timeout: Duration) -> Result<Self, AutoError> {
+        if timeout.is_zero() {
+            return Err(AutoError::invalid_input("timeout must be non-zero"));
+        }
+        deadline_after(timeout)?;
+        Ok(Self {
+            inner: Arc::clone(&self.inner),
+            timeout,
         })
     }
 
@@ -312,6 +327,17 @@ impl AutomationSession {
             .lock()
             .map(|state| state.revision)
             .unwrap_or(0)
+    }
+
+    /// Whether the document has edits that no save has written yet. It
+    /// matters beyond display: writing or moving a dirty document publishes
+    /// those edits, so policies that distinguish the two need to know.
+    pub fn is_dirty(&self) -> bool {
+        self.inner
+            .state
+            .lock()
+            .map(|state| state.dirty)
+            .unwrap_or(false)
     }
 
     pub fn path(&self) -> PathBuf {
@@ -425,7 +451,7 @@ impl AutomationSession {
     }
 
     pub(crate) fn deadline(&self) -> Result<Instant, AutoError> {
-        deadline_after(self.inner.timeout)
+        deadline_after(self.timeout)
     }
 
     /// Consume the remainder of an in-flight forms chunk after one of its

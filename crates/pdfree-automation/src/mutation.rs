@@ -690,6 +690,21 @@ impl AutomationSession {
     }
 
     pub fn rename(&self, name: &str) -> Result<OutputResult, AutoError> {
+        self.rename_impl(name, false)
+    }
+
+    /// Rename the document, failing while it still has unsaved edits. The
+    /// dirty check runs under the same request lock that serializes every
+    /// mutation, immediately before dispatch: a concurrent `apply_ops` either
+    /// completed first (and the edit is visible here) or queues behind this
+    /// rename. Checking before taking the lock — as callers otherwise must —
+    /// leaves a window where an in-flight edit lands after the check and is
+    /// published by the rename unnoticed.
+    pub fn rename_if_clean(&self, name: &str) -> Result<OutputResult, AutoError> {
+        self.rename_impl(name, true)
+    }
+
+    fn rename_impl(&self, name: &str, require_clean: bool) -> Result<OutputResult, AutoError> {
         let valid_name = validate_pdf_name(name).map_err(AutoError::invalid_input)?;
         let _request = self.lock_request()?;
         self.ensure_active()?;
@@ -699,6 +714,17 @@ impl AutomationSession {
         // be erased silently, and no other writer may slip between the check
         // and the publication. The lock discipline matches save() — held
         // across the operation, retained only when the outcome is unknown.
+        // The dirty check is session-internal state, serialized by the
+        // request lock alone — running it before lock acquisition keeps a
+        // refusal from waiting on (or creating) the interprocess lock at all.
+        if require_clean {
+            let state = self.lock_state()?;
+            if state.dirty {
+                return Err(AutoError::invalid_input(
+                    "the document has unsaved edits; save or discard them before renaming",
+                ));
+            }
+        }
         let saving = SaveLock::acquire(&self.path(), self.deadline()?, &self.inner.cancelled)?;
         let revision = {
             let state = self.lock_state()?;

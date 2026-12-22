@@ -113,7 +113,7 @@ pub fn absolute(path: &Path) -> Result<PathBuf, AutoError> {
     Ok(resolved)
 }
 
-pub fn has_extension(path: &Path, allowed: &[&str]) -> bool {
+fn has_extension(path: &Path, allowed: &[&str]) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| {
@@ -121,6 +121,23 @@ pub fn has_extension(path: &Path, allowed: &[&str]) -> bool {
                 .iter()
                 .any(|allowed| extension.eq_ignore_ascii_case(allowed))
         })
+}
+
+/// Check a signing certificate as far as possible without its password.
+pub fn certificate_file(path: &Path) -> Result<PathBuf, AutoError> {
+    let certificate = absolute(path)?;
+    if !has_extension(&certificate, &["p12", "pfx"]) {
+        return Err(AutoError::invalid_input(
+            "the certificate must be a PKCS#12 file with the .p12 or .pfx extension",
+        ));
+    }
+    if !certificate.is_file() {
+        return Err(AutoError::invalid_input(format!(
+            "certificate {} is unavailable",
+            certificate.display()
+        )));
+    }
+    Ok(certificate)
 }
 
 /// Parse a page range against the open document. `parse_pages` returns
@@ -158,21 +175,25 @@ pub fn load_ops(source: &Path, stdin: &mut impl Read) -> Result<OpBatch, AutoErr
     batch
         .validate()
         .map_err(|error| AutoError::invalid_input(error.to_string()))?;
-    for operation in &mut batch.operations {
-        match operation {
-            EditOp::InsertPdf { paths, .. } | EditOp::MergePdf { paths } => {
-                for path in paths {
-                    *path = absolute(&base.join(&*path))?;
-                }
-            }
+    for path in batch_paths(&mut batch) {
+        *path = absolute(&base.join(&*path))?;
+    }
+    Ok(batch)
+}
+
+/// Every file that a batch reads.
+pub fn batch_paths(batch: &mut OpBatch) -> impl Iterator<Item = &mut PathBuf> {
+    batch
+        .operations
+        .iter_mut()
+        .flat_map(|operation| match operation {
+            EditOp::InsertPdf { paths, .. } | EditOp::MergePdf { paths } => paths.iter_mut(),
             EditOp::PlaceVisualSignature {
                 mark: SignatureMarkWire::ImagePath { path },
                 ..
-            } => *path = absolute(&base.join(&*path))?,
-            _ => {}
-        }
-    }
-    Ok(batch)
+            } => std::slice::from_mut(path).iter_mut(),
+            _ => Default::default(),
+        })
 }
 
 fn read_ops(reader: &mut impl Read) -> Result<Vec<u8>, AutoError> {
@@ -191,9 +212,7 @@ fn read_ops(reader: &mut impl Read) -> Result<Vec<u8>, AutoError> {
     Ok(bytes)
 }
 
-/// Parse exactly one batch. serde quotes the values it rejects, and those can
-/// be document text, so errors only say where the problem is and, for a
-/// missing field, which field it is.
+/// Parse exactly one batch.
 fn parse_ops(bytes: &[u8]) -> Result<OpBatch, AutoError> {
     // Windows editors and PowerShell often add a byte order mark.
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
@@ -208,6 +227,20 @@ fn parse_ops(bytes: &[u8]) -> Result<OpBatch, AutoError> {
             error.column()
         ))
     })?;
+    // `Value` keeps only the last of two equal keys. A batch that parses here
+    // but not above therefore contained a duplicate, and accepting it would
+    // drop one of the two silently; a batch that fails here carries the
+    // detailed reason.
+    batch_from_value(value)?;
+    Err(AutoError::invalid_input(
+        "the operations JSON contains the same key twice in one object",
+    ))
+}
+
+/// Read a batch from parsed JSON. serde quotes the values it rejects, and those
+/// can be document text, so errors only say where the problem is and, for a
+/// missing field, which field it is.
+pub fn batch_from_value(value: Value) -> Result<OpBatch, AutoError> {
     let bad_operation = value
         .get("operations")
         .and_then(Value::as_array)
@@ -224,13 +257,10 @@ fn parse_ops(bytes: &[u8]) -> Result<OpBatch, AutoError> {
     let (place, error) = match bad_operation {
         Some(problem) => problem,
         None => match serde_json::from_value(value) {
-            // `Value` keeps the last of two equal keys; the typed parse above
-            // refused them, so no operation is dropped silently.
-            Ok(OpBatch { .. }) => {
-                return Err(AutoError::invalid_input(
-                    "the operations JSON contains the same key twice in one object",
-                ));
-            }
+            // Tool arguments arrive as values rather than text, so there is
+            // no earlier typed parse to disagree with this one: a batch that
+            // matches the schema is a success here.
+            Ok(batch) => return Ok(batch),
             Err(error) => ("the operations document".to_owned(), error),
         },
     };
@@ -271,6 +301,20 @@ mod tests {
         assert!(parse_ops(format!("\u{feff}{batch}").as_bytes()).is_ok());
         let error = parse_ops(format!("{batch}{batch}").as_bytes()).unwrap_err();
         assert_eq!(error.code, "invalid_input");
+    }
+
+    #[test]
+    fn a_valid_batch_parses_from_tool_arguments() {
+        // The MCP server hands over parsed JSON, so this path is the only
+        // parse a tool call ever gets. It must accept what the file path
+        // accepts — a regression here rejects every batch with the duplicate
+        // key error, because only that path knows why the two parses differ.
+        let value: Value = serde_json::from_str(
+            r#"{"schema_version":1,"operations":[{"type":"undo"},{"type":"redo"}]}"#,
+        )
+        .unwrap();
+        let batch = batch_from_value(value).unwrap();
+        assert_eq!(batch.operations.len(), 2);
     }
 
     #[test]
