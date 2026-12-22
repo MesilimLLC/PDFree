@@ -66,7 +66,7 @@ A small JSON-RPC interface that reads the window's state and drives it without s
 | `--agent-ipc=full` | Also every other action |
 | `PDFREE_AGENT_IPC` | `read`, `control` or `full`; the command-line option wins |
 | `PDFREE_AGENT_SOCKET` | Socket name; letters, digits, `.`, `-` and `_`, at most 100 |
-| `PDFREE_AGENT_TOKEN` | Token to require, at least 16 characters |
+| `PDFREE_AGENT_TOKEN` | Token to require, 16 to 1024 characters |
 
 An unknown mode stops PDFree before a window appears. If the socket or token cannot be set up, PDFree says why on standard error and starts without IPC.
 
@@ -96,7 +96,7 @@ JSON-RPC 2.0, one object per line, at most 64 KiB per line. No batches. Up to ei
 | `gui.search` | `query`: at most 512 bytes | `control` |
 | `gui.invoke_action` | `action`: a name from `gui.capabilities` | `control`; `full` for `full_only` actions |
 
-A successful request answers `{"accepted":true,"state":{...}}`. **Accepted does not mean finished.** Opening, searching and saving continue in the background, and some actions only show a question or a native file dialog. Check `gui.state` until it shows what you expect. Native dialogs cannot be operated through IPC.
+What `result` holds depends on the method. `gui.state` returns the state itself; `system.hello` and `gui.capabilities` return their own details. `gui.open`, `gui.navigate`, `gui.search` and `gui.invoke_action` return `{"accepted":true,"state":{...}}`. **Accepted does not mean finished.** Opening, searching and saving continue in the background, and some actions only show a question or a native file dialog. Check `gui.state` until it shows what you expect. Native dialogs cannot be operated through IPC.
 
 | Code | Meaning |
 |---|---|
@@ -111,7 +111,7 @@ A successful request answers `{"accepted":true,"state":{...}}`. **Accepted does 
 
 ### Which actions are safe
 
-`gui.capabilities` lists every action the mode allows, with its risk: `safe` or `full_only`. Safe actions change only what is shown, or cancel something: page movement, zoom, view mode, panels, find, help, and closing or cancelling dialogs. Everything that can change a document, a file or a setting, print, or open a native dialog is `full_only`, including `save`, `print`, `undo`, `open`, `close-document`, `pending-discard` and `motion-settings`. `form-next`, `form-previous`, `form-first` and `form-close` are `full_only` too, because they apply a typed field value.
+`gui.capabilities` lists every action the mode allows, with its risk: `safe` or `full_only`. Safe actions change only what is shown, or cancel something: page movement, zoom, view mode, most panels, find, help, and closing or cancelling dialogs. `thumbnails` and `bookmarks` are `full_only` because PDFree saves those choices. Everything that can change a document, a file or a setting, print, or open a native dialog is `full_only`, including `save`, `print`, `undo`, `open`, `close-document`, `pending-discard` and `motion-settings`. `form-next`, `form-previous`, `form-first` and `form-close` are `full_only` too, because they apply a typed field value. While the motion settings panel is open, invoking `motion-settings` again closes it.
 
 In `control` mode, requests that would apply an unfinished field edit are refused. `password-cancel` is refused unless a password is being asked for. `full` mode does not skip the window's own questions, such as the one about unsaved changes.
 

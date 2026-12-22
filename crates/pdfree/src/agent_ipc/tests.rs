@@ -6,7 +6,7 @@ use super::{
         FrameDecision, GuiControl, GuiError, IpcMethod, IpcMode, IpcSession, ValidatedRequest,
         handle_frame, validate_frame,
     },
-    server::{GuiIpcJob, JobClaim, start},
+    server::{GuiIpcJob, JobClaim, send_line, start},
     state::GuiStateSnapshot,
     ui_bridge::{drain_ipc_jobs, snapshot},
 };
@@ -116,6 +116,8 @@ fn actions_that_change_things_are_not_safe() {
         "form-next",
         "form-close",
         "motion-settings",
+        "thumbnails",
+        "bookmarks",
         "clear-recents",
         "confirm-delete-pages",
     ] {
@@ -327,6 +329,13 @@ fn the_socket_authenticates_dispatches_and_survives_bad_frames() {
     let _ = flood.get_mut().write_all(&vec![b'x'; 70 * 1024]);
     assert_eq!(receive(&mut flood), None);
 
+    // A reply larger than the pipe's buffer still arrives whole.
+    let large = "x".repeat(200 * 1024);
+    send(&mut client, &request(3, "gui.state", json!({})));
+    let job = queue.recv_timeout(Duration::from_secs(10)).unwrap();
+    job.respond.send(large.clone()).unwrap();
+    assert_eq!(receive(&mut client).unwrap().trim_end(), large);
+
     let mut next = connect(&name);
     send(&mut next, &hello(TOKEN));
     assert!(receive(&mut next).is_some(), "the server still listens");
@@ -453,4 +462,26 @@ fn password_cancel_is_refused_when_no_password_is_asked_for() {
     let next = queue_job(&queue, IpcMode::Control, IpcMethod::State);
     drain_ipc_jobs(&window.ui, &window.state, &receiver);
     assert!(next.try_recv().is_ok());
+}
+
+#[test]
+fn a_client_that_stops_reading_does_not_hold_a_write() {
+    use interprocess::local_socket::{ListenerOptions, traits::Listener as _};
+    use std::sync::atomic::AtomicBool;
+    let name = format!("pdfree-test-stall-{}", std::process::id());
+    let listener = ListenerOptions::new()
+        .name(name.as_str().to_ns_name::<GenericNamespaced>().unwrap())
+        .create_sync()
+        .unwrap();
+    let _client = connect(&name);
+    let mut stream = listener.accept().unwrap();
+    #[cfg(windows)]
+    stream.set_nonblocking(true).unwrap();
+    #[cfg(unix)]
+    stream
+        .set_send_timeout(Some(Duration::from_millis(20)))
+        .unwrap();
+    // Already stopping, so the first full buffer ends the write.
+    let stop = AtomicBool::new(true);
+    assert!(!send_line(&mut stream, &"x".repeat(4 * 1024 * 1024), &stop));
 }

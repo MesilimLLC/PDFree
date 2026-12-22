@@ -95,12 +95,14 @@ impl State {
             false
         }
     }
-    pub fn request_open(&mut self, ui: &AppWindow, path: PathBuf) {
+    /// Returns false when nothing was opened and nothing will be.
+    pub fn request_open(&mut self, ui: &AppWindow, path: PathBuf) -> bool {
         if self.form_before_open(ui, &path) {
-            return;
+            // An accepted edit is being saved, and the open follows it.
+            return ui.get_file_busy();
         }
         if self.edit_blocked(ui) {
-            return;
+            return false;
         }
         if self.editor.dirty {
             self.prepare_pending(ui);
@@ -111,6 +113,7 @@ impl State {
         } else {
             self.open(ui, path);
         }
+        true
     }
     pub fn request_close(&mut self, ui: &AppWindow) -> bool {
         self.request_close_kind(ui, false)

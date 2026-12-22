@@ -59,7 +59,7 @@ static ACTIONS: &[ActionSpec] = &[
     full("annotate-note", "Start placing a sticky note"),
     safe("annotation-list", "Show the annotations on this page"),
     full("blank-page", "Insert a blank page"),
-    safe("bookmarks", "Show or hide the bookmarks panel"),
+    full("bookmarks", "Show or hide the bookmarks panel"),
     safe(
         "cancel-delete-pages",
         "Dismiss the delete-pages confirmation",
@@ -230,7 +230,7 @@ static ACTIONS: &[ActionSpec] = &[
         "Import a signature image through a native dialog",
     ),
     full("split-pdf", "Split the PDF through a native dialog"),
-    safe("thumbnails", "Show or hide page thumbnails"),
+    full("thumbnails", "Show or hide page thumbnails"),
     full("toggle-recents", "Turn the recent files list on or off"),
     full("undo", "Undo the last edit"),
     safe("up", "Scroll up"),

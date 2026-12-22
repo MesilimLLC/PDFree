@@ -693,7 +693,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     DialogResult::SignatureImage { document, path } => {
                         state.signature_image_result(&ui, document, path)
                     }
-                    DialogResult::Open(Some(path)) => state.request_open(&ui, path),
+                    DialogResult::Open(Some(path)) => {
+                        state.request_open(&ui, path);
+                    }
                     DialogResult::Open(None) => {}
                     DialogResult::Save { document, path } => {
                         state.save_dialog_result(&ui, document, path);

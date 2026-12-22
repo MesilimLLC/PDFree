@@ -7,6 +7,8 @@ const TOKEN_FILE: &str = "agent-token";
 const TOKEN_BYTES: usize = 32;
 /// The socket answers guesses quickly, so a very short token is not a secret.
 const MIN_TOKEN_CHARS: usize = 16;
+/// The token travels in one request line, which has a size limit.
+const MAX_TOKEN_CHARS: usize = 1024;
 
 /// Use the environment's token, or the stored one, creating it if needed.
 pub fn load_or_create_token(
@@ -14,9 +16,11 @@ pub fn load_or_create_token(
     env_value: Option<&str>,
 ) -> Result<String, String> {
     if let Some(token) = env_value.filter(|token| !token.is_empty()) {
-        if token.chars().count() < MIN_TOKEN_CHARS || token.chars().any(char::is_control) {
+        if !(MIN_TOKEN_CHARS..=MAX_TOKEN_CHARS).contains(&token.chars().count())
+            || token.chars().any(char::is_control)
+        {
             return Err(format!(
-                "PDFREE_AGENT_TOKEN must have at least {MIN_TOKEN_CHARS} characters and no control characters."
+                "PDFREE_AGENT_TOKEN must have {MIN_TOKEN_CHARS} to {MAX_TOKEN_CHARS} characters and no control characters."
             ));
         }
         return Ok(token.into());
@@ -29,6 +33,26 @@ pub fn load_or_create_token(
     fs::create_dir_all(directory)
         .map_err(|error| format!("Could not create the settings folder ({}).", error.kind()))?;
     let token = generate_token()?;
+    // Another PDFree window must never see a half-written token, so write it
+    // under a private name and then give it the real one.
+    let draft = directory.join(format!("{TOKEN_FILE}.{}", &generate_token()?[..16]));
+    let published = write_private(&draft, &token).and_then(|()| fs::hard_link(&draft, &path));
+    let _ = fs::remove_file(&draft);
+    match published {
+        Ok(()) => Ok(token),
+        // Another window published first. Use that one.
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            read_token(&path)?.ok_or_else(|| "The agent token file is missing.".into())
+        }
+        Err(error) => Err(format!(
+            "Could not create the agent token file ({}).",
+            error.kind()
+        )),
+    }
+}
+
+/// Create a new file that only this user can read, holding the whole token.
+fn write_private(path: &Path, token: &str) -> std::io::Result<()> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -36,32 +60,9 @@ pub fn load_or_create_token(
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut file = match options.open(&path) {
-        Ok(file) => file,
-        // Another PDFree window created it first. Use that one.
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            return read_token(&path)?.ok_or_else(|| "The agent token file is missing.".into());
-        }
-        Err(error) => {
-            return Err(format!(
-                "Could not create the agent token file ({}).",
-                error.kind()
-            ));
-        }
-    };
-    if let Err(error) = file
-        .write_all(token.as_bytes())
-        .and_then(|()| file.sync_all())
-    {
-        drop(file);
-        // This run created the file, and it is not usable.
-        let _ = fs::remove_file(&path);
-        return Err(format!(
-            "Could not write the agent token file ({}).",
-            error.kind()
-        ));
-    }
-    Ok(token)
+    let mut file = options.open(path)?;
+    file.write_all(token.as_bytes())?;
+    file.sync_all()
 }
 
 /// `None` when there is no file. A file that is not a token is an error, so it

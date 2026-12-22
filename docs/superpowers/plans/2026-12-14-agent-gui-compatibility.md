@@ -719,3 +719,4 @@ git commit -m "test: add GUI agent validation workflow"
 - Task 7: the CLI branch owns `docs/agent/README.md` and Linux packaging of `docs/agent`, so neither is touched here; `package.ps1` already copies `docs`.
 - Merge with `main`: `main` reworded several controls; its wording was kept and the identifiers re-applied. `navigate` and `search` are also refused in `control` mode while a field edit is unapplied, because leaving the editor applies it.
 - Found, not fixed here: the Windows debug build overflows its stack at startup, on `main` as well as on this branch.
+- Review: `thumbnails` and `bookmarks` are `full_only`. The Task 3 list calls them safe, but they change saved settings, which the global constraint keeps out of `control` mode.

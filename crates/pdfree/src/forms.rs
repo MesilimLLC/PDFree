@@ -41,6 +41,22 @@ pub(crate) fn requestable_form_pages(
         .collect()
 }
 
+/// The form a typed date or number takes before it is written to the PDF.
+fn normalized_value(spec: &FieldSpec, typed: &str) -> Result<String, String> {
+    // Dates typed in a common variant format are corrected to the field's
+    // format, and numbers with grouping, a comma decimal or a currency symbol
+    // return to the canonical form.
+    Ok(match spec.kind {
+        FieldKind::Date => {
+            viewer_core::normalize_date(typed, &spec.date_format).unwrap_or_else(|| typed.into())
+        }
+        FieldKind::Number => {
+            viewer_core::normalize_number_value(typed, &spec.number_format, spec.decimals)?
+        }
+        _ => typed.into(),
+    })
+}
+
 /// Actions that continue review navigation. They must wait for the target
 /// page records, or they can skip the page and advance the queue.
 fn waits_for_navigation_page(action: &str) -> bool {
@@ -2945,7 +2961,12 @@ impl State {
     /// would write to the document.
     pub fn form_draft_pending(&self, ui: &AppWindow) -> bool {
         self.selected_form().is_some_and(|f| {
-            f.editable && f.spec.kind.is_text() && f.value.text() != ui.get_form_value().as_str()
+            let typed = ui.get_form_value();
+            // A value that cannot be normalized is still an unapplied edit.
+            f.editable
+                && f.spec.kind.is_text()
+                && f.value.text() != typed.as_str()
+                && normalized_value(&f.spec, &typed).map_or(true, |value| f.value.text() != value)
         })
     }
     fn form_commit(&mut self, ui: &AppWindow) -> bool {
@@ -2958,31 +2979,14 @@ impl State {
         if ui.get_file_busy() {
             return true;
         }
-        // Dates typed in a common variant format are corrected to the
-        // field's format as the field loses focus.
-        if f.spec.kind == FieldKind::Date
-            && let Some(normalized) =
-                viewer_core::normalize_date(ui.get_form_value().as_str(), &f.spec.date_format)
-            && normalized != ui.get_form_value().as_str()
-        {
-            ui.set_form_value(normalized.into());
-        }
-        // Numbers shown with local grouping, a comma decimal or a currency
-        // symbol return to the canonical form before they reach the PDF.
-        if f.spec.kind == FieldKind::Number {
-            let normalized = match viewer_core::normalize_number_value(
-                ui.get_form_value().as_str(),
-                &f.spec.number_format,
-                f.spec.decimals,
-            ) {
-                Ok(normalized) => normalized,
-                Err(error) => {
-                    self.form_error(ui, error);
-                    return true;
-                }
-            };
-            if normalized != ui.get_form_value().as_str() {
+        match normalized_value(&f.spec, &ui.get_form_value()) {
+            Ok(normalized) if normalized != ui.get_form_value().as_str() => {
                 ui.set_form_value(normalized.into());
+            }
+            Ok(_) => {}
+            Err(error) => {
+                self.form_error(ui, error);
+                return true;
             }
         }
         let value = FormValue::Text(ui.get_form_value().to_string());

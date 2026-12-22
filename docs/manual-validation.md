@@ -142,7 +142,7 @@ The tests use a software window, so no display server is needed. `fontconfig` an
 
 ## Live window access for agents
 
-Run `scripts/validate-agent-gui.ps1` (Windows) or `scripts/validate-agent-gui.sh` (Linux). Each starts PDFree with `--agent-ipc=read` and `SLINT_MCP_PORT`, reads the window's state over the socket, and waits while you check:
+Run `scripts/validate-agent-gui.ps1` (Windows) or `scripts/validate-agent-gui.sh` (Linux). Each starts PDFree with `--agent-ipc=read` and `SLINT_MCP_PORT`, reads the window's state over the socket, and waits while you check the first two points below and the last one. The two about modes need your own IPC client, following [the protocol](agent/gui.md): the scripts only read, in `read` mode.
 
 - The Slint MCP element tree contains source IDs.
 - An operating system accessibility inspector shows readable names for controls.

@@ -26,6 +26,10 @@ use std::{
 /// Connections served at once. More are closed as they arrive.
 const MAX_CONNECTIONS: usize = 8;
 /// How often waiting threads look at the stop flag.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+const WRITE_POLL: Duration = Duration::from_millis(2);
+/// The buffer size `interprocess` asks Windows for.
+const WRITE_CHUNK: usize = 512;
 const POLL: Duration = Duration::from_millis(20);
 /// Time a new connection has to authenticate.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -179,8 +183,8 @@ fn serve(mut stream: Stream, config: &AgentIpcConfig, jobs: &Sender<GuiIpcJob>, 
                 return;
             }
         }
-        if pending.len() > MAX_FRAME_BYTES {
-            refuse_frame(&mut stream, &session, &oversized_frame());
+        if pending.len() > MAX_FRAME_BYTES + usize::from(pending.ends_with(b"\r")) {
+            refuse_frame(&mut stream, &session, &oversized_frame(), stop);
             return;
         }
         if stop.load(Ordering::Acquire)
@@ -205,17 +209,17 @@ fn answer(
     stop: &AtomicBool,
 ) -> bool {
     if line.len() > MAX_FRAME_BYTES {
-        refuse_frame(stream, session, &oversized_frame());
+        refuse_frame(stream, session, &oversized_frame(), stop);
         return false;
     }
     let Ok(line) = std::str::from_utf8(line) else {
-        refuse_frame(stream, session, &invalid_utf8());
+        refuse_frame(stream, session, &invalid_utf8(), stop);
         return false;
     };
     match validate_frame(line, session) {
-        FrameDecision::Respond(response) => send_line(stream, &response),
+        FrameDecision::Respond(response) => send_line(stream, &response, stop),
         FrameDecision::RespondAndClose(response) => {
-            send_line(stream, &response);
+            send_line(stream, &response, stop);
             false
         }
         FrameDecision::Close => false,
@@ -233,7 +237,7 @@ fn answer(
                 return false;
             }
             match wait_for_window(&response, &claim, id.as_ref(), stop) {
-                Answer::Send(response) => send_line(stream, &response),
+                Answer::Send(response) => send_line(stream, &response, stop),
                 Answer::Nothing => true,
                 Answer::Stop => false,
             }
@@ -262,6 +266,7 @@ fn wait_for_window(
             Err(RecvTimeoutError::Timeout) => {}
         }
         if stop.load(Ordering::Acquire) {
+            claim.abandon();
             return Answer::Stop;
         }
         // If the window has already started, its real answer is on the way.
@@ -274,23 +279,64 @@ fn wait_for_window(
 }
 
 /// Explain a bad frame to a client that proved itself. Others are just closed.
-fn refuse_frame(stream: &mut Stream, session: &IpcSession, response: &str) {
+fn refuse_frame(stream: &mut Stream, session: &IpcSession, response: &str, stop: &AtomicBool) {
     if session.authenticated() {
-        send_line(stream, response);
+        send_line(stream, response, stop);
     }
 }
 
-fn send_line(stream: &mut Stream, response: &str) -> bool {
+/// Send one line. A client that stops reading must not keep its thread and its
+/// connection slot, so this gives up after a while or when the server stops.
+pub(super) fn send_line(stream: &mut Stream, response: &str, stop: &AtomicBool) -> bool {
     let mut line = Vec::with_capacity(response.len() + 1);
     line.extend_from_slice(response.as_bytes());
     line.push(b'\n');
-    stream.write_all(&line).is_ok()
+    let started = Instant::now();
+    let mut rest = line.as_slice();
+    while !rest.is_empty() {
+        // Windows takes nothing from a non-blocking write that does not fit,
+        // so offer no more than the pipe's buffer holds.
+        match stream.write(&rest[..rest.len().min(WRITE_CHUNK)]) {
+            Ok(0) => std::thread::sleep(WRITE_POLL),
+            Ok(count) => {
+                rest = &rest[count..];
+                continue;
+            }
+            Err(error) if retry(&error) => {}
+            Err(_) => break,
+        }
+        if stop.load(Ordering::Acquire) || started.elapsed() >= WRITE_TIMEOUT {
+            break;
+        }
+    }
+    if rest.is_empty() {
+        true
+    } else {
+        discard_unsent(stream);
+        false
+    }
 }
+
+fn retry(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{Interrupted, TimedOut, WouldBlock};
+    matches!(error.kind(), WouldBlock | TimedOut | Interrupted)
+}
+
+/// Closing a pipe with unread data normally waits in the background for the
+/// client to read it. This client has had its chance.
+#[cfg(windows)]
+fn discard_unsent(stream: &Stream) {
+    let Stream::NamedPipe(pipe) = stream;
+    pipe.inner().assume_flushed();
+}
+
+#[cfg(unix)]
+fn discard_unsent(_: &Stream) {}
 
 #[cfg(unix)]
 fn prepare_stream(stream: &Stream) -> std::io::Result<()> {
     stream.set_recv_timeout(Some(POLL))?;
-    stream.set_send_timeout(Some(HELLO_TIMEOUT))
+    stream.set_send_timeout(Some(POLL))
 }
 
 /// Read what has arrived. `None` means nothing has yet, and 0 means the client
@@ -305,9 +351,10 @@ fn read_some(stream: &mut Stream, buffer: &mut [u8]) -> std::io::Result<Option<u
     }
 }
 
+/// Named pipes have no timeouts. Non-blocking mode is what lets a write give up.
 #[cfg(windows)]
-fn prepare_stream(_: &Stream) -> std::io::Result<()> {
-    Ok(())
+fn prepare_stream(stream: &Stream) -> std::io::Result<()> {
+    stream.set_nonblocking(true)
 }
 
 /// Read what has arrived. `None` means nothing has yet, and 0 means the client

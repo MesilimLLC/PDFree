@@ -52,8 +52,13 @@ impl GuiControl for UiGuiControl<'_> {
         }
         self.keep_field_draft()?;
         // Unsaved changes still get the window's own question.
-        self.state.borrow_mut().request_open(self.ui, path);
-        Ok(())
+        if self.state.borrow_mut().request_open(self.ui, path) {
+            Ok(())
+        } else {
+            Err(GuiError::Unavailable(
+                "The window did not open the file. Check the selected form field and gui.state.",
+            ))
+        }
     }
 
     fn navigate(&mut self, page: usize) -> Result<(), GuiError> {
@@ -109,6 +114,11 @@ impl GuiControl for UiGuiControl<'_> {
         // changes without asking.
         if action == "password-cancel" && !self.ui.get_password_required() {
             return Err(GuiError::Unavailable("No password is being asked for."));
+        }
+        // The action that shows this panel also closes it for an agent.
+        if action == "motion-settings" && self.ui.get_motion_settings_visible() {
+            self.ui.invoke_dismiss_help();
+            return Ok(());
         }
         // The window ignores these silently, so say so instead.
         if self.ui.get_motion_settings_visible()
