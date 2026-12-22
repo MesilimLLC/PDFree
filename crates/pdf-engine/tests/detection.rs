@@ -854,3 +854,68 @@ fn disk_cache_reuses_pages_across_sessions_and_clear_removes_them() {
     drop(third);
     remove_temp_pdf(path);
 }
+
+#[test]
+fn detection_preview_installs_nothing_and_emits_no_change() {
+    let path = sample(true);
+    let _path = TempPdf(path.clone());
+    let e = Engine::spawn(1);
+    e.open(1, 1, path.clone());
+    loop {
+        if matches!(
+            e.events.recv_timeout(Duration::from_secs(20)).unwrap(),
+            Event::Opened { .. }
+        ) {
+            break;
+        }
+    }
+    assert!(e.detect_fields_with_mode(
+        1,
+        0,
+        1,
+        2,
+        pdf_engine::DetectionRequest {
+            pages: vec![0],
+            language: "eng".into(),
+            install: false,
+        }
+    ));
+    let mut saw_candidates = false;
+    let count = loop {
+        match e.events.recv_timeout(Duration::from_secs(60)).unwrap() {
+            Event::DetectionCandidates {
+                operation: 1,
+                candidates,
+                ..
+            } => {
+                saw_candidates = true;
+                assert!(
+                    !candidates.is_empty(),
+                    "preview still reports the candidates it found"
+                );
+            }
+            Event::Changed { .. } => {
+                panic!("preview mode must never install fields or emit a change")
+            }
+            Event::DetectionDone { count, .. } => break count,
+            Event::FileError { message, .. } => panic!("{message}"),
+            _ => {}
+        }
+    };
+    assert!(saw_candidates);
+    assert_eq!(count, 2, "preview finds both fields without installing");
+
+    // Nothing was installed: the forms query stays empty at revision 0.
+    e.form_pages(1, 0, vec![0]);
+    loop {
+        match e.events.recv_timeout(Duration::from_secs(20)).unwrap() {
+            Event::Forms { fields, .. } => {
+                assert!(fields.is_empty(), "preview leaked fields: {fields:?}");
+                break;
+            }
+            Event::ReaderError { message, .. } => panic!("{message}"),
+            _ => {}
+        }
+    }
+    drop(e);
+}

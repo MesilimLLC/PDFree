@@ -184,6 +184,67 @@ fn highlight_options_are_available_and_keyboard_usable_at_narrow_width() {
     assert!(!ui.get_highlight_options_visible());
 
     ui.invoke_toggle_highlight_options();
+    press_key(&ui, Key::RightArrow.into());
+    press_key(&ui, Key::Return.into());
+    assert_eq!(
+        ui.get_highlight_color(),
+        2,
+        "reopening options must start focus on the selected green swatch"
+    );
+    assert!(!ui.get_highlight_options_visible());
+
+    ui.set_highlight_color(0);
+    ui.set_highlight_opacity(1);
+    ui.invoke_toggle_highlight_options();
+    press_key(&ui, Key::DownArrow.into());
+    press_key(&ui, Key::Return.into());
+    assert_eq!(
+        ui.get_highlight_opacity(),
+        0,
+        "Down on yellow must move to the opacity choice below it"
+    );
+    assert_eq!(ui.get_highlight_color(), 0);
+    assert!(!ui.get_highlight_options_visible());
+
+    ui.invoke_toggle_highlight_options();
+    press_key(&ui, Key::UpArrow.into());
+    press_key(&ui, Key::Return.into());
+    assert_eq!(
+        ui.get_highlight_color(),
+        0,
+        "Up from 25% must return to yellow in the same column"
+    );
+    assert_eq!(ui.get_highlight_opacity(), 0);
+    assert!(!ui.get_highlight_options_visible());
+
+    ui.set_highlight_color(2);
+    ui.set_highlight_opacity(1);
+    ui.invoke_toggle_highlight_options();
+    press_key(&ui, Key::DownArrow.into());
+    press_key(&ui, Key::Return.into());
+    assert_eq!(
+        ui.get_highlight_opacity(),
+        2,
+        "Down on blue must preserve its column and land on 60% opacity"
+    );
+    assert_eq!(ui.get_highlight_color(), 2);
+    assert!(!ui.get_highlight_options_visible());
+
+    ui.set_highlight_color(3);
+    ui.set_highlight_opacity(3);
+    ui.invoke_toggle_highlight_options();
+    press_key(&ui, Key::UpArrow.into());
+    press_key(&ui, Key::RightArrow.into());
+    press_key(&ui, Key::Return.into());
+    assert_eq!(
+        ui.get_highlight_color(),
+        0,
+        "Right on pink must wrap within the color row"
+    );
+    assert_eq!(ui.get_highlight_opacity(), 3);
+    assert!(!ui.get_highlight_options_visible());
+
+    ui.invoke_toggle_highlight_options();
     ElementHandle::find_by_accessible_label(&ui, "Highlight opacity 60%")
         .next()
         .expect("the opacity choices must be accessible")
@@ -191,10 +252,70 @@ fn highlight_options_are_available_and_keyboard_usable_at_narrow_width() {
     assert_eq!(ui.get_highlight_opacity(), 2);
     assert!(!ui.get_highlight_options_visible());
 
+    ui.set_highlight_color(3);
     ui.invoke_toggle_highlight_options();
-    state.borrow_mut().action(&ui, "find");
+    press_key(&ui, Key::RightArrow.into());
+    press_key(&ui, Key::Return.into());
+    assert_eq!(
+        ui.get_highlight_opacity(),
+        3,
+        "reopening after an opacity choice must restore focus to the opacity row"
+    );
+    assert_eq!(
+        ui.get_highlight_color(),
+        3,
+        "keyboard input after reopening must not activate the selected color instead"
+    );
+    assert!(!ui.get_highlight_options_visible());
+
+    ui.invoke_toggle_highlight_options();
+    press_key(&ui, Key::Tab.into());
+    assert!(
+        !ui.get_highlight_options_visible(),
+        "Tab must leave the popover instead of trapping keyboard focus"
+    );
+
+    ui.invoke_toggle_highlight_options();
+    press_key(&ui, Key::Backtab.into());
+    assert!(
+        !ui.get_highlight_options_visible(),
+        "Shift+Tab must leave the popover instead of trapping keyboard focus"
+    );
+
+    ui.invoke_toggle_highlight_options();
+    state.borrow_mut().open(&ui, fixture("blank.pdf"));
+    assert!(!ui.get_highlight_options_visible());
+    wait(&mut state.borrow_mut(), &ui, |_, ui| ui.get_ready());
+
+    ui.invoke_toggle_highlight_options();
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Control.into(),
+    });
+    press_key(&ui, "f".into());
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
     assert!(!ui.get_highlight_options_visible());
     assert!(ui.get_search_visible());
+}
+
+#[test]
+fn highlight_options_keep_keyboard_focus_after_a_form_blur_commit() {
+    let (_window, ui, state) = browser_three_field_form(false);
+    wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
+    select_browser_row(&state, &ui, "full_name");
+    ui.set_form_value("Ada".into());
+    ui.invoke_toggle_highlight_options();
+    assert!(ui.get_highlight_options_visible());
+
+    ui.set_form_blur(ui.get_form_blur() + 1);
+    wait(&mut state.borrow_mut(), &ui, |_, ui| !ui.get_file_busy());
+    assert!(ui.get_highlight_options_visible());
+
+    press_key(&ui, Key::RightArrow.into());
+    press_key(&ui, Key::Return.into());
+    assert_eq!(ui.get_highlight_color(), 1);
+    assert!(!ui.get_highlight_options_visible());
 }
 
 #[test]
@@ -1757,9 +1878,9 @@ fn detect_fields_on_flat_printed_form_are_shown_and_fillable() {
     let _ = std::fs::remove_file(&second);
     #[cfg(target_os = "linux")]
     {
-        let _ = std::fs::remove_dir(first.parent().unwrap());
-        let _ = std::fs::remove_dir(second.parent().unwrap());
-        state.borrow_mut().editor.print_directory = None;
+        // The targets' Drop removes the private print directories; clearing
+        // the state field here just releases them a little earlier.
+        state.borrow_mut().editor.print_target = None;
     }
 }
 
