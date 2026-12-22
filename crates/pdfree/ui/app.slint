@@ -922,6 +922,7 @@ export component AppWindow inherits Window {
     in-out property <bool> digital-signing: false;
     in-out property <string> digital-password;
     in-out property <string> digital-target;
+    out property <length> digital-target-offset: target-scroll.content-y;
     in-out property <string> digital-reason;
     in-out property <string> digital-status;
     in property <int> digital-field-limit: 200;
@@ -932,7 +933,7 @@ export component AppWindow inherits Window {
     property <int> digital-contact-count: root.digital-field-count(root.digital-contact);
     property <bool> digital-can-apply: !root.file-busy && !root.digital-over-limit;
     function digital-focus-index() -> int {
-        dpw.has-focus ? 0 : dreason.has-focus ? 1 : dloc.has-focus ? 2 : dcontact.has-focus ? 3 : dcancel.has-focus ? 4 : dsign.has-focus ? 5 : -1
+        dpw.has-focus ? 0 : dreason.has-focus ? 1 : dloc.has-focus ? 2 : dcontact.has-focus ? 3 : dcancel.has-focus ? 4 : dsign.has-focus ? 5 : target-keys.has-focus ? 6 : -1
     }
     function digital-dialog-key(event: KeyEvent) -> EventResult {
         if event.text == Key.Escape { root.action("form-digital-cancel"); return accept; }
@@ -941,6 +942,18 @@ export component AppWindow inherits Window {
             return accept;
         }
         return reject;
+    }
+    property <bool> digital-target-overflows: target-lines.preferred-height > target-box.height;
+    // The arrow and page keys scroll an output path taller than its box.
+    function digital-target-key(event: KeyEvent) -> EventResult {
+        let page = target-scroll.visible-height;
+        let step = event.text == Key.UpArrow ? 16px : event.text == Key.DownArrow ? -16px
+            : event.text == Key.PageUp ? page : event.text == Key.PageDown ? -page
+            : event.text == Key.Home ? target-scroll.content-height
+            : event.text == Key.End ? -target-scroll.content-height : 0px;
+        if step == 0px { return root.digital-dialog-key(event); }
+        target-scroll.content-y = clamp(target-scroll.content-y + step, min(0px, page - target-scroll.content-height), 0px);
+        return accept;
     }
     function digital-note-key(event: KeyEvent) -> EventResult {
         if event.text == Key.Return { return accept; }
@@ -952,8 +965,12 @@ export component AppWindow inherits Window {
     function digital-tab(back: bool) {
         let last = root.digital-can-apply ? 5 : 4;
         let at = root.digital-focus-index();
-        let next = back ? (at <= 0 || at > last ? last : at - 1) : (at < 0 || at >= last ? 0 : at + 1);
-        if next == 0 { dpw.focus(); root.reveal-digital-field(pw-row.y, pw-row.height); }
+        // The path (6) sits above the password; it is a stop only while it overflows.
+        let next = at == 6 ? (back ? last : 0)
+            : root.digital-target-overflows && (back ? at == 0 : at >= last) ? 6
+            : back ? (at <= 0 || at > last ? last : at - 1) : (at < 0 || at >= last ? 0 : at + 1);
+        if next == 6 { target-keys.focus(); }
+        else if next == 0 { dpw.focus(); root.reveal-digital-field(pw-row.y, pw-row.height); }
         else if next == 1 { dreason.focus(); root.reveal-digital-field(reason-row.y, reason-row.height); }
         else if next == 2 { dloc.focus(); root.reveal-digital-field(location-row.y, location-row.height); }
         else if next == 3 { dcontact.focus(); root.reveal-digital-field(contact-row.y, contact-row.height); }
@@ -3611,11 +3628,25 @@ export component AppWindow inherits Window {
                 Text { text: root.form-text.sign_explain; wrap: word-wrap; color: Theme.text-secondary; }
                 // A long path scrolls on its own, so it never pushes the fields
                 // or buttons out of a small window.
-                target-scroll := ScrollView {
-                    height: min(target-lines.preferred-height, 64px);
-                    target-lines := VerticalLayout {
-                        alignment: start;
-                        Text { text: root.digital-target; wrap: word-wrap; color: Theme.text-secondary; }
+                target-box := Rectangle {
+                    height: min(target-lines.preferred-height, clamp(root.height - 416px, 64px, 160px));
+                    // The focus ring sits outside the text.
+                    Rectangle {
+                        x: -5px; y: -3px; width: parent.width + 10px; height: parent.height + 6px;
+                        border-width: 1px; border-radius: Theme.radius;
+                        border-color: target-keys.has-focus ? Theme.accent : transparent;
+                    }
+                    target-keys := FocusScope {
+                        enabled: root.digital-target-overflows;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: root.digital-target;
+                        key-pressed(event) => { return root.digital-target-key(event); }
+                        target-scroll := ScrollView {
+                            target-lines := VerticalLayout {
+                                alignment: start;
+                                Text { text: root.digital-target; wrap: word-wrap; color: Theme.text-secondary; accessible-role: AccessibleRole.none; }
+                            }
+                        }
                     }
                 }
                 signing-scroll := ScrollView {

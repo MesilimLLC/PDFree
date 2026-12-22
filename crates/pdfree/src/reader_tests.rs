@@ -12185,3 +12185,86 @@ fn signing_dialog_long_output_path_keeps_controls_on_screen() {
         assert!(bottom <= 460., "{label} ends at {bottom}");
     }
 }
+
+#[test]
+fn signing_dialog_long_output_path_scrolls_from_the_keyboard() {
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window: MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer),
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = new_window().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(680., 480.));
+    ui.show().unwrap();
+    let actions = Rc::new(RefCell::new(Vec::<String>::new()));
+    let log = actions.clone();
+    ui.on_action(move |action| log.borrow_mut().push(action.to_string()));
+    let path = |folders| format!("Output: /{}signed.pdf", "a folder name/".repeat(folders));
+    let open = |target: &str| {
+        ui.set_digital_visible(false);
+        let _ = ui.window().take_snapshot().unwrap();
+        ui.set_digital_target(target.into());
+        ui.set_digital_password("".into());
+        ui.set_digital_visible(true);
+        let _ = ui.window().take_snapshot().unwrap();
+        actions.borrow_mut().clear();
+    };
+    let shown = |target: &str| {
+        ElementHandle::find_by_accessible_label(&ui, target)
+            .next()
+            .unwrap()
+            .size()
+            .height
+    };
+    let offset = || {
+        let _ = ui.window().take_snapshot().unwrap();
+        ui.get_digital_target_offset()
+    };
+
+    // A path taller than its box is a stop just before the password.
+    let long = path(214);
+    open(&long);
+    press_key(&ui, Key::Backtab.into());
+    press_key(&ui, Key::DownArrow.into());
+    assert_eq!(offset(), -16.);
+    press_key(&ui, Key::UpArrow.into());
+    assert_eq!(offset(), 0.);
+    press_key(&ui, Key::PageDown.into());
+    assert_eq!(offset(), -shown(&long));
+    press_key(&ui, Key::End.into());
+    let end = offset();
+    assert!(end < -300., "End stopped at {end}");
+    press_key(&ui, Key::DownArrow.into());
+    assert_eq!(offset(), end, "scrolling stops at the last line");
+    crate::capture::snapshot(&ui, "signing-dialog-long-path-end").unwrap();
+    press_key(&ui, Key::Home.into());
+    assert_eq!(offset(), 0.);
+    press_key(&ui, Key::Tab.into());
+    press_key(&ui, "p".into());
+    assert_eq!(ui.get_digital_password(), "p");
+    press_key(&ui, Key::Backtab.into());
+    press_key(&ui, Key::Escape.into());
+    assert_eq!(actions.borrow().as_slice(), ["form-digital-cancel"]);
+
+    // Reopening starts at the top again.
+    open(&long);
+    assert_eq!(offset(), 0.);
+
+    // A path that fits adds no stop.
+    let short = path(1);
+    open(&short);
+    press_key(&ui, Key::Backtab.into());
+    press_key(&ui, " ".into());
+    assert_eq!(actions.borrow().as_slice(), ["form-digital-apply"]);
+
+    // A taller window shows more of the path before it has to scroll.
+    let medium = path(30);
+    open(&medium);
+    assert_eq!(shown(&medium), 64.);
+    ui.window().set_size(slint::LogicalSize::new(680., 900.));
+    open(&medium);
+    assert!(shown(&medium) > 64., "{}", shown(&medium));
+    press_key(&ui, Key::Backtab.into());
+    press_key(&ui, " ".into());
+    assert_eq!(actions.borrow().as_slice(), ["form-digital-apply"]);
+}
