@@ -242,8 +242,18 @@ fn mode_socket_name_and_token_settings_are_checked() {
     assert_eq!(requested_mode(None, Some("off"), saved).unwrap(), None);
 
     let file = std::env::temp_dir().join(format!("pdfree-agent-mode-{}", std::process::id()));
-    for index in 0..4 {
-        let mode = mode_from_choice(index);
+    // The order of the labels in the panel, spelled out: a swap would grant more
+    // than the person picked.
+    let labels = r#"model: ["Off", "Read only", "Control", "Full"];"#;
+    assert!(include_str!("../../ui/app.slint").contains(labels));
+    let modes = [
+        None,
+        Some(IpcMode::Read),
+        Some(IpcMode::Control),
+        Some(IpcMode::Full),
+    ];
+    for (index, mode) in (0..).zip(modes) {
+        assert_eq!(mode_from_choice(index), mode);
         save_mode(Some(&file), mode).unwrap();
         assert_eq!(saved_mode(Some(&file)), mode);
         assert_eq!(mode_choice(mode), index);
