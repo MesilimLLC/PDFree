@@ -513,6 +513,7 @@ component StrengthSlider inherits Rectangle {
     property <float> ratio: max(0, min(3, root.value)) / 3.0;
     callback changed();
     callback commit();
+    callback focused();
     public function focus-slider() { fs.focus(); }
 
     function step-for-x(px: length) -> int {
@@ -563,7 +564,7 @@ component StrengthSlider inherits Rectangle {
         width: 5px;
         height: 5px;
         border-radius: 2.5px;
-        background: stop <= root.value ? (root.enabled ? Theme.accent : Theme.action-border) : Theme.action-border;
+        background: root.enabled ? (stop <= root.value ? Theme.accent : Theme.action-border) : (stop <= root.value ? Theme.action-border : Theme.border);
     }
     // Focus halo around thumb
     if fs.has-focus: Rectangle {
@@ -601,15 +602,24 @@ component StrengthSlider inherits Rectangle {
     }
     touch := TouchArea {
         enabled: root.enabled;
+        property <length> down-x;
+        property <bool> dragged;
         mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
         pointer-event(event) => {
-            if root.enabled && event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+            if !root.enabled || event.button != PointerEventButton.left { return; }
+            if event.kind == PointerEventKind.down {
+                self.down-x = self.mouse-x;
+                self.dragged = false;
                 fs.focus();
+                root.focused();
                 root.set-step(root.step-for-x(self.mouse-x));
+            } else if event.kind == PointerEventKind.up && !self.dragged {
+                root.commit();
             }
         }
         moved => {
             if root.enabled && self.pressed {
+                if abs(self.mouse-x - self.down-x) > 3px { self.dragged = true; }
                 root.set-step(root.step-for-x(self.mouse-x));
             }
         }
@@ -3219,6 +3229,7 @@ export component AppWindow inherits Window {
                         width: 100%;
                         value <=> root.highlight-opacity;
                         enabled: root.can-annotate && !root.file-busy;
+                        focused => { root.highlight-options-last-row = 1; }
                         changed => { root.highlight-options-last-row = 1; }
                         commit => { root.highlight-options-last-row = 1; root.dismiss-highlight-options(); }
                     }
