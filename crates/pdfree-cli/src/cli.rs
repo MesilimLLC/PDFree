@@ -294,13 +294,11 @@ pub fn parse_message(error: &clap::Error) -> String {
         _ => None,
     };
     match error.kind() {
-        ErrorKind::UnknownArgument => match argument() {
-            Some(name) if name.starts_with("--") => {
-                let name = name.split('=').next().unwrap_or_default();
-                format!("unknown option {name}")
-            }
-            _ => "unexpected argument".to_owned(),
-        },
+        // Not repeated: a stray password can also start with dashes.
+        ErrorKind::UnknownArgument => {
+            "unknown option or unexpected argument; add --help to see what this command accepts"
+                .to_owned()
+        }
         ErrorKind::InvalidValue | ErrorKind::ValueValidation => {
             let mut message = match argument() {
                 Some(name) => format!("invalid value for {name}"),

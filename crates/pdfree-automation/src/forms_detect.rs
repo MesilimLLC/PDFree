@@ -195,8 +195,7 @@ impl AutomationSession {
         let (path, _) = self.wait_file_done(save_operation)?;
         let revision = {
             let mut state = self.lock_state()?;
-            state.path = path.clone();
-            state.dirty = false;
+            state.saved_to(path.clone());
             state.revision
         };
 
@@ -224,8 +223,9 @@ pub fn validate_ocr_language(language: &str) -> Result<(), AutoError> {
     if PACKAGED_OCR_LANGUAGES.contains(&language) {
         Ok(())
     } else {
+        // Not repeated: a caller may have put something private here by mistake.
         Err(AutoError::invalid_input(format!(
-            "OCR language {language:?} is not packaged; use one of: {}",
+            "that OCR language is not packaged; use one of: {}",
             PACKAGED_OCR_LANGUAGES.join(", ")
         )))
     }

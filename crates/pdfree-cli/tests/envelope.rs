@@ -110,11 +110,23 @@ fn a_password_typed_on_the_command_line_is_rejected_without_an_echo() {
         &["open", "a.pdf", &joined],
         &["open", "a.pdf", sentinel],
         &["open", "a.pdf", "--password-env", "NAME", sentinel],
+        &["open", "a.pdf", "--sentinel-open-password"],
+        &["open", "a.pdf", "--password-env", "sentinel_open_password"],
+        &[
+            "detect-forms",
+            "a.pdf",
+            "--document",
+            "--output",
+            "b.pdf",
+            "--language",
+            sentinel,
+        ],
     ] {
         let output = cli(args).output();
         assert_eq!(output.status.code(), Some(2), "{args:?}");
         envelope(&output);
         assert_absent(&output, sentinel);
+        assert_absent(&output, "sentinel_open_password");
     }
 }
 

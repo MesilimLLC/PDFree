@@ -9,11 +9,12 @@ mod forms_detect;
 pub mod mutation;
 pub mod print;
 mod query;
+mod save_lock;
 mod session;
 mod signing;
 mod types;
 
-pub use cache::{clear_detection_cache, detection_cache_dir};
+pub use cache::{clear_detection_cache, detection_cache_dir, remove_legacy_detection_cache};
 pub use error::*;
 pub use forms_detect::{DetectScope, PACKAGED_OCR_LANGUAGES, validate_ocr_language};
 pub use mutation::validate_new_output;

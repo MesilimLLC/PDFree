@@ -1345,6 +1345,12 @@ pub(super) fn run(
                                                     stamp_settled = true;
                                                     Ok((target, FileAction::Rename))
                                                 }
+                                                Err(e)
+                                                    if e.kind()
+                                                        == std::io::ErrorKind::AlreadyExists =>
+                                                {
+                                                    Err("That filename already exists. Choose a new name.".into())
+                                                }
                                                 Err(e) => Err(format!(
                                                     "Could not rename PDF: {e}. Original remains open."
                                                 )),

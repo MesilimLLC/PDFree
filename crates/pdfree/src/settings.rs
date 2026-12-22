@@ -128,57 +128,6 @@ fn linux_home_dir(
         })
 }
 
-/// Detection results written by builds that used the `PDFree` folder name on
-/// every platform. Off Windows the folder is now lowercase `pdfree`, so the
-/// old files would sit in `~/.cache/PDFree` forever and "clear cache" could
-/// never reach them. The cache is regenerable, so drop the stale folder at
-/// startup.
-pub(crate) fn remove_legacy_detection_cache() {
-    #[cfg(not(windows))]
-    {
-        let base = std::env::var_os("XDG_CACHE_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .map(PathBuf::from)
-                    .filter(|path| path.is_absolute())
-                    .map(|path| path.join(".cache"))
-            });
-        if let Some(dir) = base.map(|base| base.join("PDFree").join("detection-cache")) {
-            // Case-insensitive filesystems resolve both spellings to the
-            // active cache, so only a distinct legacy directory may go.
-            if pdfree_automation::detection_cache_dir()
-                .is_some_and(|active| same_directory(&dir, &active))
-            {
-                return;
-            }
-            let _ = std::fs::remove_dir_all(dir);
-        }
-    }
-}
-
-/// Whether two paths name the same directory. On Unix the device and inode
-/// decide; elsewhere the canonical paths are compared.
-#[cfg(not(windows))]
-fn same_directory(a: &std::path::Path, b: &std::path::Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        match (std::fs::metadata(a), std::fs::metadata(b)) {
-            (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
-            _ => false,
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-            (Ok(a), Ok(b)) => a == b,
-            _ => false,
-        }
-    }
-}
-
 pub fn load() -> UiSettings {
     let defaults = UiSettings::default();
     let Some(path) = settings_path() else {

@@ -107,8 +107,10 @@ pdfree-cli verify signed.pdf
 
 Without `--confirm`, detection only lists what it found. Signing needs an
 unsigned `digital_signature` field; add one with a `create_field` operation.
-`verify` checks that signed content is intact. It does not check who the signer
-is, so never report a signature as trusted.
+`verify` succeeds when the check ran, even if a signature is broken. Before you
+call a document intact, check that every entry of `result.signatures` has
+`integrity_verified: true` and no `error`. It does not check who the signer is,
+so never report a signature as trusted.
 
 Print:
 

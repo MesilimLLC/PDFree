@@ -260,3 +260,24 @@ fn operations_apply_sequentially_at_current_revision() {
     assert_eq!(second.revision, first.revision + 1);
     assert!(second.can_undo);
 }
+
+#[test]
+fn saving_in_place_refuses_to_erase_another_programs_change() {
+    let (first, path) = open_copy("office.pdf");
+    let second = reopen(&path);
+    first.apply_ops(&batch(vec![note()])).unwrap();
+    first.save().unwrap();
+    let saved = std::fs::read(&path).unwrap();
+    // The session that wrote the file can keep saving it.
+    first.apply_ops(&batch(vec![note()])).unwrap();
+    first.save().unwrap();
+    let saved_again = std::fs::read(&path).unwrap();
+    assert_ne!(saved, saved_again);
+
+    second.apply_ops(&batch(vec![note()])).unwrap();
+    let error = second.save().unwrap_err();
+    assert_eq!(error.code(), "stale_revision");
+    assert_eq!(std::fs::read(&path).unwrap(), saved_again);
+    // Nothing is lost: the edit can still go to a new file.
+    second.save_as(&unique_output("kept.pdf")).unwrap();
+}

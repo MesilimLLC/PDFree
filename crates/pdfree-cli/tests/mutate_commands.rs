@@ -226,6 +226,18 @@ fn save_as_and_rename_publish_the_document() {
     assert_eq!(taken["error"]["code"], "output_exists");
 }
 
+#[cfg(unix)]
+#[test]
+fn renaming_a_link_does_not_move_its_target() {
+    let directory = TempDir::new();
+    let target = directory.copy("office.pdf");
+    let link = directory.join("link.pdf");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let report = cli(&["rename", text(&link), "--name", "renamed.pdf"]).report(2);
+    assert_eq!(report["error"]["code"], "invalid_input");
+    assert_eq!(directory.names(), ["link.pdf", "office.pdf"]);
+}
+
 #[test]
 fn extract_and_split_create_new_documents_with_a_redaction_warning() {
     let directory = TempDir::new();

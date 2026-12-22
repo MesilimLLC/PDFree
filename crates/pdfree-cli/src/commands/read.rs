@@ -77,7 +77,17 @@ pub fn query<T: Serialize>(
 ) -> Outcome {
     respond(command, Some(&args.source.input), || {
         let session = Source::try_from(args)?.open()?;
-        Ok(Done::read(read(&session)?))
+        let result = read(&session);
+        if result
+            .as_ref()
+            .is_err_and(|error| error.code == pdfree_protocol::ERR_TIMEOUT)
+        {
+            // Closing the session would wait for the work that timed out. The
+            // process ends right after the report, and a read leaves nothing
+            // to clean up.
+            std::mem::forget(session);
+        }
+        Ok(Done::read(result?))
     })
 }
 

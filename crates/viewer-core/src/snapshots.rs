@@ -93,8 +93,11 @@ impl SnapshotHistory {
 }
 
 /// Parse one-based page ranges into unique, ordered zero-based page indices.
+/// The largest document the engine opens.
+const MAX_PAGES: usize = 1_000_000;
+
 pub fn parse_pages(input: &str, total: usize) -> Result<Vec<usize>, String> {
-    if input.len() > 8192 || total == 0 || total > 100_000 || input.trim().is_empty() {
+    if input.len() > 8192 || total == 0 || total > MAX_PAGES || input.trim().is_empty() {
         return Err("Enter page numbers or ranges, for example 1-3,5.".into());
     }
     let mut pages = BTreeSet::new();

@@ -132,10 +132,9 @@ fn signing_arguments_are_checked_before_the_document_is_opened() {
     ])
     .env_remove(CERTIFICATE_VARIABLE)
     .report(2);
-    assert_eq!(
-        report["error"]["details"]["environment_variable"],
-        CERTIFICATE_VARIABLE
-    );
+    let error = report["error"].to_string();
+    assert!(error.contains("is not set"), "{error}");
+    assert!(!error.contains(CERTIFICATE_VARIABLE), "{error}");
     assert!(!output.exists());
 }
 

@@ -59,9 +59,9 @@ impl TryFrom<&InputArgs> for Source {
     }
 }
 
-/// Read a secret from the named environment variable. Errors name the variable
-/// and never its value. A name that is not identifier-shaped is not repeated
-/// either: it may be the secret itself, passed by mistake.
+/// Read a secret from the named environment variable. Errors never contain its
+/// value, and they repeat the name only when such a variable exists: any other
+/// name may be the secret itself, passed by mistake.
 pub fn load_secret_env(name: &str) -> Result<String, AutoError> {
     let identifier = !name.is_empty()
         && !name.starts_with(|first: char| first.is_ascii_digit())
@@ -84,7 +84,9 @@ pub fn load_secret_env(name: &str) -> Result<String, AutoError> {
     match std::env::var(name) {
         Ok(value) if value.is_empty() => Err(problem("is empty")),
         Ok(value) => Ok(value),
-        Err(std::env::VarError::NotPresent) => Err(problem("is not set")),
+        Err(std::env::VarError::NotPresent) => Err(AutoError::invalid_input(
+            "the environment variable named by the password option is not set",
+        )),
         Err(std::env::VarError::NotUnicode(_)) => Err(problem("is not valid Unicode")),
     }
 }
@@ -95,8 +97,13 @@ pub fn absolute(path: &Path) -> Result<PathBuf, AutoError> {
     if path.to_str().is_none() {
         return Err(AutoError::invalid_input("paths must be valid Unicode"));
     }
-    std::path::absolute(path)
-        .map_err(|error| AutoError::invalid_input(format!("could not resolve a path: {error}")))
+    let resolved = std::path::absolute(path)
+        .map_err(|error| AutoError::invalid_input(format!("could not resolve a path: {error}")))?;
+    // The working directory can add a part that is not Unicode.
+    if resolved.to_str().is_none() {
+        return Err(AutoError::invalid_input("paths must be valid Unicode"));
+    }
+    Ok(resolved)
 }
 
 pub fn has_extension(path: &Path, allowed: &[&str]) -> bool {
@@ -183,6 +190,10 @@ fn read_ops(reader: &mut impl Read) -> Result<Vec<u8>, AutoError> {
 fn parse_ops(bytes: &[u8]) -> Result<OpBatch, AutoError> {
     // Windows editors and PowerShell often add a byte order mark.
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    if let Ok(batch) = serde_json::from_slice(bytes) {
+        return Ok(batch);
+    }
+    // Something is wrong. Parse in steps to say where.
     let value: Value = serde_json::from_slice(bytes).map_err(|error| {
         AutoError::invalid_input(format!(
             "the operations file is not one valid JSON document (line {}, column {})",
@@ -206,7 +217,13 @@ fn parse_ops(bytes: &[u8]) -> Result<OpBatch, AutoError> {
     let (place, error) = match bad_operation {
         Some(problem) => problem,
         None => match serde_json::from_value(value) {
-            Ok(batch) => return Ok(batch),
+            // `Value` keeps the last of two equal keys; the typed parse above
+            // refused them, so no operation is dropped silently.
+            Ok(OpBatch { .. }) => {
+                return Err(AutoError::invalid_input(
+                    "the operations JSON contains the same key twice in one object",
+                ));
+            }
             Err(error) => ("the operations document".to_owned(), error),
         },
     };
@@ -247,6 +264,18 @@ mod tests {
         assert!(parse_ops(format!("\u{feff}{batch}").as_bytes()).is_ok());
         let error = parse_ops(format!("{batch}{batch}").as_bytes()).unwrap_err();
         assert_eq!(error.code, "invalid_input");
+    }
+
+    #[test]
+    fn repeated_keys_are_rejected_instead_of_dropping_operations() {
+        for batch in [
+            r#"{"schema_version":1,"operations":[{"type":"undo"}],"operations":[{"type":"redo"}]}"#,
+            r#"{"schema_version":1,"operations":[{"type":"delete_pages","pages":[1],"pages":[2]}]}"#,
+        ] {
+            let error = parse_ops(batch.as_bytes()).unwrap_err();
+            assert_eq!(error.code, "invalid_input");
+            assert!(error.message.contains("twice"), "{error}");
+        }
     }
 
     #[test]

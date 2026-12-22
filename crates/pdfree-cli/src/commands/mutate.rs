@@ -66,14 +66,22 @@ pub fn edit(args: EditArgs) -> Outcome {
     })
 }
 
-/// The edit worked in memory and only writing it failed, so the caller can fix
-/// the output and run the same command again.
+/// The edit worked in memory and writing it failed. The caller can fix the
+/// output and run the command again, except after a timeout: then the file may
+/// have been written, and a second in-place edit would apply twice.
 fn edited_but_not_saved(mut mutation: MutationResult, error: AutoError) -> Failure {
     let mut diagnostics = std::mem::take(&mut mutation.diagnostics);
-    diagnostics.push(Diagnostic::warning(
-        "mutation_applied_output_failed",
-        "The operations were applied in memory, but the result was not saved.",
-    ));
+    diagnostics.push(if error.code == pdfree_protocol::ERR_TIMEOUT {
+        Diagnostic::warning(
+            "mutation_applied_output_unknown",
+            "The operations were applied in memory, but the result may or may not have been saved. Check the file before running this again.",
+        )
+    } else {
+        Diagnostic::warning(
+            "mutation_applied_output_failed",
+            "The operations were applied in memory, but the result was not saved.",
+        )
+    });
     Failure {
         error: Box::new(error),
         result: Some(serde_json::json!({ "partial": mutation })),
@@ -93,6 +101,14 @@ pub fn rename(args: RenameArgs) -> Outcome {
     respond("rename", Some(&args.common.source.input), || {
         let source = Source::try_from(&args.common)?;
         viewer_core::validate_pdf_name(&args.name).map_err(AutoError::invalid_input)?;
+        // A session works on the file behind a link, so renaming would move
+        // that file and leave the link broken.
+        if absolute(&args.common.source.input)?.is_symlink() {
+            return Err(AutoError::invalid_input(
+                "the input is a symbolic link; rename the file it points to",
+            )
+            .into());
+        }
         Ok(wrote(source.open()?.rename(&args.name)?))
     })
 }
@@ -172,5 +188,26 @@ mod tests {
         let result = failure.result.unwrap();
         assert_eq!(result["partial"]["revision"], 1);
         assert_eq!(result["partial"]["dirty"], true);
+    }
+
+    #[test]
+    fn a_save_that_timed_out_is_not_called_unsaved() {
+        let failure = edited_but_not_saved(
+            MutationResult {
+                revision: 1,
+                dirty: true,
+                can_undo: true,
+                can_redo: false,
+                focus_page: None,
+                changed_pages: Vec::new(),
+                operation_count: 1,
+                diagnostics: Vec::new(),
+            },
+            AutoError::timeout("timed out"),
+        );
+        assert_eq!(
+            failure.diagnostics[0].code,
+            "mutation_applied_output_unknown"
+        );
     }
 }

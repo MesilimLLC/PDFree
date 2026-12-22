@@ -14,7 +14,7 @@ pub(crate) fn deadline_after(timeout: Duration) -> Result<Instant, AutoError> {
         .ok_or_else(|| AutoError::invalid_input("timeout is too large"))
 }
 
-fn dispose_engine_async(engine: Engine) {
+pub(crate) fn dispose_engine_async(engine: Engine) {
     let engine = Arc::new(Mutex::new(Some(engine)));
     let cleanup = Arc::clone(&engine);
     let worker = std::thread::Builder::new()
@@ -64,10 +64,42 @@ impl std::fmt::Debug for OpenOptions {
 pub(crate) struct SessionState {
     pub info: DocumentInfo,
     pub path: PathBuf,
+    /// The file as this session last read or wrote it. Saving in place would
+    /// otherwise silently erase what another program wrote since.
+    on_disk: Option<FileStamp>,
     pub revision: u64,
     pub dirty: bool,
     pub can_undo: bool,
     pub can_redo: bool,
+}
+
+impl SessionState {
+    /// Record that the session now works on `path`, which it just wrote.
+    pub fn saved_to(&mut self, path: PathBuf) {
+        self.on_disk = file_stamp(&path);
+        self.path = path;
+        self.dirty = false;
+    }
+
+    /// Fail if the file is not the one this session last read or wrote.
+    pub fn ensure_unchanged_on_disk(&self) -> Result<(), AutoError> {
+        // Without a stamp from a filesystem that has no times, nothing can be
+        // compared, and refusing would make saving impossible there.
+        if self.on_disk.is_none() || file_stamp(&self.path) == self.on_disk {
+            Ok(())
+        } else {
+            Err(AutoError::stale_revision(
+                "The file changed on disk after it was opened, so nothing was saved. Open it again, or save to a new file.",
+            ))
+        }
+    }
+}
+
+type FileStamp = (u64, std::time::SystemTime);
+
+fn file_stamp(path: &std::path::Path) -> Option<FileStamp> {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some((metadata.len(), metadata.modified().ok()?))
 }
 
 pub(crate) struct SessionInner {
@@ -129,6 +161,8 @@ impl AutomationSession {
             return Err(AutoError::invalid_input("input path is not a regular file"));
         }
         let path = conventional_path(path);
+        // Taken before the engine reads the file, so a later change always shows.
+        let on_disk = file_stamp(&path);
         let engine = Engine::spawn(1);
         let events = engine.events.clone();
         let document = DOCUMENT_IDS.fetch_add(1, Ordering::Relaxed);
@@ -170,6 +204,7 @@ impl AutomationSession {
                 state: Mutex::new(SessionState {
                     info,
                     path,
+                    on_disk,
                     revision: 0,
                     dirty: false,
                     can_undo: false,
@@ -392,12 +427,37 @@ fn conventional_path(path: PathBuf) -> PathBuf {
     const SAFE_LENGTH: usize = 200;
     let short = path
         .to_str()
-        .and_then(|text| text.strip_prefix(r"\\?\"))
-        .filter(|text| text.as_bytes().get(1) == Some(&b':') && text.len() <= SAFE_LENGTH)
+        .and_then(short_form)
+        .filter(|text| text.len() <= SAFE_LENGTH)
         .map(PathBuf::from);
     match short {
         Some(short) if std::fs::canonicalize(&short).is_ok_and(|same| same == path) => short,
         _ => path,
+    }
+}
+
+#[cfg(windows)]
+fn short_form(path: &str) -> Option<String> {
+    let rest = path.strip_prefix(r"\\?\")?;
+    if let Some(share) = rest.strip_prefix(r"UNC\") {
+        return Some(format!(r"\\{share}"));
+    }
+    (rest.as_bytes().get(1) == Some(&b':')).then(|| rest.to_owned())
+}
+
+#[cfg(all(test, windows))]
+mod path_tests {
+    use super::short_form;
+
+    #[test]
+    fn drive_and_share_paths_lose_the_prefix_and_others_keep_it() {
+        assert_eq!(short_form(r"\\?\C:\a.pdf").unwrap(), r"C:\a.pdf");
+        assert_eq!(
+            short_form(r"\\?\UNC\server\share\a.pdf").unwrap(),
+            r"\\server\share\a.pdf"
+        );
+        assert_eq!(short_form(r"\\?\Volume{0}\a.pdf"), None);
+        assert_eq!(short_form(r"C:\a.pdf"), None);
     }
 }
 

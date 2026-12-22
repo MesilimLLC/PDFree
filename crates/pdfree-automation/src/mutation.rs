@@ -1,3 +1,4 @@
+use crate::save_lock::SaveLock;
 use crate::{
     AutoError, AutomationSession, MutationResult, OutputResult, SplitFileResult, SplitResult,
     external_pages, file_size,
@@ -610,7 +611,14 @@ impl AutomationSession {
         // Brief lock only: the guard must not live across wait_file_done,
         // or read-only queries on a cloned session would block for the whole
         // file operation. State updates re-acquire it after completion.
-        let revision = self.lock_state()?.revision;
+        // Held until the new file's stamp is recorded, so that no other process
+        // can write between the check and the save.
+        let _saving = SaveLock::acquire(&self.path(), self.deadline()?, &self.inner.cancelled)?;
+        let revision = {
+            let state = self.lock_state()?;
+            state.ensure_unchanged_on_disk()?;
+            state.revision
+        };
         let document = self.inner.document;
         let operation = self.next_operation();
         if !self.inner.engine.save(document, operation) {
@@ -619,8 +627,7 @@ impl AutomationSession {
         let (path, _) = self.wait_file_done(operation)?;
         {
             let mut state = self.lock_state()?;
-            state.path = path.clone();
-            state.dirty = false;
+            state.saved_to(path.clone());
         }
         Ok(OutputResult {
             bytes: file_size(&path),
@@ -651,8 +658,7 @@ impl AutomationSession {
         let (path, _) = self.wait_file_done(operation)?;
         {
             let mut state = self.lock_state()?;
-            state.path = path.clone();
-            state.dirty = false;
+            state.saved_to(path.clone());
         }
         Ok(OutputResult {
             bytes: file_size(&path),
@@ -679,8 +685,7 @@ impl AutomationSession {
         let (path, _) = self.wait_file_done(operation)?;
         {
             let mut state = self.lock_state()?;
-            state.path = path.clone();
-            state.dirty = false;
+            state.saved_to(path.clone());
         }
         Ok(OutputResult {
             bytes: file_size(&path),

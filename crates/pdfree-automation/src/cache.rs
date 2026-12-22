@@ -4,7 +4,7 @@
 //! always gets a fresh scan. It is only cleared from here, because it holds
 //! field names and labels from documents the user scanned in the app.
 
-use crate::session::deadline_after;
+use crate::session::{deadline_after, dispose_engine_async};
 use crate::{AutoError, ClearCacheResult};
 use pdf_engine::{Engine, Event};
 use std::path::PathBuf;
@@ -45,6 +45,48 @@ pub fn detection_cache_dir() -> Option<PathBuf> {
     )
 }
 
+/// Delete detection results written by builds that used the `PDFree` folder
+/// name on every platform. Off Windows the folder is now lowercase `pdfree`, so
+/// clearing the active cache alone would leave the old files behind.
+pub fn remove_legacy_detection_cache() -> std::io::Result<()> {
+    #[cfg(not(windows))]
+    if let Some(active) = detection_cache_dir()
+        && let Some(base) = active.parent().and_then(std::path::Path::parent)
+    {
+        let legacy = base.join("PDFree").join("detection-cache");
+        // Case-insensitive filesystems resolve both spellings to the active
+        // cache, so only a distinct legacy folder may go.
+        if !same_directory(&legacy, &active) {
+            match std::fs::remove_dir_all(legacy) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether two paths name the same directory. On Unix the device and inode
+/// decide; elsewhere the canonical paths are compared.
+#[cfg(not(windows))]
+fn same_directory(a: &std::path::Path, b: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match (std::fs::metadata(a), std::fs::metadata(b)) {
+            (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+            _ => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
 /// Delete the detection results cached for this user. The engine does the
 /// deleting: it only removes files it wrote, and it stops a scan that is
 /// already running elsewhere from putting old results back. A partial failure
@@ -53,6 +95,7 @@ pub fn clear_detection_cache() -> Result<ClearCacheResult, AutoError> {
     let directory = detection_cache_dir().ok_or_else(|| {
         AutoError::platform_unavailable("This user has no cache folder, so nothing is cached.")
     })?;
+    let legacy = remove_legacy_detection_cache();
     let engine = Engine::spawn_with_detection_cache(1, Some(directory.clone()));
     engine.clear_detection_cache();
     let deadline = deadline_after(TIMEOUT)?;
@@ -67,11 +110,17 @@ pub fn clear_detection_cache() -> Result<ClearCacheResult, AutoError> {
                     directory,
                     files: files as u64,
                     bytes,
-                    error,
+                    error: error.or_else(|| {
+                        legacy.err().map(|error| {
+                            format!("An older cache folder could not be deleted: {error}")
+                        })
+                    }),
                 });
             }
             Ok(_) => {}
             Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                // Dropping the engine here would wait for the work that timed out.
+                dispose_engine_async(engine);
                 return Err(AutoError::timeout("clearing the detection cache timed out"));
             }
             Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {

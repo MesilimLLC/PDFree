@@ -73,6 +73,13 @@ Opening, editing and saving are separate steps, so a command can take longer
 than one limit. If a time limit ends a write that had already started, the error
 says that the outcome is unknown. Check the output file before you try again.
 
+`Ctrl+C` ends the process at once and prints no report. Each output file is
+either complete or absent, but an interrupted `split` can leave one of its two
+files, and a temporary `.pdfree-*.tmp` file can remain beside the output.
+
+`edit --in-place` fails with `stale_revision` if another program changed the
+file after the command opened it.
+
 ## About the program
 
 ### `pdfree-cli capabilities`
@@ -136,6 +143,8 @@ and whether it is `editable` and `signable`. `reason` explains why not.
 ### `pdfree-cli verify <PDF>`
 
 `document_signed` and `signatures`. It checks that the signed content is intact.
+The command succeeds when the check ran, so look at `integrity_verified` and
+`error` of every signature.
 It does not check certificate trust, revocation or timestamps, so a valid result
 does not prove who signed.
 

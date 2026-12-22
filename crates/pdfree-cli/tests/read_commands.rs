@@ -126,10 +126,10 @@ fn a_missing_password_variable_fails_before_the_document_is_considered() {
             .env_remove(PASSWORD_VARIABLE)
             .report(2);
         assert_eq!(report["error"]["code"], "invalid_input");
-        assert_eq!(
-            report["error"]["details"]["environment_variable"],
-            PASSWORD_VARIABLE
-        );
+        let error = report["error"].to_string();
+        assert!(error.contains("is not set"), "{error}");
+        // The name could be a password that was typed in the wrong place.
+        assert!(!error.contains(PASSWORD_VARIABLE), "{error}");
         messages.push(report["error"].clone());
     }
     assert_eq!(
@@ -141,6 +141,10 @@ fn a_missing_password_variable_fails_before_the_document_is_considered() {
         .env(PASSWORD_VARIABLE, "")
         .report(2);
     assert_eq!(report["error"]["code"], "invalid_input");
+    assert_eq!(
+        report["error"]["details"]["environment_variable"],
+        PASSWORD_VARIABLE
+    );
 }
 
 #[test]
