@@ -128,6 +128,7 @@ impl AutomationSession {
         if !path.is_file() {
             return Err(AutoError::invalid_input("input path is not a regular file"));
         }
+        let path = conventional_path(path);
         let engine = Engine::spawn(1);
         let events = engine.events.clone();
         let document = DOCUMENT_IDS.fetch_add(1, Ordering::Relaxed);
@@ -382,6 +383,29 @@ impl AutomationSession {
     }
 }
 
+/// Undo the `\\?\` prefix `canonicalize` adds on Windows. Paths are returned
+/// to callers, and many programs do not accept the prefixed form. The prefix
+/// stays when the short form is too long or names a different file.
+#[cfg(windows)]
+fn conventional_path(path: PathBuf) -> PathBuf {
+    // Leaves room for the staging names used beside a document.
+    const SAFE_LENGTH: usize = 200;
+    let short = path
+        .to_str()
+        .and_then(|text| text.strip_prefix(r"\\?\"))
+        .filter(|text| text.as_bytes().get(1) == Some(&b':') && text.len() <= SAFE_LENGTH)
+        .map(PathBuf::from);
+    match short {
+        Some(short) if std::fs::canonicalize(&short).is_ok_and(|same| same == path) => short,
+        _ => path,
+    }
+}
+
+#[cfg(not(windows))]
+fn conventional_path(path: PathBuf) -> PathBuf {
+    path
+}
+
 pub(crate) fn receive_event(
     events: &Receiver<Event>,
     _document: u64,
@@ -497,6 +521,18 @@ mod tests {
             open_timeout: None,
         })
         .unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn session_paths_omit_the_verbatim_prefix() {
+        let path = open_session().path();
+        assert!(
+            !path.to_string_lossy().starts_with(r"\\?\"),
+            "{}",
+            path.display()
+        );
+        assert!(path.is_file());
     }
 
     #[test]

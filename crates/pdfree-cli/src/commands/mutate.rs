@@ -1,0 +1,176 @@
+//! Commands that write files. Output rules are checked before the document is
+//! opened, so a rejected command has no effect.
+
+use crate::cli::{EditArgs, ExtractArgs, RenameArgs, RenderArgs, SaveAsArgs, SplitArgs};
+use crate::input::{Source, absolute, load_ops, select_pages};
+use crate::reporting::{Done, Failure, Outcome, respond};
+use pdfree_automation::{AutoError, MutationResult, OutputResult, validate_new_output};
+use pdfree_protocol::Diagnostic;
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+
+#[derive(Serialize)]
+struct EditResult {
+    #[serde(flatten)]
+    mutation: MutationResult,
+    action: String,
+    bytes: u64,
+}
+
+pub fn render(args: RenderArgs) -> Outcome {
+    respond("render", Some(&args.common.source.input), || {
+        let source = Source::try_from(&args.common)?;
+        let output = new_output(&args.output, "png")?;
+        let result =
+            source
+                .open()?
+                .render_page(args.page as usize, args.scale, args.rotation, &output)?;
+        Ok(Done {
+            output: Some(result.output.clone()),
+            result,
+        })
+    })
+}
+
+pub fn edit(args: EditArgs) -> Outcome {
+    respond("edit", Some(&args.common.source.input), || {
+        let source = Source::try_from(&args.common)?;
+        // clap guarantees exactly one of --output and --in-place.
+        let output = args
+            .output
+            .as_deref()
+            .map(|output| new_output(output, "pdf"))
+            .transpose()?;
+        let batch = load_ops(&args.ops, &mut std::io::stdin().lock())?;
+
+        let session = source.open()?;
+        let mut mutation = session.apply_ops(&batch)?;
+        let saved = match &output {
+            Some(output) => session.save_as(output),
+            None => session.save(),
+        };
+        match saved {
+            Ok(saved) => {
+                mutation.dirty = false;
+                Ok(Done {
+                    output: Some(saved.output),
+                    result: EditResult {
+                        mutation,
+                        action: saved.action,
+                        bytes: saved.bytes,
+                    },
+                })
+            }
+            Err(error) => Err(edited_but_not_saved(mutation, error)),
+        }
+    })
+}
+
+/// The edit worked in memory and only writing it failed, so the caller can fix
+/// the output and run the same command again.
+fn edited_but_not_saved(mut mutation: MutationResult, error: AutoError) -> Failure {
+    let mut diagnostics = std::mem::take(&mut mutation.diagnostics);
+    diagnostics.push(Diagnostic::warning(
+        "mutation_applied_output_failed",
+        "The operations were applied in memory, but the result was not saved.",
+    ));
+    Failure {
+        error: Box::new(error),
+        result: Some(serde_json::json!({ "partial": mutation })),
+        diagnostics,
+    }
+}
+
+pub fn save_as(args: SaveAsArgs) -> Outcome {
+    respond("save-as", Some(&args.common.source.input), || {
+        let source = Source::try_from(&args.common)?;
+        let output = new_output(&args.output, "pdf")?;
+        Ok(wrote(source.open()?.save_as(&output)?))
+    })
+}
+
+pub fn rename(args: RenameArgs) -> Outcome {
+    respond("rename", Some(&args.common.source.input), || {
+        let source = Source::try_from(&args.common)?;
+        viewer_core::validate_pdf_name(&args.name).map_err(AutoError::invalid_input)?;
+        Ok(wrote(source.open()?.rename(&args.name)?))
+    })
+}
+
+pub fn extract(args: ExtractArgs) -> Outcome {
+    respond("extract", Some(&args.common.source.input), || {
+        let source = Source::try_from(&args.common)?;
+        let output = new_output(&args.output, "pdf")?;
+        let session = source.open()?;
+        let pages = select_pages(&session, &args.pages)?;
+        Ok(wrote(session.extract(&pages, &output)?))
+    })
+}
+
+pub fn split(args: SplitArgs) -> Outcome {
+    respond("split", Some(&args.common.source.input), || {
+        let source = Source::try_from(&args.common)?;
+        let directory = absolute(&args.output_dir)?;
+        if !directory.is_dir() {
+            return Err(AutoError::invalid_input(format!(
+                "output directory does not exist: {}",
+                directory.display()
+            ))
+            .into());
+        }
+        let result = source.open()?.split(args.after_page as usize, &directory)?;
+        Ok(Done {
+            output: Some(result.directory.clone()),
+            result,
+        })
+    })
+}
+
+/// Resolve an output path and require that nothing is there yet.
+pub fn new_output(path: &Path, extension: &str) -> Result<PathBuf, AutoError> {
+    let output = absolute(path)?;
+    validate_new_output(&output, extension)?;
+    Ok(output)
+}
+
+fn wrote(result: OutputResult) -> Done<OutputResult> {
+    Done {
+        output: Some(result.output.clone()),
+        result,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_save_still_reports_the_edit() {
+        let failure = edited_but_not_saved(
+            MutationResult {
+                revision: 1,
+                dirty: true,
+                can_undo: true,
+                can_redo: false,
+                focus_page: None,
+                changed_pages: vec![2],
+                operation_count: 1,
+                diagnostics: vec![Diagnostic::warning("not_secure_redaction", "careful")],
+            },
+            AutoError::output_exists("output already exists"),
+        );
+        assert_eq!(failure.error.code, "output_exists");
+        let codes: Vec<_> = failure
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.code.as_str())
+            .collect();
+        assert_eq!(
+            codes,
+            ["not_secure_redaction", "mutation_applied_output_failed"]
+        );
+        let result = failure.result.unwrap();
+        assert_eq!(result["partial"]["revision"], 1);
+        assert_eq!(result["partial"]["dirty"], true);
+    }
+}

@@ -3,8 +3,15 @@
 
 use crate::cli::{InputArgs, SourceArgs};
 use pdfree_automation::{AutoError, AutomationSession, OpenOptions};
+use pdfree_protocol::{EditOp, OpBatch, SignatureMarkWire};
+use serde_json::Value;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+/// Operations files hold instructions, not page content, so anything larger is
+/// a mistake.
+const MAX_OPS_BYTES: u64 = 16 * 1024 * 1024;
 
 /// A checked but unopened input. The password is read before the path is
 /// looked at, so a missing variable says nothing about the document.
@@ -111,4 +118,140 @@ pub fn select_pages(session: &AutomationSession, range: &str) -> Result<Vec<usiz
         .into_iter()
         .map(|page| page + 1)
         .collect())
+}
+
+/// Read and validate an operations batch from a file, or from stdin for `-`.
+/// Relative paths inside the batch resolve against the operations file's
+/// folder, or the working directory when the batch comes from stdin.
+pub fn load_ops(source: &Path, stdin: &mut impl Read) -> Result<OpBatch, AutoError> {
+    let (bytes, base) = if source == Path::new("-") {
+        (read_ops(stdin)?, absolute(Path::new("."))?)
+    } else {
+        let path = absolute(source)?;
+        let mut file = std::fs::File::open(&path).map_err(|error| {
+            AutoError::invalid_input(format!(
+                "operations file {} is unavailable: {error}",
+                path.display()
+            ))
+        })?;
+        let base = path
+            .parent()
+            .map(Path::to_path_buf)
+            .ok_or_else(|| AutoError::invalid_input("operations file has no folder"))?;
+        (read_ops(&mut file)?, base)
+    };
+    let mut batch = parse_ops(&bytes)?;
+    batch
+        .validate()
+        .map_err(|error| AutoError::invalid_input(error.to_string()))?;
+    for operation in &mut batch.operations {
+        match operation {
+            EditOp::InsertPdf { paths, .. } | EditOp::MergePdf { paths } => {
+                for path in paths {
+                    *path = absolute(&base.join(&*path))?;
+                }
+            }
+            EditOp::PlaceVisualSignature {
+                mark: SignatureMarkWire::ImagePath { path },
+                ..
+            } => *path = absolute(&base.join(&*path))?,
+            _ => {}
+        }
+    }
+    Ok(batch)
+}
+
+fn read_ops(reader: &mut impl Read) -> Result<Vec<u8>, AutoError> {
+    let mut bytes = Vec::new();
+    reader
+        .take(MAX_OPS_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| {
+            AutoError::invalid_input(format!("could not read the operations JSON: {error}"))
+        })?;
+    if bytes.len() as u64 > MAX_OPS_BYTES {
+        return Err(AutoError::invalid_input(
+            "the operations JSON is larger than 16 MiB",
+        ));
+    }
+    Ok(bytes)
+}
+
+/// Parse exactly one batch. serde quotes the values it rejects, and those can
+/// be document text, so errors only say where the problem is and, for a
+/// missing field, which field it is.
+fn parse_ops(bytes: &[u8]) -> Result<OpBatch, AutoError> {
+    // Windows editors and PowerShell often add a byte order mark.
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    let value: Value = serde_json::from_slice(bytes).map_err(|error| {
+        AutoError::invalid_input(format!(
+            "the operations file is not one valid JSON document (line {}, column {})",
+            error.line(),
+            error.column()
+        ))
+    })?;
+    let bad_operation = value
+        .get("operations")
+        .and_then(Value::as_array)
+        .and_then(|operations| {
+            operations
+                .iter()
+                .enumerate()
+                .find_map(|(index, operation)| {
+                    serde_json::from_value::<EditOp>(operation.clone())
+                        .err()
+                        .map(|error| (format!("operations[{index}]"), error))
+                })
+        });
+    let (place, error) = match bad_operation {
+        Some(problem) => problem,
+        None => match serde_json::from_value(value) {
+            Ok(batch) => return Ok(batch),
+            Err(error) => ("the operations document".to_owned(), error),
+        },
+    };
+    let error = error.to_string();
+    let reason = if error.starts_with("missing field `") {
+        error.as_str()
+    } else {
+        "does not match the schema"
+    };
+    Err(AutoError::invalid_input(format!(
+        "{place}: {reason}; see pdfree-cli schema ops"
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn schema_errors_name_the_operation_without_quoting_its_values() {
+        let error = parse_ops(
+            br#"{"schema_version":1,"operations":[{"type":"undo"},{"type":"add_note","page":"private text","x":1,"y":1,"text":"n"}]}"#,
+        )
+        .unwrap_err();
+        assert!(error.message.contains("operations[1]"), "{error}");
+        assert!(!error.message.contains("private text"), "{error}");
+
+        let error = parse_ops(
+            br#"{"schema_version":1,"operations":[{"type":"add_note","page":1,"x":1,"y":1}]}"#,
+        )
+        .unwrap_err();
+        assert!(error.message.contains("missing field `text`"), "{error}");
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_accepted_and_trailing_json_is_not() {
+        let batch = r#"{"schema_version":1,"operations":[{"type":"undo"}]}"#;
+        assert!(parse_ops(format!("\u{feff}{batch}").as_bytes()).is_ok());
+        let error = parse_ops(format!("{batch}{batch}").as_bytes()).unwrap_err();
+        assert_eq!(error.code, "invalid_input");
+    }
+
+    #[test]
+    fn oversized_operations_are_rejected() {
+        let error = read_ops(&mut std::io::repeat(b' ')).unwrap_err();
+        assert_eq!(error.code, "invalid_input");
+    }
 }
