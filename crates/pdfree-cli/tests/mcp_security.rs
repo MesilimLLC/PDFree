@@ -27,10 +27,14 @@ fn secret_values_never_appear_in_json_rpc_errors_or_tool_results() {
     );
     assert_eq!(error["data"]["code"], "password_rejected");
 
-    // Mistakes an agent can make with a real password in hand.
+    // Mistakes an agent can make with a real password in hand. The
+    // underscore variant is identifier-shaped, so it passes name validation
+    // and reaches the lookup — the error for a variable that is not set must
+    // not repeat the name either, since the name may be the password.
     for arguments in [
         json!({"path": encrypted, "password": "sentinel-open-password"}),
         json!({"path": encrypted, "password_env": "sentinel-open-password"}),
+        json!({"path": encrypted, "password_env": "sentinel_open_password"}),
         json!({"path": encrypted, "password_env": ["sentinel-open-password"]}),
         json!({"sentinel-open-password": true}),
     ] {

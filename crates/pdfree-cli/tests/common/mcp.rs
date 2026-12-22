@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Only bounds a hang; no test expects a wait to end this way.
 pub const PATIENCE: Duration = Duration::from_secs(120);
@@ -204,6 +204,7 @@ impl Mcp {
 
     /// Poll a task until it ends.
     pub fn finish_task(&mut self, task: &str) -> Value {
+        let deadline = Instant::now() + PATIENCE;
         loop {
             let id = self.request("tasks/get", json!({"taskId": task}));
             let response = self.response(id);
@@ -212,6 +213,7 @@ impl Mcp {
             if state["status"] != "working" {
                 return state.clone();
             }
+            assert!(Instant::now() < deadline, "the task never ended: {state:#}");
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -250,7 +252,7 @@ impl Mcp {
                 Err(error) => panic!("the server did not stop: {error}"),
             }
         }
-        let code = self.child.wait().unwrap().code();
+        let code = wait_for_exit(&mut self.child);
         McpExit {
             code,
             stdout: self
@@ -268,7 +270,30 @@ impl Drop for Mcp {
     fn drop(&mut self) {
         drop(self.stdin.take());
         let _ = self.child.kill();
-        let _ = self.child.wait();
+        let deadline = Instant::now() + PATIENCE;
+        while self.child.try_wait().ok().flatten().is_none() {
+            if Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// Reap the child within PATIENCE, killing it if it outstays its welcome: a
+/// test that cannot end cannot report why the server misbehaved.
+fn wait_for_exit(child: &mut Child) -> Option<i32> {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status.code();
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the server did not exit within {PATIENCE:?}");
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
