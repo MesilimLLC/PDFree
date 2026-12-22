@@ -141,10 +141,9 @@ fn a_missing_password_variable_fails_before_the_document_is_considered() {
         .env(PASSWORD_VARIABLE, "")
         .report(2);
     assert_eq!(report["error"]["code"], "invalid_input");
-    assert_eq!(
-        report["error"]["details"]["environment_variable"],
-        PASSWORD_VARIABLE
-    );
+    // Even a variable that is set is not named: a password typed in place of
+    // its name is indistinguishable from one.
+    assert!(!report["error"].to_string().contains(PASSWORD_VARIABLE));
 }
 
 #[test]

@@ -73,21 +73,21 @@ pub fn load_secret_env(name: &str) -> Result<String, AutoError> {
             "password options take the name of an environment variable (letters, digits and underscores), not a password",
         ));
     }
-    let problem = |what: &str| {
-        AutoError::with_details(
-            pdfree_protocol::ERR_INVALID_INPUT,
-            format!("environment variable {name} {what}"),
-            false,
-            serde_json::json!({ "environment_variable": name }),
-        )
-    };
+    // The variable's name is never repeated, not even when it is set: the
+    // option exists to keep secrets off the command line, and a password
+    // typed there by mistake is indistinguishable from a name. The caller
+    // knows what they passed, so repeating it would only risk exposure.
     match std::env::var(name) {
-        Ok(value) if value.is_empty() => Err(problem("is empty")),
+        Ok(value) if value.is_empty() => Err(AutoError::invalid_input(
+            "the environment variable named by the password option is empty",
+        )),
         Ok(value) => Ok(value),
         Err(std::env::VarError::NotPresent) => Err(AutoError::invalid_input(
             "the environment variable named by the password option is not set",
         )),
-        Err(std::env::VarError::NotUnicode(_)) => Err(problem("is not valid Unicode")),
+        Err(std::env::VarError::NotUnicode(_)) => Err(AutoError::invalid_input(
+            "the environment variable named by the password option is not valid Unicode",
+        )),
     }
 }
 
