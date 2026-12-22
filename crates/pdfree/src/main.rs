@@ -382,6 +382,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     let w = ui.as_weak();
     let st = state.clone();
+    ui.on_settings_requested(move |row| {
+        if let Some(ui) = w.upgrade() {
+            st.borrow_mut().open_settings(&ui, row);
+        }
+    });
+    let w = ui.as_weak();
+    let st = state.clone();
+    ui.on_deck_side(move |direction| {
+        if let Some(ui) = w.upgrade() {
+            st.borrow().side_deck(&ui, direction);
+        }
+    });
+    let w = ui.as_weak();
+    let st = state.clone();
     ui.on_go_to_page(move |value| {
         w.upgrade()
             .is_some_and(|ui| st.borrow_mut().go_to_page(&ui, value.as_str()))

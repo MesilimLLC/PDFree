@@ -96,6 +96,9 @@ fn catalog_covers_exactly_the_actions_in_the_window() {
         let arguments = call.split(')').next().unwrap();
         used.extend(arguments.split('"').skip(1).step_by(2));
     }
+    // Only the Command Deck starts this one, so the window file never names it.
+    assert!(include_str!("../workbench.rs").contains(r#""read-page-text", "","#));
+    used.insert("read-page-text");
     let listed: Vec<_> = action_catalog().iter().map(|action| action.name).collect();
     assert!(listed.is_sorted(), "binary search needs a sorted catalog");
     let listed: BTreeSet<_> = listed.into_iter().collect();
@@ -115,7 +118,6 @@ fn actions_that_change_things_are_not_safe() {
         "pending-save",
         "form-next",
         "form-close",
-        "motion-settings",
         "thumbnails",
         "bookmarks",
         "clear-recents",

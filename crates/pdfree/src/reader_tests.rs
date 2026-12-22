@@ -552,29 +552,166 @@ fn form_first_selects_a_field_from_an_uncached_page() {
     assert_eq!(ui.get_form_name().as_str(), later_field.spec.name.as_str());
 }
 
-#[test]
-fn motion_settings_route_from_deck_and_obey_windows() {
-    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+/// A window wired like the running app for actions, the deck and Settings.
+fn settings_harness(width: f32, height: f32) -> (AppWindow, Rc<RefCell<State>>) {
     slint::platform::set_platform(Box::new(TestPlatform {
-        window,
+        window: MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer),
         clipboard: Rc::new(RefCell::new(String::new())),
     }))
     .unwrap();
-    let ui = AppWindow::new().unwrap();
-    ui.window().set_size(slint::LogicalSize::new(680., 480.));
+    let ui = new_window().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(width, height));
     ui.show().unwrap();
-    let mut state = State::new(Trace::new(Instant::now(), None).unwrap(), false);
-    state.action(&ui, "command-deck");
-    state.update_deck(&ui, "animation settings");
-    assert!(ui.get_deck_rows().row_data(0).unwrap().available);
-    let action = state.accept_deck(&ui, 0).unwrap();
-    assert_eq!(action, "motion-settings");
-    state.action(&ui, action);
-    assert!(ui.get_motion_settings_visible());
-    assert!(!ui.get_deck_visible());
-    state.action(&ui, "toggle-theme");
-    assert!(!ui.get_dark_mode(), "modal blocks background actions");
+    let state = Rc::new(RefCell::new(State::new(
+        Trace::new(Instant::now(), None).unwrap(),
+        false,
+    )));
+    let (shared, weak) = (state.clone(), ui.as_weak());
+    ui.on_action(move |action| {
+        shared
+            .borrow_mut()
+            .action(&weak.upgrade().unwrap(), action.as_str());
+    });
+    let (shared, weak) = (state.clone(), ui.as_weak());
+    ui.on_settings_requested(move |row| {
+        shared
+            .borrow_mut()
+            .open_settings(&weak.upgrade().unwrap(), row);
+    });
+    let (shared, weak) = (state.clone(), ui.as_weak());
+    ui.on_deck_update(move |text| {
+        shared
+            .borrow_mut()
+            .update_deck(&weak.upgrade().unwrap(), text.as_str());
+    });
+    let (shared, weak) = (state.clone(), ui.as_weak());
+    ui.on_deck_step(move |direction| {
+        shared
+            .borrow()
+            .step_deck(&weak.upgrade().unwrap(), direction);
+    });
+    let (shared, weak) = (state.clone(), ui.as_weak());
+    ui.on_deck_side(move |direction| {
+        shared
+            .borrow()
+            .side_deck(&weak.upgrade().unwrap(), direction);
+    });
+    (ui, state)
+}
 
+/// The control with this accessible label, not the text beside it.
+fn control(ui: &AppWindow, label: &str) -> ElementHandle {
+    ElementHandle::find_by_accessible_label(ui, label)
+        // Buttons report whether they are enabled, and choices report a value.
+        .find(|element| {
+            element.accessible_enabled().is_some() || element.accessible_value().is_some()
+        })
+        .unwrap_or_else(|| panic!("no control labelled {label}"))
+}
+
+#[test]
+fn deck_groups_commands_in_two_columns_and_arrows_follow_them() {
+    let (ui, state) = settings_harness(1280., 850.);
+    state.borrow_mut().open(&ui, fixture("blank.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |_, u| u.get_ready());
+    ui.invoke_action("command-deck".into());
+    let rows = || ui.get_deck_rows().iter().collect::<Vec<_>>();
+    let label = || {
+        ui.get_deck_rows()
+            .row_data(ui.get_deck_index() as usize)
+            .unwrap()
+            .label
+            .to_string()
+    };
+    let headings: Vec<_> = rows()
+        .iter()
+        .filter(|row| !row.group.is_empty())
+        .map(|row| (row.group.to_string(), row.column))
+        .collect();
+    assert_eq!(
+        headings,
+        [("File", 0), ("Edit", 0), ("Go to", 1), ("View", 1)]
+            .map(|(group, column)| (group.to_string(), column))
+    );
+    assert_eq!(rows().len(), 24, "settings stay out until typed for");
+    crate::capture::snapshot(&ui, "deck-two-columns").unwrap();
+    // With room for all of it, nothing is left below the fold.
+    let row = control(&ui, "Facing pages");
+    let footer = "Arrow keys to choose \u{b7} Enter to run \u{b7} Esc to close";
+    let footer = ElementHandle::find_by_accessible_label(&ui, footer)
+        .next()
+        .unwrap();
+    let bottom = row.absolute_position().y + row.size().height;
+    assert!(
+        bottom <= footer.absolute_position().y,
+        "the last row is cut off"
+    );
+
+    assert_eq!(label(), "Open PDF");
+    for expected in ["Save", "Save as copy", "Print", "Close document"] {
+        press_key(&ui, Key::DownArrow.into());
+        assert_eq!(label(), expected);
+    }
+    // Undo, Redo and Highlight selection cannot run on an untouched page.
+    press_key(&ui, Key::DownArrow.into());
+    assert_eq!(label(), "Add note");
+
+    let top = rows()[ui.get_deck_index() as usize].top;
+    press_key(&ui, Key::RightArrow.into());
+    let right = rows()[ui.get_deck_index() as usize].clone();
+    assert_eq!(right.column, 1);
+    assert!((right.top - top).abs() <= 32., "{} beside {top}", right.top);
+    press_key(&ui, Key::LeftArrow.into());
+    assert_eq!(label(), "Add note");
+
+    // Typing gives one list, and the arrows go back to editing the text.
+    press_key(&ui, "z".into());
+    press_key(&ui, "o".into());
+    let found = rows();
+    assert!(
+        found
+            .iter()
+            .all(|row| row.column < 0 && row.group.is_empty())
+    );
+    assert_eq!(label(), "Zoom in");
+    press_key(&ui, Key::LeftArrow.into());
+    press_key(&ui, "o".into());
+    assert_eq!(ui.get_deck_query(), "zoo");
+    press_key(&ui, Key::Escape.into());
+
+    ui.window().dispatch_event(WindowEvent::Resized {
+        size: slint::LogicalSize::new(680., 480.),
+    });
+    ui.invoke_action("command-deck".into());
+    assert!(rows().iter().all(|row| row.column < 0));
+    assert_eq!(rows().iter().filter(|row| !row.group.is_empty()).count(), 4);
+    crate::capture::snapshot(&ui, "deck-one-column").unwrap();
+}
+
+#[test]
+fn settings_hold_behaviour_and_the_deck_opens_them_at_a_row() {
+    let (ui, state) = settings_harness(680., 480.);
+    for (query, label, row) in [
+        ("animations", "Animations", 2),
+        ("dark", "Dark or light mode", 0),
+        ("agent", "Agent control", 6),
+    ] {
+        ui.invoke_action("command-deck".into());
+        state.borrow_mut().update_deck(&ui, query);
+        let first = ui.get_deck_rows().row_data(0).unwrap();
+        assert_eq!(first.label, label);
+        assert_eq!(first.detail, "Settings");
+        assert!(state.borrow_mut().accept_deck(&ui, 0).is_none());
+        assert!(ui.get_settings_visible() && !ui.get_deck_visible());
+        assert_eq!(ui.get_settings_focus(), row);
+        press_key(&ui, Key::Escape.into());
+        assert!(!ui.get_settings_visible());
+        assert!(ui.get_help_title().is_empty());
+    }
+
+    ui.invoke_settings_requested(0);
+    ui.invoke_action("command-deck".into());
+    assert!(!ui.get_deck_visible(), "Settings block background actions");
     ui.set_reduced_motion(false);
     assert!(ui.get_step_motion());
     ui.set_motion_mode(1);
@@ -585,9 +722,73 @@ fn motion_settings_route_from_deck_and_obey_windows() {
     assert!(ui.get_step_motion());
     ui.set_reduced_motion(true);
     assert!(!ui.get_step_motion());
-    press_key(&ui, Key::Escape.into());
-    assert!(!ui.get_motion_settings_visible());
-    assert!(ui.get_help_title().is_empty());
+
+    ui.window().dispatch_event(WindowEvent::Resized {
+        size: slint::LogicalSize::new(1280., 900.),
+    });
+    slint::platform::update_timers_and_animations();
+    // Recent files can be turned off and on without leaving the screen.
+    let recents = ui.get_recents_enabled();
+    control(&ui, "Remember recent files").invoke_accessible_default_action();
+    assert_eq!(ui.get_recents_enabled(), !recents);
+    assert!(ui.get_settings_visible());
+    control(&ui, "High contrast").invoke_accessible_default_action();
+    assert!(ui.get_high_contrast());
+    control(&ui, "Show keyboard shortcuts").invoke_accessible_default_action();
+    assert!(!ui.get_settings_visible());
+    assert_eq!(ui.get_help_title(), "Keyboard shortcuts");
+}
+
+#[test]
+fn settings_rows_stay_in_view_and_tab_wraps_at_minimum_size() {
+    let (ui, _state) = settings_harness(680., 480.);
+    ui.set_reduced_motion(false);
+    let in_view = |label: &str| {
+        slint::platform::update_timers_and_animations();
+        let element = control(&ui, label);
+        let (top, size) = (element.absolute_position().y, element.size().height);
+        assert!(
+            top >= 40. && top + size <= 440.,
+            "{label} must be inside the panel: {top} + {size}"
+        );
+    };
+    let labels = [
+        "Dark mode",
+        "High contrast",
+        "Animations",
+        "Remember recent files",
+        "Clear form detection cache",
+        "Local agent access",
+        "Show keyboard shortcuts",
+        "Show About PDFree",
+    ];
+    for high_contrast in [false, true] {
+        ui.set_high_contrast(high_contrast);
+        control(&ui, "Settings").invoke_accessible_default_action();
+        assert!(ui.get_settings_visible());
+        let cache = ui.get_form_text().clear_cache.to_string();
+        for (step, label) in labels.iter().enumerate() {
+            if step > 0 {
+                press_key(&ui, Key::Tab.into());
+            }
+            in_view(if label.starts_with("Clear") {
+                &cache
+            } else {
+                label
+            });
+        }
+        crate::capture::snapshot(&ui, &format!("settings-{high_contrast}")).unwrap();
+        // Past the last row: Close, then back to the first.
+        press_key(&ui, Key::Tab.into());
+        press_key(&ui, Key::Tab.into());
+        let dark = ui.get_dark_mode();
+        press_key(&ui, Key::Return.into());
+        assert_eq!(ui.get_dark_mode(), !dark);
+        // And backwards from the first row to Close.
+        press_key(&ui, Key::Backtab.into());
+        press_key(&ui, Key::Return.into());
+        assert!(!ui.get_settings_visible());
+    }
 }
 
 #[test]
@@ -611,11 +812,9 @@ fn agent_control_setting_is_chosen_from_the_deck() {
 
     state.action(&ui, "command-deck");
     state.update_deck(&ui, "agent control");
-    let action = state.accept_deck(&ui, 0).unwrap();
-    assert_eq!(action, "agent-settings");
-    state.action(&ui, action);
-    assert!(ui.get_motion_settings_visible());
-    assert_eq!(ui.get_settings_page(), 1);
+    assert!(state.accept_deck(&ui, 0).is_none());
+    assert!(ui.get_settings_visible());
+    assert_eq!(ui.get_settings_focus(), 6);
     assert_eq!(ui.get_agent_control_mode(), 0);
     state.choose_agent_control(&ui, 3);
     assert_eq!((saved(), ui.get_agent_control_mode()), (full, 3));
@@ -641,10 +840,8 @@ fn agent_control_setting_is_chosen_from_the_deck() {
     assert!(!ui.get_agent_control_unsaved());
     assert_eq!(saved(), None);
 
-    // Shift+Tab stays in the panel: from the choice it reaches Close.
-    press_key(&ui, Key::Backtab.into());
-    press_key(&ui, Key::Return.into());
-    assert!(!ui.get_motion_settings_visible());
+    press_key(&ui, Key::Escape.into());
+    assert!(!ui.get_settings_visible());
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
@@ -2254,64 +2451,27 @@ fn clear_cache_action_works_without_a_document_or_form_panel() {
     });
     assert!(!ui.get_ready());
     assert_eq!(ui.get_form_mode(), 0);
-    let more = ElementHandle::find_by_accessible_label(&ui, "More actions")
-        .next()
-        .expect("the More button must exist");
-    let more_position = more.absolute_position();
-    let more_size = more.size();
-    let more = slint::LogicalPosition::new(
-        more_position.x + more_size.width / 2.,
-        more_position.y + more_size.height / 2.,
-    );
-    let open_more = || {
-        ui.window().dispatch_event(WindowEvent::PointerPressed {
-            position: more,
-            button: PointerEventButton::Left,
-        });
-        ui.window().dispatch_event(WindowEvent::PointerReleased {
-            position: more,
-            button: PointerEventButton::Left,
-        });
-        assert!(
-            ui.get_more_menu_visible(),
-            "the More click must open the menu"
-        );
-    };
-    open_more();
-    wait(&mut state.borrow_mut(), &ui, |_, u| {
-        u.get_more_menu_visible() && u.get_more_index() == 1
+    let (settings, weak) = (state.clone(), ui.as_weak());
+    ui.on_settings_requested(move |row| {
+        settings
+            .borrow_mut()
+            .open_settings(&weak.upgrade().unwrap(), row);
     });
-    for _ in 0..15 {
-        if ui.get_more_index() == 10 {
-            break;
-        }
-        press_key(&ui, Key::DownArrow.into());
-    }
-    assert_eq!(
-        ui.get_more_index(),
-        10,
-        "keyboard focus must reach the detection-cache item"
-    );
-    press_key(&ui, Key::Return.into());
+    control(&ui, "Settings").invoke_accessible_default_action();
+    control(&ui, &ui.get_form_text().clear_cache).invoke_accessible_default_action();
     wait(&mut state.borrow_mut(), &ui, |_, u| {
         u.get_file_message()
             .starts_with("There are no saved field scan results")
     });
-    assert!(!ui.get_more_menu_visible());
+    assert!(ui.get_settings_visible());
     assert_eq!(
         ui.get_form_status(),
         "There are no saved field scan results."
     );
     assert_eq!(ui.get_file_message(), ui.get_form_status());
-    open_more();
-    crate::capture::snapshot(&ui, "more-clear-cache").unwrap();
-    ui.window().set_size(slint::LogicalSize::new(820., 850.));
-    state.borrow_mut().tick(&ui);
-    crate::capture::snapshot(&ui, "more-clear-cache-narrow").unwrap();
+    press_key(&ui, Key::Escape.into());
 
     // The same action still reports through the Form panel when it is open.
-    ui.set_more_menu_visible(false);
-    ui.window().set_size(slint::LogicalSize::new(1180., 850.));
     state.borrow_mut().open(&ui, fixture("blank.pdf"));
     wait(&mut state.borrow_mut(), &ui, |_, u| u.get_ready());
     ui.invoke_action("form-prepare".into());
@@ -2322,269 +2482,6 @@ fn clear_cache_action_works_without_a_document_or_form_panel() {
             .starts_with("There are no saved field scan results")
     });
     assert_eq!(ui.get_file_message(), ui.get_form_status());
-}
-
-#[test]
-fn more_menu_keyboard_keeps_items_visible_at_minimum_size() {
-    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(TestPlatform {
-        window,
-        clipboard: Rc::new(RefCell::new(String::new())),
-    }))
-    .unwrap();
-    let ui = new_window().unwrap();
-    ui.window().set_size(slint::LogicalSize::new(680., 480.));
-    ui.show().unwrap();
-    let state = Rc::new(RefCell::new(State::new(
-        Trace::new(Instant::now(), None).unwrap(),
-        false,
-    )));
-    let callback = state.clone();
-    let weak = ui.as_weak();
-    ui.on_action(move |action| {
-        callback
-            .borrow_mut()
-            .action(&weak.upgrade().unwrap(), action.as_str())
-    });
-    state.borrow_mut().open(&ui, fixture("blank.pdf"));
-    wait(&mut state.borrow_mut(), &ui, |_, u| u.get_ready());
-    assert!(
-        !ui.get_recents_enabled(),
-        "the test starts with recents off"
-    );
-    ui.invoke_focus_more_trigger();
-    press_key(&ui, Key::Return.into());
-    wait(&mut state.borrow_mut(), &ui, |_, u| {
-        u.get_more_menu_visible() && u.get_more_index() == 0
-    });
-    let pane = ElementHandle::find_by_accessible_label(&ui, "More menu")
-        .next()
-        .expect("the More menu must be accessible");
-    let assert_visible = |label: &str| {
-        let pane_pos = pane.absolute_position();
-        let pane_size = pane.size();
-        let item = ElementHandle::find_by_accessible_label(&ui, label)
-            .next()
-            .unwrap_or_else(|| panic!("the {label} item must exist"));
-        let pos = item.absolute_position();
-        let size = item.size();
-        assert!(
-            pos.y >= pane_pos.y - 0.5
-                && pos.x >= pane_pos.x - 0.5
-                && pos.y + size.height <= pane_pos.y + pane_size.height + 0.5
-                && pos.x + size.width <= pane_pos.x + pane_size.width + 0.5,
-            "{label} must stay inside the menu: {pos:?} {size:?} in {pane_pos:?} {pane_size:?}"
-        );
-    };
-    let expected = [
-        (0, "Print"),
-        (
-            1,
-            if ui.get_dark_mode() {
-                "Light mode"
-            } else {
-                "Dark mode"
-            },
-        ),
-        (
-            2,
-            if ui.get_high_contrast() {
-                "Use normal contrast"
-            } else {
-                "Use high contrast"
-            },
-        ),
-        (3, "Read page text"),
-        (4, "Commands"),
-        (5, "Close document"),
-        (6, "Keyboard shortcuts"),
-        (7, "About PDFree"),
-        (8, "Remember recent files"),
-        (10, "Clear saved scan results"),
-        (11, "Manage pages"),
-        (12, "Notes & highlights"),
-        (13, "Animation settings…"),
-    ];
-    assert_visible(expected[0].1);
-    assert_visible(if ui.get_high_contrast() {
-        "Use normal contrast"
-    } else {
-        "Use high contrast"
-    });
-    // When the last rows are disabled, End must land on the last enabled row.
-    ui.set_file_busy(true);
-    press_key(&ui, Key::End.into());
-    let last_enabled = if ui.get_recents_enabled() { 9 } else { 8 };
-    wait(&mut state.borrow_mut(), &ui, |_, u| {
-        u.get_more_index() == last_enabled
-    });
-    assert_visible(if ui.get_recents_enabled() {
-        "Clear recent files"
-    } else {
-        "Remember recent files"
-    });
-    ui.set_file_busy(false);
-    press_key(&ui, Key::End.into());
-    wait(&mut state.borrow_mut(), &ui, |_, u| {
-        u.get_more_index() == 13
-    });
-    assert_visible("Animation settings…");
-    press_key(&ui, Key::Home.into());
-    wait(&mut state.borrow_mut(), &ui, |_, u| u.get_more_index() == 0);
-    assert_visible("Print");
-    for (index, label) in expected.iter().skip(1) {
-        press_key(&ui, Key::DownArrow.into());
-        wait(&mut state.borrow_mut(), &ui, |_, u| {
-            u.get_more_index() == *index
-        });
-        assert_visible(label);
-    }
-    for (index, label) in expected.iter().rev().skip(1) {
-        press_key(&ui, Key::UpArrow.into());
-        wait(&mut state.borrow_mut(), &ui, |_, u| {
-            u.get_more_index() == *index
-        });
-        assert_visible(label);
-    }
-    // Return on the focused item must still run its action.
-    for _ in 0..6 {
-        press_key(&ui, Key::DownArrow.into());
-    }
-    wait(&mut state.borrow_mut(), &ui, |_, u| u.get_more_index() == 6);
-    press_key(&ui, Key::Return.into());
-    wait(&mut state.borrow_mut(), &ui, |_, u| {
-        u.get_help_title() == "Keyboard shortcuts"
-    });
-}
-
-#[test]
-fn more_menu_focus_keeps_items_visible_at_minimum_size() {
-    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(TestPlatform {
-        window,
-        clipboard: Rc::new(RefCell::new(String::new())),
-    }))
-    .unwrap();
-    let ui = new_window().unwrap();
-    ui.window().set_size(slint::LogicalSize::new(680., 480.));
-    ui.show().unwrap();
-    let state = Rc::new(RefCell::new(State::new(
-        Trace::new(Instant::now(), None).unwrap(),
-        false,
-    )));
-    let callback = state.clone();
-    let weak = ui.as_weak();
-    ui.on_action(move |action| {
-        callback
-            .borrow_mut()
-            .action(&weak.upgrade().unwrap(), action.as_str())
-    });
-    state.borrow_mut().open(&ui, fixture("blank.pdf"));
-    wait(&mut state.borrow_mut(), &ui, |_, u| u.get_ready());
-    ui.set_recents_enabled(true);
-    ui.invoke_focus_more_trigger();
-    press_key(&ui, Key::Return.into());
-    wait(&mut state.borrow_mut(), &ui, |_, u| {
-        u.get_more_menu_visible() && u.get_more_index() == 0
-    });
-    let pane = ElementHandle::find_by_accessible_label(&ui, "More menu")
-        .next()
-        .expect("the More menu must be accessible");
-    let assert_visible = |label: &str| {
-        let pane_pos = pane.absolute_position();
-        let pane_size = pane.size();
-        let item = ElementHandle::find_by_accessible_label(&ui, label)
-            .next()
-            .unwrap_or_else(|| panic!("the {label} item must exist"));
-        let pos = item.absolute_position();
-        let size = item.size();
-        assert!(
-            pos.y >= pane_pos.y - 0.5 && pos.y + size.height <= pane_pos.y + pane_size.height + 0.5,
-            "{label} must stay inside the menu: {pos:?} {size:?} in {pane_pos:?} {pane_size:?}"
-        );
-    };
-    let expected = [
-        (0, "Print"),
-        (
-            1,
-            if ui.get_dark_mode() {
-                "Light mode"
-            } else {
-                "Dark mode"
-            },
-        ),
-        (
-            2,
-            if ui.get_high_contrast() {
-                "Use normal contrast"
-            } else {
-                "Use high contrast"
-            },
-        ),
-        (3, "Read page text"),
-        (4, "Commands"),
-        (5, "Close document"),
-        (6, "Keyboard shortcuts"),
-        (7, "About PDFree"),
-        (8, "Turn off recent files"),
-        (9, "Clear recent files"),
-        (10, "Clear saved scan results"),
-        (11, "Manage pages"),
-        (12, "Notes & highlights"),
-        (13, "Animation settings…"),
-    ];
-    assert_visible(expected[0].1);
-    assert_visible(if ui.get_high_contrast() {
-        "Use normal contrast"
-    } else {
-        "Use high contrast"
-    });
-    // When the last rows are disabled, End must land on the last enabled row.
-    ui.set_file_busy(true);
-    press_key(&ui, Key::End.into());
-    let last_enabled = if ui.get_recents_enabled() { 9 } else { 8 };
-    wait(&mut state.borrow_mut(), &ui, |_, u| {
-        u.get_more_index() == last_enabled
-    });
-    assert_visible(if ui.get_recents_enabled() {
-        "Clear recent files"
-    } else {
-        "Remember recent files"
-    });
-    ui.set_file_busy(false);
-    press_key(&ui, Key::End.into());
-    wait(&mut state.borrow_mut(), &ui, |_, u| {
-        u.get_more_index() == 13
-    });
-    assert_visible("Animation settings…");
-    press_key(&ui, Key::Home.into());
-    wait(&mut state.borrow_mut(), &ui, |_, u| u.get_more_index() == 0);
-    assert_visible("Print");
-    for (index, label) in expected.iter().skip(1) {
-        press_key(&ui, Key::DownArrow.into());
-        wait(&mut state.borrow_mut(), &ui, |_, u| {
-            u.get_more_index() == *index
-        });
-        assert_visible(label);
-    }
-    for (index, label) in expected.iter().rev().skip(1) {
-        press_key(&ui, Key::UpArrow.into());
-        wait(&mut state.borrow_mut(), &ui, |_, u| {
-            u.get_more_index() == *index
-        });
-        assert_visible(label);
-    }
-    // The last item must still run its action after the full keyboard pass.
-    for _ in 0..13 {
-        press_key(&ui, Key::DownArrow.into());
-    }
-    wait(&mut state.borrow_mut(), &ui, |_, u| {
-        u.get_more_index() == 13
-    });
-    press_key(&ui, Key::Return.into());
-    wait(&mut state.borrow_mut(), &ui, |_, u| {
-        u.get_motion_settings_visible()
-    });
 }
 
 #[test]
@@ -4077,12 +3974,12 @@ fn editing_flows(state: &Rc<RefCell<State>>, ui: &AppWindow, window: &Rc<Minimal
     assert!(!ui.get_pending_open());
     state.borrow_mut().action(ui, "page-tools");
     assert!(ui.get_page_tools_visible());
-    ui.set_motion_settings_visible(true);
-    ui.set_help_title("Animation settings".into());
+    ui.set_settings_visible(true);
+    ui.set_help_title("Settings".into());
     assert!(!state.borrow_mut().request_close(ui));
     assert!(ui.get_pending_open() && ui.get_pending_close());
     assert!(!ui.get_page_tools_visible());
-    assert!(!ui.get_motion_settings_visible());
+    assert!(!ui.get_settings_visible());
     assert!(ui.get_help_title().is_empty());
     state.borrow_mut().action(ui, "pending-cancel");
     assert!(!ui.get_pending_open() && ui.get_dirty_document());
@@ -4222,16 +4119,8 @@ fn workbench_accessible_text_and_runnable_deck_selection() {
     assert_eq!(ui.get_deck_index(), -1);
     state.update_deck(&ui, "");
     state.step_deck(&ui, 1);
-    let next = ui.get_deck_index();
-    assert!(
-        next > 1
-            && ui
-                .get_deck_rows()
-                .row_data(next as usize)
-                .unwrap()
-                .available
-    );
-    state.step_deck(&ui, -1);
+    assert_eq!(ui.get_deck_index(), 0);
+    state.side_deck(&ui, 1);
     assert_eq!(ui.get_deck_index(), 0);
     ui.invoke_dismiss_deck();
 

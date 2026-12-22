@@ -121,13 +121,8 @@ impl GuiControl for UiGuiControl<'_> {
         if action == "password-cancel" && !self.ui.get_password_required() {
             return Err(GuiError::Unavailable("No password is being asked for."));
         }
-        // The action that shows this panel also closes it for an agent.
-        if action == "motion-settings" && self.ui.get_motion_settings_visible() {
-            self.ui.invoke_dismiss_help();
-            return Ok(());
-        }
         // The window ignores these silently, so say so instead.
-        if self.ui.get_motion_settings_visible()
+        if self.ui.get_settings_visible()
             || (self.ui.get_pending_open() && !action.starts_with("pending-"))
         {
             return Err(GuiError::Unavailable(BUSY));
@@ -176,7 +171,7 @@ pub fn snapshot(ui: &AppWindow) -> GuiStateSnapshot {
         pending_open: ui.get_pending_open(),
         pending_close: ui.get_pending_close(),
         deck_visible: ui.get_deck_visible(),
-        more_menu_visible: ui.get_more_menu_visible(),
+        settings_visible: ui.get_settings_visible(),
         view_menu_visible: ui.get_view_menu_visible(),
         context_visible: ui.get_context_visible(),
         page_text_visible: ui.get_page_text_visible(),

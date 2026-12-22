@@ -312,7 +312,13 @@ impl State {
     }
 
     pub fn action(&mut self, ui: &AppWindow, action: &str) {
-        if ui.get_motion_settings_visible() {
+        // The Settings screen blocks the window, apart from its own buttons.
+        if ui.get_settings_visible()
+            && !matches!(
+                action,
+                "toggle-recents" | "clear-recents" | "form-clear-cache"
+            )
+        {
             return;
         }
         if ui.get_highlight_options_visible() {
