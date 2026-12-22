@@ -12,7 +12,7 @@ making changes; it is intentionally short and stable.
 | `crates/pdfree` | Slint GUI application. Owns models, dialogs, traces, and display state. |
 | `crates/pdfree-protocol` | Versioned agent-facing wire contracts: DTOs, stable error codes, validation that needs no open document, JSON Schema generation. Data only — no engine access. |
 | `crates/pdfree-automation` | Blocking transactional automation facade over pdf-engine. Sessions, queries, mutations, detection, signing, printing. Shared print primitives also serve the GUI. |
-| `crates/pdfree-cli` | `pdfree-cli`, the machine-first JSON command line over pdfree-automation. Prints exactly one JSON report per command. |
+| `crates/pdfree-cli` | `pdfree-cli`, the machine-first JSON command line over pdfree-automation. Prints exactly one JSON report per command. `pdfree-cli mcp` is the stdio MCP server; there stdout carries only protocol messages. |
 
 Dependency direction is one-way: `viewer-core` ← `pdf-engine` ←
 `pdfree-automation` ← `pdfree` / `pdfree-cli`. `pdfree` also uses `pdf-engine`

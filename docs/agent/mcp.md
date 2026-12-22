@@ -119,6 +119,10 @@ line report, and the [error codes](cli.md) are the same.
 
 The numeric code is `-32602` for `invalid_input` and `-32000` for the rest.
 
+If a change or a write times out, its outcome is unknown. The document then
+answers `stale_revision`: check whether the output file exists, then close the
+handle and open the file again.
+
 ## Security
 
 - The server has the rights of the user who starts it and can read any PDF that

@@ -43,7 +43,7 @@ pub fn capabilities() -> Outcome {
             ocr_languages: pdfree_automation::PACKAGED_OCR_LANGUAGES
                 .map(str::to_owned)
                 .to_vec(),
-            mcp: false,
+            mcp: true,
             safety: Safety {
                 new_outputs_no_overwrite: true,
                 in_place_requires_explicit_flag: true,

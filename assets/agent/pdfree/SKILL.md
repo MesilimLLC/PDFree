@@ -11,7 +11,9 @@ state between commands: each one opens the file, does one thing and exits.
 ## Choose a surface
 
 - **CLI** (`pdfree-cli <command>`): use this by default.
-- **MCP**: the MCP server is not part of this version. Use the CLI.
+- **MCP** (`pdfree-cli mcp`): a server that an MCP client starts and keeps
+  running. If you have tools named `pdfree_...`, use those: open documents stay
+  open between calls, so several edits need only one save.
 - **GUI** (`pdfree`): for a person. Do not automate its window.
 
 ## First commands

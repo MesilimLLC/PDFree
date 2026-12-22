@@ -26,11 +26,14 @@ the index for that work.
   [SKILL.md](../../assets/agent/pdfree/SKILL.md), also printed by
   `pdfree-cli guide`.
 
+**MCP server (implemented, experimental):**
+
+- `pdfree-cli mcp` — a stdio-only Model Context Protocol server that keeps a
+  bounded number of documents open for one client. Reference:
+  [mcp.md](mcp.md).
+
 ## What arrives in later plans
 
-- **MCP server** (`pdfree-cli mcp`): a stdio-only Model Context Protocol server
-  owning bounded automation sessions. Plan:
-  `docs/superpowers/plans/2026-12-14-agent-mcp.md`.
 - **GUI compatibility**: inspectability and a guarded control bridge for the
   live application. Plan:
   `docs/superpowers/plans/2026-12-14-agent-gui-compatibility.md`.

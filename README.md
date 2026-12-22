@@ -56,7 +56,7 @@ pdfree-cli info ./tests/corpus/office.pdf
 pdfree-cli extract ./tests/corpus/office.pdf --pages 1 --output ./first-page.pdf
 ```
 
-New files never replace existing ones, and passwords are passed by environment variable name only. Read the [command reference](docs/agent/cli.md), or run `pdfree-cli guide` for the short version written for agents.
+New files never replace existing ones, and passwords are passed by environment variable name only. Read the [command reference](docs/agent/cli.md), or run `pdfree-cli guide` for the short version written for agents. `pdfree-cli mcp` offers the same operations to MCP clients; see the [server reference](docs/agent/mcp.md).
 
 ## Validation
 

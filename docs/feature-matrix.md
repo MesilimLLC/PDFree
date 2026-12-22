@@ -47,7 +47,7 @@ Statuses describe application behavior, not everything MuPDF could support.
 | Automation signing and verification | Implemented, experimental | Incremental signing of one unsigned field; encrypted-document verification through coordinator inspection; certificate claims reported without secret material |
 | Automation printing | Implemented, experimental | Shared primitives with the GUI; Windows copy retained for spooler, Linux private copy removed after CUPS resolution |
 | Agent CLI | Implemented, experimental | `pdfree-cli`: one JSON report per command, stable exit codes, passwords by environment variable only; Windows and Linux |
-| MCP server | Unsupported in prototype | Separate approved plan |
+| MCP server | Implemented, experimental | `pdfree-cli mcp`: stdio only; saving in place, renaming, signing and printing each need their own flag; Windows and Linux |
 | Redaction, searchable-text OCR, compression, conversion | Unsupported in prototype | Detection OCR does not add a text layer |
 | Existing content editing | Unsupported in prototype | Separate fidelity research |
 | AI, cloud, telemetry | Unsupported in prototype | No startup services or network runtime |
