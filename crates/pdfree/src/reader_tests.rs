@@ -449,11 +449,11 @@ fn first_field_starts_at_page_one_and_scan_result_keeps_its_scope() {
     );
     assert_eq!(
         ui.get_detection_status(),
-        "No new fields found on page 1. Draw one manually, or try a broader scope."
+        "No new fields found on page 1. Draw one manually, or try scanning more pages."
     );
     assert_eq!(
         ui.get_form_status(),
-        "No new fields found on page 1. Draw one manually, or try a broader scope.",
+        "No new fields found on page 1. Draw one manually, or try scanning more pages.",
         "the visible form status must replace the completed scan message"
     );
 }
@@ -541,7 +541,7 @@ fn motion_settings_route_from_deck_and_obey_windows() {
     ui.show().unwrap();
     let mut state = State::new(Trace::new(Instant::now(), None).unwrap(), false);
     state.action(&ui, "command-deck");
-    state.update_deck(&ui, "motion settings");
+    state.update_deck(&ui, "animation settings");
     assert!(ui.get_deck_rows().row_data(0).unwrap().available);
     let action = state.accept_deck(&ui, 0).unwrap();
     assert_eq!(action, "motion-settings");
@@ -2053,7 +2053,7 @@ fn reopening_the_same_file_reuses_detection_cache() {
             && u.get_detection_status().starts_with("No new fields found")
     });
     assert!(
-        !ui.get_detection_status().contains("Reused cached"),
+        !ui.get_detection_status().contains("Used saved"),
         "{}: the first run must not use the cache",
         ui.get_detection_status()
     );
@@ -2064,11 +2064,11 @@ fn reopening_the_same_file_reuses_detection_cache() {
     wait(&mut state.borrow_mut(), &ui, |_, u| {
         !u.get_file_busy()
             && !u.get_form_detecting()
-            && u.get_detection_status().contains("Reused cached results")
+            && u.get_detection_status().contains("Used saved results")
     });
     assert!(
         ui.get_detection_status()
-            .contains("no page recognition was needed"),
+            .contains("Used saved results for all pages."),
         "{}",
         ui.get_detection_status()
     );
@@ -2111,7 +2111,7 @@ fn new_app_session_reuses_saved_detection_page_results() {
             && u.get_detection_status().starts_with("No new fields found")
     });
     assert!(
-        !ui.get_detection_status().contains("Reused cached"),
+        !ui.get_detection_status().contains("Used saved"),
         "{}: the first session must scan the page",
         ui.get_detection_status()
     );
@@ -2136,11 +2136,11 @@ fn new_app_session_reuses_saved_detection_page_results() {
     wait(&mut second, &ui, |_, u| {
         !u.get_file_busy()
             && !u.get_form_detecting()
-            && u.get_detection_status().contains("Reused cached results")
+            && u.get_detection_status().contains("Used saved results")
     });
     assert!(
         ui.get_detection_status()
-            .contains("no page recognition was needed"),
+            .contains("Used saved results for all pages."),
         "{}",
         ui.get_detection_status()
     );
@@ -2212,12 +2212,13 @@ fn clear_cache_action_works_without_a_document_or_form_panel() {
     );
     press_key(&ui, Key::Return.into());
     wait(&mut state.borrow_mut(), &ui, |_, u| {
-        u.get_file_message().starts_with("Detection cache is empty")
+        u.get_file_message()
+            .starts_with("There are no saved field scan results")
     });
     assert!(!ui.get_more_menu_visible());
     assert_eq!(
         ui.get_form_status(),
-        "Detection cache is empty. No files were removed."
+        "There are no saved field scan results."
     );
     assert_eq!(ui.get_file_message(), ui.get_form_status());
     open_more();
@@ -2235,7 +2236,8 @@ fn clear_cache_action_works_without_a_document_or_form_panel() {
     wait(&mut state.borrow_mut(), &ui, |_, u| u.get_form_mode() == 1);
     ui.invoke_action("form-clear-cache".into());
     wait(&mut state.borrow_mut(), &ui, |_, u| {
-        u.get_form_status().starts_with("Detection cache is empty")
+        u.get_form_status()
+            .starts_with("There are no saved field scan results")
     });
     assert_eq!(ui.get_file_message(), ui.get_form_status());
 }
@@ -2311,15 +2313,15 @@ fn more_menu_keyboard_keeps_items_visible_at_minimum_size() {
             },
         ),
         (3, "Read page text"),
-        (4, "Command Deck"),
+        (4, "Commands"),
         (5, "Close document"),
         (6, "Keyboard shortcuts"),
         (7, "About PDFree"),
         (8, "Remember recent files"),
-        (10, "Clear detection cache"),
+        (10, "Clear saved scan results"),
         (11, "Manage pages"),
-        (12, "Annotations"),
-        (13, "Motion settings…"),
+        (12, "Notes & highlights"),
+        (13, "Animation settings…"),
     ];
     assert_visible(expected[0].1);
     assert_visible(if ui.get_high_contrast() {
@@ -2344,7 +2346,7 @@ fn more_menu_keyboard_keeps_items_visible_at_minimum_size() {
     wait(&mut state.borrow_mut(), &ui, |_, u| {
         u.get_more_index() == 13
     });
-    assert_visible("Motion settings…");
+    assert_visible("Animation settings…");
     press_key(&ui, Key::Home.into());
     wait(&mut state.borrow_mut(), &ui, |_, u| u.get_more_index() == 0);
     assert_visible("Print");
@@ -2438,16 +2440,16 @@ fn more_menu_focus_keeps_items_visible_at_minimum_size() {
             },
         ),
         (3, "Read page text"),
-        (4, "Command Deck"),
+        (4, "Commands"),
         (5, "Close document"),
         (6, "Keyboard shortcuts"),
         (7, "About PDFree"),
         (8, "Turn off recent files"),
         (9, "Clear recent files"),
-        (10, "Clear detection cache"),
+        (10, "Clear saved scan results"),
         (11, "Manage pages"),
-        (12, "Annotations"),
-        (13, "Motion settings…"),
+        (12, "Notes & highlights"),
+        (13, "Animation settings…"),
     ];
     assert_visible(expected[0].1);
     assert_visible(if ui.get_high_contrast() {
@@ -2472,7 +2474,7 @@ fn more_menu_focus_keeps_items_visible_at_minimum_size() {
     wait(&mut state.borrow_mut(), &ui, |_, u| {
         u.get_more_index() == 13
     });
-    assert_visible("Motion settings…");
+    assert_visible("Animation settings…");
     press_key(&ui, Key::Home.into());
     wait(&mut state.borrow_mut(), &ui, |_, u| u.get_more_index() == 0);
     assert_visible("Print");
@@ -3994,7 +3996,7 @@ fn editing_flows(state: &Rc<RefCell<State>>, ui: &AppWindow, window: &Rc<Minimal
     state.borrow_mut().action(ui, "page-tools");
     assert!(ui.get_page_tools_visible());
     ui.set_motion_settings_visible(true);
-    ui.set_help_title("Motion settings".into());
+    ui.set_help_title("Animation settings".into());
     assert!(!state.borrow_mut().request_close(ui));
     assert!(ui.get_pending_open() && ui.get_pending_close());
     assert!(!ui.get_page_tools_visible());
@@ -5735,7 +5737,7 @@ fn signing_dialog_limit_disables_submit_and_matches_validation() {
     let actions = Rc::new(RefCell::new(Vec::new()));
     let captured = actions.clone();
     ui.on_action(move |name| captured.borrow_mut().push(name.to_string()));
-    ui.set_digital_target("Output: signed.pdf".into());
+    ui.set_digital_target("signed.pdf".into());
     ui.set_digital_visible(true);
     slint::platform::update_timers_and_animations();
     let submit_enabled = || {
@@ -5919,7 +5921,7 @@ fn signing_dialog_details_height_grows_with_rows_and_stays_in_view() {
                 label: if index == 0 {
                     "Signed (as the signer states)".into()
                 } else {
-                    "Certificate subject".into()
+                    "Issued to".into()
                 },
                 value: "2026-12-18 09:14:52 +00:00".into(),
             })
@@ -7712,7 +7714,7 @@ fn review_queue_suggests_types_and_confirms_high_confidence_fields() {
     });
     assert_eq!(
         ui.get_form_review_confirm_label(),
-        "Confirm high confidence (1)"
+        "Confirm likely matches (1)"
     );
     let mut buffer = vec![slint::Rgb8Pixel::default(); 1180 * 850];
     let mut render = || {
@@ -7724,7 +7726,7 @@ fn review_queue_suggests_types_and_confirms_high_confidence_fields() {
     };
     render();
     assert!(
-        ElementHandle::find_by_accessible_label(&ui, "Confirm high confidence (1)")
+        ElementHandle::find_by_accessible_label(&ui, "Confirm likely matches (1)")
             .next()
             .is_some(),
         "a positive batch count must show the confirmation action"
@@ -7873,7 +7875,7 @@ fn review_queue_suggests_types_and_confirms_high_confidence_fields() {
     assert_eq!(ui.get_form_review_high_count(), 0);
     render();
     assert!(
-        ElementHandle::find_by_accessible_label(&ui, "Confirm high confidence")
+        ElementHandle::find_by_accessible_label(&ui, "Confirm likely matches")
             .next()
             .is_none(),
         "a zero batch count must hide the confirmation action"
@@ -10658,7 +10660,7 @@ fn partial_review_scan_blocks_the_high_confidence_batch() {
     assert_eq!(ui.get_form_review_high_count(), 1);
     assert_eq!(
         ui.get_form_review_confirm_label(),
-        "Confirm high confidence (1)"
+        "Confirm likely matches (1)"
     );
     state.borrow_mut().forms.test_mark_partial_scan();
     ui.invoke_action("form-browser-refresh".into());
@@ -10667,10 +10669,7 @@ fn partial_review_scan_blocks_the_high_confidence_batch() {
         0,
         "a partial scan must hide the batch count"
     );
-    assert_eq!(
-        ui.get_form_review_confirm_label(),
-        "Confirm high confidence"
-    );
+    assert_eq!(ui.get_form_review_confirm_label(), "Confirm likely matches");
     ui.invoke_action("form-confirm-high".into());
     assert!(
         ui.get_form_status()
@@ -10736,7 +10735,7 @@ fn truncated_review_catalog_confirms_only_current_page_records() {
     assert_eq!(ui.get_form_review_high_count(), 1);
     assert!(
         ui.get_form_review_confirm_label()
-            .starts_with("Confirm high confidence on loaded pages"),
+            .starts_with("Confirm likely matches on loaded pages"),
         "the batch button must state its scope"
     );
 
@@ -12187,7 +12186,7 @@ fn signing_dialog_long_output_path_keeps_controls_on_screen() {
     let ui = new_window().unwrap();
     ui.window().set_size(slint::LogicalSize::new(680., 480.));
     ui.show().unwrap();
-    ui.set_digital_target(format!("Output: /{}signed.pdf", "a folder name/".repeat(214)).into());
+    ui.set_digital_target(format!("/{}signed.pdf", "a folder name/".repeat(214)).into());
     ui.set_digital_password("secret".into());
     ui.set_digital_visible(true);
     let _ = ui.window().take_snapshot().unwrap();
@@ -12217,7 +12216,7 @@ fn signing_dialog_long_output_path_scrolls_from_the_keyboard() {
     let actions = Rc::new(RefCell::new(Vec::<String>::new()));
     let log = actions.clone();
     ui.on_action(move |action| log.borrow_mut().push(action.to_string()));
-    let path = |folders| format!("Output: /{}signed.pdf", "a folder name/".repeat(folders));
+    let path = |folders| format!("/{}signed.pdf", "a folder name/".repeat(folders));
     let open = |target: &str| {
         ui.set_digital_visible(false);
         let _ = ui.window().take_snapshot().unwrap();
@@ -12228,7 +12227,7 @@ fn signing_dialog_long_output_path_scrolls_from_the_keyboard() {
         actions.borrow_mut().clear();
     };
     let shown = |target: &str| {
-        ElementHandle::find_by_accessible_label(&ui, target)
+        ElementHandle::find_by_accessible_label(&ui, &format!("Save signed copy to: {target}"))
             .next()
             .unwrap()
             .size()

@@ -182,7 +182,7 @@ pub fn detail_label(locale: Locale, label: &str) -> String {
         "Location" => "Ubicación",
         "Contact" => "Contacto",
         "Signed (as the signer states)" => "Firmado (según declara el firmante)",
-        "Certificate subject" => "Sujeto del certificado",
+        "Issued to" => "Emitido a",
         "Issued by" => "Emitido por",
         "Serial number" => "Número de serie",
         "Valid from" => "Válido desde",
@@ -241,6 +241,26 @@ pub fn interpolate_overage(template: &str, excess: i32, limit: i32) -> String {
 /// Translate status and validation messages that the form worker or validator
 /// produces. Unknown text passes through unchanged, so an error is never lost.
 pub fn status(locale: Locale, message: &str) -> String {
+    let scan_language = match message {
+        "Offline English OCR is unavailable. Use the complete portable package, or place fields manually." => {
+            Some(("English", "inglés"))
+        }
+        "Offline Spanish OCR is unavailable. Use the complete portable package, or place fields manually." => {
+            Some(("Spanish", "español"))
+        }
+        _ => None,
+    };
+    if let Some((english, spanish)) = scan_language {
+        return if locale == Locale::EsEs {
+            format!(
+                "La búsqueda de campos en {spanish} no está disponible. Use la versión portátil completa de PDFree o dibuje los campos a mano."
+            )
+        } else {
+            format!(
+                "PDFree can't look for fields in {english}. Use the full portable version of PDFree or draw the fields yourself."
+            )
+        };
+    }
     if locale != Locale::EsEs {
         return message.to_string();
     }
@@ -338,7 +358,7 @@ pub fn status(locale: Locale, message: &str) -> String {
         }
         "Matching the file to this form…" => "Comparando el archivo con este formulario…".into(),
         "Preparing field detection…" => "Preparando la detección de campos…".into(),
-        "Clearing the detection cache…" => "Borrando la caché de detección…".into(),
+        "Clearing saved field scan results…" => "Borrando los resultados guardados…".into(),
         _ if message.starts_with("Scanning ") && message.ends_with(" locally…") => {
             let scope = message
                 .strip_prefix("Scanning ")
@@ -367,16 +387,13 @@ pub fn status(locale: Locale, message: &str) -> String {
         "Recognizing fields locally… Cancel before installation to leave the PDF unchanged." => {
             "Reconociendo campos localmente… Cancele antes de la instalación para no modificar el PDF.".into()
         }
-        _ if message.starts_with("Offline English OCR is unavailable.") => {
-            "El OCR sin conexión en inglés no está disponible. Use el paquete portátil completo o coloque los campos a mano.".into()
-        }
-        _ if message.starts_with("Offline Spanish OCR is unavailable.") => {
-            "El OCR sin conexión en español no está disponible. Use el paquete portátil completo o coloque los campos a mano.".into()
-        }
         "This field cannot be copied." => "Este campo no se puede copiar.".into(),
         "This PDF does not permit new fields." => "Este PDF no permite campos nuevos.".into(),
         "Open a saved PDF to export its values." => {
             "Abra un PDF guardado para exportar sus valores.".into()
+        }
+        "PDFree could not read this field list. Choose a file saved with Save field list." => {
+            "PDFree no pudo leer esta lista. Elija un archivo guardado con Guardar lista de campos.".into()
         }
         "Open a saved PDF to save its field list." => {
             "Abra un PDF guardado para guardar su lista de campos.".into()
@@ -397,25 +414,25 @@ pub fn status(locale: Locale, message: &str) -> String {
 pub fn cache_cleared(locale: Locale, files: usize) -> String {
     if locale == Locale::EsEs {
         match files {
-            0 => "La caché de detección está vacía. No se borró ningún archivo.".into(),
-            1 => "Caché de detección borrada: 1 archivo.".into(),
-            _ => format!("Caché de detección borrada: {files} archivos."),
+            0 => "No hay resultados guardados.".into(),
+            1 => "Se borraron los resultados guardados: 1 archivo.".into(),
+            _ => format!("Se borraron los resultados guardados: {files} archivos."),
         }
     } else {
         match files {
-            0 => "Detection cache is empty. No files were removed.".into(),
-            1 => "Detection cache cleared: 1 file.".into(),
-            _ => format!("Detection cache cleared: {files} files."),
+            0 => "There are no saved field scan results.".into(),
+            1 => "Cleared saved field scan results: 1 file.".into(),
+            _ => format!("Cleared saved field scan results: {files} files."),
         }
     }
 }
 
 pub fn cache_clear_failed(locale: Locale) -> String {
     if locale == Locale::EsEs {
-        "No se pudieron borrar algunos archivos de la caché. Cierre los programas que usan la carpeta e inténtelo de nuevo."
+        "No se pudieron borrar algunos resultados guardados. Cierre los programas que usan esos archivos e inténtelo de nuevo."
             .into()
     } else {
-        "Some detection cache files could not be removed. Close other apps that use the cache and try again."
+        "Some saved results could not be cleared. Close other apps using those files and try again."
             .into()
     }
 }
@@ -470,7 +487,7 @@ pub fn text(locale: Locale) -> FormText {
             help_short: "Haga clic en un campo y escriba.".into(),
             help_toggle: "Ayuda de teclado".into(),
             check_form: "Comprobar formulario".into(),
-            check_form_name: "Comprobar campos obligatorios o no válidos".into(),
+            check_form_name: "Compruebe si faltan respuestas o hay errores".into(),
             cancel: "Cancelar".into(),
             cancel_name: "Cancelar la acción pendiente".into(),
             issue_help: "Ctrl+Arriba/Abajo salta al problema siguiente o anterior.".into(),
@@ -485,8 +502,8 @@ pub fn text(locale: Locale) -> FormText {
             text_type: "Texto".into(),
             choice_type: "Opción".into(),
             signature_type: "Firma".into(),
-            draw: "Dibujar un campo nuevo".into(),
-            drawing: "Dibujando: arrastre en la página".into(),
+            draw: "Dibujar un campo".into(),
+            drawing: "Arrastre en la página para dibujar un campo".into(),
             field_properties: "Propiedades del campo".into(),
             label: "Etiqueta".into(),
             section: "Sección: ".into(),
@@ -518,21 +535,21 @@ pub fn text(locale: Locale) -> FormText {
             scope_whole: "Documento completo".into(),
             pages: "Páginas, por ejemplo 1-3".into(),
             detect: "Detectar campos".into(),
-            review_uncertain: "Revisar dudosos".into(),
+            review_uncertain: "Revisar campos sugeridos".into(),
             review_suggested: "Tipo sugerido: ".into(),
             use_suggested: "Usar ".into(),
             review_suggestion_note: "Define el tipo y confirma este campo.".into(),
             review_signature_requires_empty: "Borre el texto guardado y el borrador antes de convertirlo.".into(),
-            confirm_high: "Confirmar alta confianza".into(),
-            confirm_high_loaded: "Confirmar alta confianza en páginas cargadas".into(),
-            cancel_detection: "Cancelar detección".into(),
-            clear_cache: "Borrar caché de detección".into(),
-            values_file: "Archivo de valores".into(),
-            values_help: "Use un archivo CSV para exportar o importar los valores de los campos rellenables. La columna Nombre es la clave estable.".into(),
-            export_values: "Exportar valores".into(),
-            import_values: "Importar valores".into(),
+            confirm_high: "Confirmar coincidencias probables".into(),
+            confirm_high_loaded: "Confirmar coincidencias probables en páginas cargadas".into(),
+            cancel_detection: "Dejar de buscar campos".into(),
+            clear_cache: "Borrar resultados guardados".into(),
+            values_file: "Respuestas del formulario".into(),
+            values_help: "Guarde o cargue las respuestas en un archivo CSV. Deje la columna Name como está para que cada respuesta vaya al campo correcto.".into(),
+            export_values: "Guardar respuestas".into(),
+            import_values: "Cargar respuestas".into(),
             field_list: "Lista de campos".into(),
-            field_list_help: "Guarde el diseño de los campos en un archivo JSON y aplíquelo a otra copia del mismo formulario.".into(),
+            field_list_help: "Guarde la posición de los campos para usarla en otra copia del mismo formulario.".into(),
             save_field_list: "Guardar lista de campos".into(),
             apply_field_list: "Aplicar lista de campos".into(),
             selected_field: "Campo seleccionado".into(),
@@ -551,7 +568,7 @@ pub fn text(locale: Locale) -> FormText {
             field_prefix: "Campo del formulario: ".into(),
             review_suffix: "necesita revisión".into(),
             review_badge: "Revisar".into(),
-            review_queue: "Cola de revisión".into(),
+            review_queue: "Campos por revisar".into(),
             value_for: "Valor de ".into(),
             password_for: "Contraseña de ".into(),
             move_field: "Mover campo ".into(),
@@ -566,16 +583,17 @@ pub fn text(locale: Locale) -> FormText {
             kind_list: "Lista".into(),
             kind_visual_signature: "Firma visual".into(),
             kind_digital_signature: "Firma digital".into(),
-            sign_explain: "Firme el PDF guardado con su certificado local. El nuevo archivo firmado se abre en solo lectura.".into(),
+            sign_explain: "Use su certificado para firmar una copia del PDF guardado. La copia firmada se abre solo para lectura.".into(),
             sign_password: "Contraseña del certificado".into(),
-            sign_password_hint: "Contraseña del certificado PKCS#12".into(),
+            sign_password_hint: "Contraseña del archivo de certificado".into(),
+            sign_target_prefix: "Guardar copia firmada en: ".into(),
             sign_reason: "Motivo (opcional)".into(),
             sign_reason_hint: "Por qué firma".into(),
             sign_location: "Ubicación (opcional)".into(),
             sign_location_hint: "Dónde firma".into(),
             sign_contact: "Contacto (opcional)".into(),
             sign_contact_hint: "Correo o teléfono para consultas".into(),
-            sign_note: "El motivo, la ubicación y el contacto son declaraciones suyas; el certificado no las demuestra. Se comprobará la integridad de la firma. No se comprueban la confianza ni la revocación del certificado.".into(),
+            sign_note: "PDFree comprueba que la firma coincida con el archivo. No comprueba si el certificado es de confianza o si quien lo emitió lo ha retirado. Usted indica el motivo, la ubicación y los datos de contacto.".into(),
             sign_apply: "Firmar PDF".into(),
             count_reason: "Motivo".into(),
             count_location: "Ubicación".into(),
@@ -585,7 +603,7 @@ pub fn text(locale: Locale) -> FormText {
             limit_over_contact: "El contacto supera el límite de {limit} caracteres en {n}.".into(),
             details_open: "Detalles de la firma…".into(),
             details_title: "Detalles de la firma".into(),
-            details_note: "PDFree confirmó que la firma coincide con este archivo. No se comprobó si el certificado es de confianza o está revocado; el motivo, la ubicación, el contacto y la hora son declaraciones del firmante.".into(),
+            details_note: "PDFree confirmó que la firma coincide con este archivo. No comprobó si el certificado es de confianza o si quien lo emitió lo ha retirado. El firmante indicó el motivo, la ubicación, los datos de contacto y la hora.".into(),
             details_export: "Exportar certificado…".into(),
             details_close: "Cerrar".into(),
             page_prefix: "Página ".into(),
@@ -625,7 +643,7 @@ pub fn text(locale: Locale) -> FormText {
             help_short: "Click a field on the page and type.".into(),
             help_toggle: "Keyboard help".into(),
             check_form: "Check form".into(),
-            check_form_name: "Check form for missing or invalid fields".into(),
+            check_form_name: "Check for missing answers or errors".into(),
             cancel: "Cancel".into(),
             cancel_name: "Cancel the pending action".into(),
             issue_help: "Ctrl+Up/Down jumps to the next or previous problem.".into(),
@@ -640,8 +658,8 @@ pub fn text(locale: Locale) -> FormText {
             text_type: "Text".into(),
             choice_type: "Choice".into(),
             signature_type: "Signature".into(),
-            draw: "Draw a new field".into(),
-            drawing: "Drawing — drag on page".into(),
+            draw: "Draw a field".into(),
+            drawing: "Drag on the page to draw a field".into(),
             field_properties: "Field properties".into(),
             label: "Label".into(),
             section: "Section: ".into(),
@@ -655,7 +673,7 @@ pub fn text(locale: Locale) -> FormText {
             decimals: "Decimal places (0–12)".into(),
             local_format: "Local format: ".into(),
             radio_group: "Radio group name".into(),
-            choice_options: "Choice options, one per line".into(),
+            choice_options: "Choices, one per line".into(),
             apply_properties: "Apply properties".into(),
             duplicate: "Duplicate".into(),
             delete: "Delete".into(),
@@ -673,21 +691,21 @@ pub fn text(locale: Locale) -> FormText {
             scope_whole: "Whole document".into(),
             pages: "Pages, e.g. 1-3".into(),
             detect: "Detect fields".into(),
-            review_uncertain: "Review uncertain".into(),
+            review_uncertain: "Review suggested fields".into(),
             review_suggested: "Suggested type: ".into(),
             use_suggested: "Use ".into(),
             review_suggestion_note: "Sets the type and confirms this field.".into(),
             review_signature_requires_empty: "Clear the saved text and draft before converting it.".into(),
-            confirm_high: "Confirm high confidence".into(),
-            confirm_high_loaded: "Confirm high confidence on loaded pages".into(),
-            cancel_detection: "Cancel detection".into(),
-            clear_cache: "Clear detection cache".into(),
-            values_file: "Values file".into(),
-            values_help: "Use a CSV file to export or import the values of fillable fields. The Name column is the stable key.".into(),
-            export_values: "Export values".into(),
-            import_values: "Import values".into(),
+            confirm_high: "Confirm likely matches".into(),
+            confirm_high_loaded: "Confirm likely matches on loaded pages".into(),
+            cancel_detection: "Stop looking for fields".into(),
+            clear_cache: "Clear saved scan results".into(),
+            values_file: "Form answers".into(),
+            values_help: "Save or load answers as a CSV file. Leave the Name column unchanged so answers go into the right fields.".into(),
+            export_values: "Save answers".into(),
+            import_values: "Load answers".into(),
             field_list: "Field list".into(),
-            field_list_help: "Save this form's field layout as a JSON file, then apply it to another copy of the same form.".into(),
+            field_list_help: "Save where the fields are and reuse that layout on another copy of this form.".into(),
             save_field_list: "Save field list".into(),
             apply_field_list: "Apply field list".into(),
             selected_field: "Selected field".into(),
@@ -706,7 +724,7 @@ pub fn text(locale: Locale) -> FormText {
             field_prefix: "Form field: ".into(),
             review_suffix: "needs review".into(),
             review_badge: "Review".into(),
-            review_queue: "Review queue".into(),
+            review_queue: "Fields to review".into(),
             value_for: "Value for ".into(),
             password_for: "Password for ".into(),
             move_field: "Move field ".into(),
@@ -721,16 +739,17 @@ pub fn text(locale: Locale) -> FormText {
             kind_list: "List".into(),
             kind_visual_signature: "Visual signature".into(),
             kind_digital_signature: "Digital signature".into(),
-            sign_explain: "Sign the saved PDF with your local certificate. The new signed output opens read-only.".into(),
+            sign_explain: "Use your certificate to sign a copy of the saved PDF. The signed copy opens for viewing only.".into(),
             sign_password: "Certificate password".into(),
-            sign_password_hint: "PKCS#12 certificate password".into(),
+            sign_password_hint: "Password for the certificate file".into(),
+            sign_target_prefix: "Save signed copy to: ".into(),
             sign_reason: "Reason (optional)".into(),
             sign_reason_hint: "Why you are signing".into(),
             sign_location: "Location (optional)".into(),
             sign_location_hint: "Where you are signing".into(),
             sign_contact: "Contact (optional)".into(),
             sign_contact_hint: "Email or phone for questions".into(),
-            sign_note: "Reason, location and contact are your own statements; the certificate does not prove them. Signature integrity will be checked. Certificate trust and revocation are not checked.".into(),
+            sign_note: "PDFree checks that the signature matches the file. It does not check whether the certificate is trusted or the issuer has withdrawn it. You provide the reason, location, and contact details.".into(),
             sign_apply: "Sign PDF".into(),
             count_reason: "Reason".into(),
             count_location: "Location".into(),
@@ -740,7 +759,7 @@ pub fn text(locale: Locale) -> FormText {
             limit_over_contact: "Contact exceeds the {limit}-character limit by {n}.".into(),
             details_open: "Signature details…".into(),
             details_title: "Signature details".into(),
-            details_note: "PDFree confirmed the signature matches this file. It did not check whether the certificate is trusted or revoked, and the reason, location, contact and time are the signer's own statements.".into(),
+            details_note: "PDFree confirmed the signature matches this file. It did not check whether the certificate is trusted or the issuer has withdrawn it. The signer provided the reason, location, contact details, and time.".into(),
             details_export: "Export certificate…".into(),
             details_close: "Close".into(),
             page_prefix: "Page ".into(),
@@ -923,7 +942,7 @@ mod tests {
         assert_eq!(spanish.group_section, "Sección");
         assert_eq!(spanish.review_badge, "Revisar");
         assert_eq!(spanish.review_suggested, "Tipo sugerido: ");
-        assert_eq!(spanish.confirm_high, "Confirmar alta confianza");
+        assert_eq!(spanish.confirm_high, "Confirmar coincidencias probables");
         assert_eq!(spanish.loading_field, "Cargando el campo seleccionado…");
         assert!(is_currency_none(&spanish.currency_none));
         assert!(!is_currency_none("USD"));
@@ -973,7 +992,7 @@ mod tests {
                 Locale::EsEs,
                 "Offline Spanish OCR is unavailable. Use the complete portable package, or place fields manually."
             )
-            .starts_with("El OCR sin conexión en español")
+            .starts_with("La búsqueda de campos en español no está disponible")
         );
         assert_eq!(
             problem_label(Locale::EsEs, viewer_core::FormProblem::MissingRequired),
