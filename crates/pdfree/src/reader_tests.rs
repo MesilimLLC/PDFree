@@ -229,10 +229,10 @@ fn highlight_options_are_available_and_keyboard_usable_at_narrow_width() {
     let slider = ElementHandle::find_by_accessible_label(&ui, "Highlight strength")
         .next()
         .expect("the strength slider must be accessible");
-    assert_eq!(slider.accessible_value().as_deref(), Some("60%"));
+    assert_eq!(slider.accessible_value().as_deref(), Some("2"));
     slider.invoke_accessible_increment_action();
     assert_eq!(ui.get_highlight_opacity(), 3);
-    assert_eq!(slider.accessible_value().as_deref(), Some("100%"));
+    assert_eq!(slider.accessible_value().as_deref(), Some("3"));
     press_key(&ui, Key::RightArrow.into());
     assert_eq!(
         ui.get_highlight_opacity(),

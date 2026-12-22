@@ -531,7 +531,8 @@ component StrengthSlider inherits Rectangle {
     accessible-role: AccessibleRole.slider;
     accessible-label: "Highlight strength";
     accessible-enabled: root.enabled;
-    accessible-value: root.percent + "%";
+    accessible-value: "\{root.value}";
+    accessible-description: "\{root.percent}%";
     accessible-value-minimum: 0;
     accessible-value-maximum: 3;
     accessible-value-step: 1;
@@ -595,6 +596,7 @@ component StrengthSlider inherits Rectangle {
         mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
         pointer-event(event) => {
             if root.enabled && event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                fs.focus();
                 root.set-step(root.step-for-x(self.mouse-x));
             }
         }
