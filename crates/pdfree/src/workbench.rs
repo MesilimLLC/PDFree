@@ -12,43 +12,87 @@ pub(super) enum Command {
     Page(usize),
     Hit { search: u64, index: usize },
     Recent(SharedString),
+    Setting(i32),
     Disabled,
 }
 
 // Keep these actions on the same dispatch path as their toolbar equivalents.
-const ACTIONS: &[(&str, &str, &str)] = &[
-    ("Open PDF", "open", "Ctrl+O"),
-    ("Go to page", "page-picker", ""),
-    ("Read page text", "read-page-text", ""),
-    ("Find in document", "find", "Ctrl+F"),
-    ("Save", "save", "Ctrl+S"),
-    ("Save as copy", "save-as", "Ctrl+Shift+S"),
-    ("Close document", "close-document", "Ctrl+W"),
-    ("Print", "print", "Ctrl+P"),
-    ("Pages", "thumbnails", ""),
-    ("Bookmarks", "bookmarks", ""),
-    ("Form", "form-fill", ""),
-    ("Manage pages", "page-tools", ""),
-    ("Notes and highlights on this page", "annotation-list", ""),
-    ("Highlight selection", "annotate-highlight", ""),
-    ("Add note", "annotate-note", ""),
-    ("Undo", "undo", "Ctrl+Z"),
-    ("Redo", "redo", "Ctrl+Y"),
-    ("Zoom in", "zoom-in", "Ctrl++"),
-    ("Zoom out", "zoom-out", "Ctrl+-"),
-    ("Fit width", "fit-width", "Ctrl+0"),
-    ("Fit page", "fit-page", ""),
-    ("Continuous view", "view-continuous", ""),
-    ("Single page view", "view-single", ""),
-    ("Facing pages", "view-facing", ""),
-    ("Toggle light or dark mode", "toggle-theme", ""),
-    ("Animation settings…", "motion-settings", ""),
-    ("Agent control…", "agent-settings", ""),
-    ("Keyboard shortcuts", "keyboard-help", ""),
-    ("About PDFree", "about", ""),
-    ("Toggle recent files", "toggle-recents", ""),
-    ("Clear recent files", "clear-recents", ""),
+// The last field is the group heading. The empty deck lists the groups in this
+// order, the left column first; an action with no group only turns up by typing.
+const ACTIONS: &[(&str, &str, &str, &str)] = &[
+    ("Open PDF", "open", "Ctrl+O", "File"),
+    ("Save", "save", "Ctrl+S", "File"),
+    ("Save as copy", "save-as", "Ctrl+Shift+S", "File"),
+    ("Print", "print", "Ctrl+P", "File"),
+    ("Close document", "close-document", "Ctrl+W", "File"),
+    ("Undo", "undo", "Ctrl+Z", "Edit"),
+    ("Redo", "redo", "Ctrl+Y", "Edit"),
+    ("Highlight selection", "annotate-highlight", "", "Edit"),
+    ("Add note", "annotate-note", "", "Edit"),
+    ("Notes and highlights", "annotation-list", "", "Edit"),
+    ("Form", "form-fill", "", "Edit"),
+    ("Manage pages", "page-tools", "", "Edit"),
+    ("Find in document", "find", "Ctrl+F", "Go to"),
+    ("Go to page", "page-picker", "", "Go to"),
+    ("Read page text", "read-page-text", "", "Go to"),
+    ("Pages", "thumbnails", "", "Go to"),
+    ("Bookmarks", "bookmarks", "", "Go to"),
+    ("Zoom in", "zoom-in", "Ctrl++", "View"),
+    ("Zoom out", "zoom-out", "Ctrl+-", "View"),
+    ("Fit width", "fit-width", "Ctrl+0", "View"),
+    ("Fit page", "fit-page", "", "View"),
+    ("Continuous view", "view-continuous", "", "View"),
+    ("Single page view", "view-single", "", "View"),
+    ("Facing pages", "view-facing", "", "View"),
+    ("Keyboard shortcuts", "keyboard-help", "", ""),
+    ("About PDFree", "about", "", ""),
 ];
+const RIGHT_GROUPS: [&str; 2] = ["Go to", "View"];
+
+/// What typing can find on the Settings screen, with the row it opens at.
+const SETTINGS: &[(&str, i32)] = &[
+    ("Settings", 0),
+    ("Dark or light mode", 0),
+    ("High contrast", 1),
+    ("Animations", 2),
+    ("Remember recent files", 3),
+    ("Clear recent files", 4),
+    ("Clear form detection cache", 5),
+    ("Agent control", 6),
+];
+
+const HEADING: f32 = 28.;
+
+/// Give each row its column and offset, and return the height of them all.
+/// Rows of a group share a column; everything else spans the width.
+fn lay_out(rows: &mut [(DeckRow, &str)], two_columns: bool, row_height: f32) -> f32 {
+    // Bottom of the left column, the right column and the whole list.
+    let (mut left, mut right, mut bottom) = (0f32, 0f32, 0f32);
+    let mut previous = "";
+    for (row, group) in rows {
+        let column = if !two_columns || !ACTIONS.iter().any(|a| !group.is_empty() && a.3 == *group)
+        {
+            -1
+        } else {
+            i32::from(RIGHT_GROUPS.contains(group))
+        };
+        let y = match column {
+            0 => &mut left,
+            1 => &mut right,
+            _ => &mut bottom,
+        };
+        if !group.is_empty() && previous != *group {
+            row.group = (*group).into();
+            *y += HEADING;
+        }
+        previous = *group;
+        row.column = column;
+        row.top = *y;
+        *y += row_height;
+        bottom = bottom.max(left).max(right);
+    }
+    bottom
+}
 
 fn rank(label: &str, query: &str) -> Option<usize> {
     let label = label.to_lowercase();
@@ -87,7 +131,7 @@ impl State {
             || ui.get_signature_visible()
             || ui.get_digital_visible()
             || ui.get_page_text_visible()
-            || ui.get_motion_settings_visible()
+            || ui.get_settings_visible()
     }
 
     fn command_reason(&self, ui: &AppWindow, command: &str) -> &'static str {
@@ -95,15 +139,7 @@ impl State {
             return "Finish the current task";
         }
         match command {
-            "open" | "toggle-theme" | "keyboard-help" | "about" | "toggle-recents"
-            | "motion-settings" | "agent-settings" => "",
-            "clear-recents" => {
-                if ui.get_recent_paths().row_count() == 0 {
-                    "No recent files"
-                } else {
-                    ""
-                }
-            }
+            "open" | "keyboard-help" | "about" => "",
             "close-document" if self.document.path.is_some() => "",
             _ if !ui.get_ready() => "Open a PDF first",
             "page-tools" if !ui.get_can_assemble() => "Page editing not permitted",
@@ -151,7 +187,6 @@ impl State {
                     self.form_browser_focus_left();
                     self.form_focus_left();
                     ui.invoke_remember_deck_focus();
-                    ui.set_more_menu_visible(false);
                     ui.set_context_visible(false);
                     ui.set_page_menu_visible(false);
                     ui.set_deck_query("".into());
@@ -160,7 +195,6 @@ impl State {
                     ui.invoke_focus_deck();
                 } else {
                     ui.set_deck_from_toolbar(false);
-                    ui.set_deck_from_more(false);
                 }
             }
             "close-document" => {
@@ -171,32 +205,6 @@ impl State {
             "page-picker" => {
                 if ui.get_ready() && !self.workbench_blocked(ui) {
                     ui.invoke_show_page_picker();
-                }
-            }
-            "toggle-theme" => ui.set_dark_mode(!ui.get_dark_mode()),
-            // Both panels share one surface, so they block and close alike.
-            // "agent-settings" is left out of the agent's action catalog: an
-            // agent cannot open the panel that sets its own access.
-            "motion-settings" | "agent-settings" => {
-                if !self.workbench_blocked(ui) && ui.get_help_title().is_empty() {
-                    ui.set_more_menu_visible(false);
-                    let agent = action == "agent-settings";
-                    ui.set_settings_page(i32::from(agent));
-                    ui.set_motion_settings_visible(true);
-                    ui.set_agent_control_unsaved(false);
-                    self.show_agent_control(ui);
-                    ui.set_help_title(
-                        if agent {
-                            "Agent control"
-                        } else {
-                            "Animation settings"
-                        }
-                        .into(),
-                    );
-                    ui.invoke_focus_motion_settings();
-                } else {
-                    ui.set_motion_return_more(false);
-                    ui.set_motion_return_find(false);
                 }
             }
             "toggle-recents" => {
@@ -243,10 +251,31 @@ impl State {
         true
     }
 
+    /// Show the Settings screen with one of its rows focused.
+    pub fn open_settings(&mut self, ui: &AppWindow, row: i32) {
+        // Already open: keep where focus goes back to.
+        if ui.get_settings_visible() {
+            return;
+        }
+        if self.workbench_blocked(ui) || !ui.get_help_title().is_empty() {
+            ui.invoke_clear_settings_return();
+            return;
+        }
+        // The gear can be reached behind the Deck, which shares the panel.
+        if ui.get_deck_visible() {
+            ui.invoke_dismiss_deck();
+        }
+        ui.set_settings_focus(row);
+        ui.set_agent_control_unsaved(false);
+        ui.set_settings_visible(true);
+        self.show_agent_control(ui);
+        ui.set_help_title("Settings".into());
+    }
+
     /// Show what is saved. Another window may change it while this panel is
     /// open, and a choice that looks selected already cannot be made again.
     pub fn show_agent_control(&self, ui: &AppWindow) {
-        if ui.get_motion_settings_visible() && ui.get_settings_page() == 1 {
+        if ui.get_settings_visible() {
             let saved = agent_ipc::saved_mode(self.agent_control_file.as_deref());
             ui.set_agent_control_mode(agent_ipc::mode_choice(saved));
         }
@@ -316,14 +345,17 @@ impl State {
 
     pub fn update_deck(&mut self, ui: &AppWindow, input: &str) {
         let query = input.trim().to_lowercase();
+        ui.set_deck_searching(!query.is_empty());
         let mut rows = Vec::new();
-        let mut add = |score, label: String, detail: String, enabled, command| {
+        let mut add = |score, group: &'static str, label: String, detail: String, on, command| {
             rows.push((
                 score,
+                group,
                 DeckRow {
                     label: label.into(),
                     detail: detail.into(),
-                    available: enabled,
+                    available: on,
+                    ..Default::default()
                 },
                 command,
             ))
@@ -333,6 +365,7 @@ impl State {
             if let Some(page) = page_number(&query, count) {
                 add(
                     0,
+                    "",
                     format!("Go to page {page}"),
                     String::new(),
                     true,
@@ -341,6 +374,7 @@ impl State {
             } else {
                 add(
                     0,
+                    "",
                     "Page out of range".into(),
                     format!("1–{count}"),
                     false,
@@ -348,16 +382,41 @@ impl State {
                 );
             }
         }
-        for &(label, action, hint) in ACTIONS {
+        for &(label, action, hint, group) in ACTIONS {
+            if query.is_empty() && group.is_empty() {
+                continue;
+            }
             if let Some(score) = rank(label, &query) {
                 let reason = self.command_reason(ui, action);
                 add(
                     score + 1,
+                    if query.is_empty() { group } else { "" },
                     label.into(),
                     if reason.is_empty() { hint } else { reason }.into(),
                     reason.is_empty(),
                     Command::Action(action),
                 );
+            }
+        }
+        // Settings stay out of the list until someone types for one.
+        if !query.is_empty() {
+            let blocked = self.workbench_blocked(ui);
+            for &(label, row) in SETTINGS {
+                if let Some(score) = rank(label, &query) {
+                    add(
+                        score + 1,
+                        "",
+                        label.into(),
+                        if blocked {
+                            "Finish the current task"
+                        } else {
+                            "Settings"
+                        }
+                        .into(),
+                        !blocked,
+                        Command::Setting(row),
+                    );
+                }
             }
         }
         for path in ui.get_recent_paths().iter() {
@@ -367,7 +426,9 @@ impl State {
                 .to_string_lossy();
             if let Some(score) = rank(&name, &query) {
                 add(
-                    score + if query.is_empty() { 0 } else { 2 },
+                    // With nothing typed, recents follow the commands.
+                    if query.is_empty() { 0 } else { score + 2 },
+                    if query.is_empty() { "Recent files" } else { "" },
                     name.into_owned(),
                     "Recent file".into(),
                     true,
@@ -393,7 +454,8 @@ impl State {
                 .enumerate()
             {
                 add(
-                    if query.is_empty() { 2 } else { 1 },
+                    if query.is_empty() { 0 } else { 1 },
+                    if query.is_empty() { "Find matches" } else { "" },
                     format!("Find match {} · page {}", display_n + 1, hit.page + 1),
                     "Current search".into(),
                     true,
@@ -404,12 +466,19 @@ impl State {
                 );
             }
         }
-        rows.sort_by_key(|r| r.0);
-        rows.truncate(64);
-        let (model, commands): (Vec<_>, Vec<_>) = rows
+        // Stable, so the empty deck keeps the order the rows were added in.
+        if !query.is_empty() {
+            rows.sort_by_key(|r| r.0);
+            rows.truncate(64);
+        }
+        let (mut model, commands): (Vec<_>, Vec<_>) = rows
             .into_iter()
-            .map(|(_, row, command)| (row, command))
+            .map(|(_, group, row, command)| ((row, group), command))
             .unzip();
+        let row_height = if ui.get_high_contrast() { 36. } else { 32. };
+        let height = lay_out(&mut model, ui.get_deck_columns() == 2, row_height);
+        ui.set_deck_content_height(if model.is_empty() { 24. } else { height });
+        let model: Vec<DeckRow> = model.into_iter().map(|(row, _)| row).collect();
         self.deck = commands;
         ui.set_deck_index(
             model
@@ -423,16 +492,52 @@ impl State {
     pub fn step_deck(&self, ui: &AppWindow, direction: i32) {
         let model = ui.get_deck_rows();
         let index = ui.get_deck_index();
+        let Some(current) = usize::try_from(index).ok().and_then(|i| model.row_data(i)) else {
+            return;
+        };
+        // Stay in the column. A full-width row below leads back up the left one.
+        let reachable = |i: i32| {
+            model.row_data(i as usize).is_some_and(|row| {
+                row.available
+                    && (row.column == current.column
+                        || row.column < 0
+                        || (current.column < 0 && row.column == 0))
+            })
+        };
         let next = if direction < 0 {
-            (0..index)
-                .rev()
-                .find(|&i| model.row_data(i as usize).is_some_and(|r| r.available))
+            (0..index).rev().find(|&i| reachable(i))
         } else {
-            (index + 1..model.row_count() as i32)
-                .find(|&i| model.row_data(i as usize).is_some_and(|r| r.available))
+            (index + 1..model.row_count() as i32).find(|&i| reachable(i))
         };
         if let Some(next) = next {
             ui.set_deck_index(next);
+        }
+    }
+
+    /// Move to the nearest runnable row of the other column.
+    pub fn side_deck(&self, ui: &AppWindow, direction: i32) {
+        let model = ui.get_deck_rows();
+        let Some(current) = usize::try_from(ui.get_deck_index())
+            .ok()
+            .and_then(|i| model.row_data(i))
+        else {
+            return;
+        };
+        if current.column < 0 {
+            return;
+        }
+        let next = model
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.available && row.column == current.column + direction.signum())
+            .filter(|(_, row)| row.column >= 0)
+            .min_by(|(_, a), (_, b)| {
+                (a.top - current.top)
+                    .abs()
+                    .total_cmp(&(b.top - current.top).abs())
+            });
+        if let Some((next, _)) = next {
+            ui.set_deck_index(next as i32);
         }
     }
 
@@ -453,11 +558,15 @@ impl State {
         }
         match self.deck.get(index)? {
             Command::Action(action) if self.command_reason(ui, action).is_empty() => {
-                if matches!(*action, "motion-settings" | "agent-settings") {
-                    ui.invoke_remember_motion_focus();
-                }
                 ui.invoke_dismiss_deck();
                 Some(*action)
+            }
+            // A message over the Deck must be closed first, or nothing opens.
+            Command::Setting(row) if ui.get_help_title().is_empty() => {
+                ui.invoke_remember_settings_focus();
+                ui.invoke_dismiss_deck();
+                self.open_settings(ui, *row);
+                None
             }
             Command::Page(page) => {
                 ui.invoke_dismiss_deck();
@@ -534,7 +643,20 @@ impl State {
 
 #[cfg(test)]
 mod tests {
-    use super::{page_number, rank};
+    use super::{ACTIONS, page_number, rank};
+
+    #[test]
+    fn every_deck_command_runs_an_action_the_window_knows() {
+        for (label, action, _, _) in ACTIONS {
+            // The catalog matches the window file. Agents have no use for the
+            // page picker, so the Deck alone starts it.
+            assert!(
+                *action == "page-picker" || crate::agent_ipc::action_spec(action).is_some(),
+                "{label} runs the unknown action {action}"
+            );
+        }
+    }
+
     #[test]
     fn typed_page_bounds_and_fuzzy_commands() {
         assert_eq!(page_number(" 743 ", 1000), Some(743));

@@ -60,7 +60,7 @@ New files never replace existing ones, and passwords are passed by environment v
 
 ## Local agents
 
-A local agent can work with an open window in two ways, both off by default: a token-protected control socket (`--agent-ipc=read|control|full`, or **Agent control…** in the Command Deck) and Slint's MCP debug server (`SLINT_MCP_PORT`, no authentication). See [driving the live window](docs/agent/gui.md).
+A local agent can work with an open window in two ways, both off by default: a token-protected control socket (`--agent-ipc=read|control|full`, or **Agent control** in Settings) and Slint's MCP debug server (`SLINT_MCP_PORT`, no authentication). See [driving the live window](docs/agent/gui.md).
 
 ## Validation
 

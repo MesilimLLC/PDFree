@@ -59,7 +59,7 @@ fn primary_controls_have_stable_source_ids_and_accessible_ids() {
     for source_id in [
         "open-btn",
         "save-btn",
-        "print-btn",
+        "settings-btn",
         "find-input",
         "page-entry-input",
         "page-range-input",

@@ -310,6 +310,7 @@ pub fn set_recents(ui: &AppWindow, mut paths: Vec<SharedString>) {
                 .into(),
             detail: p.clone(),
             available: true,
+            ..Default::default()
         })
         .collect();
     ui.set_recent_paths(ModelRc::new(VecModel::from(paths)));

@@ -41,7 +41,7 @@ pub struct GuiStateSnapshot {
     pub pending_open: bool,
     pub pending_close: bool,
     pub deck_visible: bool,
-    pub more_menu_visible: bool,
+    pub settings_visible: bool,
     pub view_menu_visible: bool,
     pub context_visible: bool,
     pub page_text_visible: bool,
