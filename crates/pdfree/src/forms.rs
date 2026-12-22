@@ -4430,11 +4430,7 @@ impl State {
         }
         // Refuse bad text while the dialog still holds the certificate and
         // password, so the reader fixes one field instead of starting over.
-        let details = pdf_engine::SigningDetails {
-            reason: ui.get_digital_reason().to_string(),
-            location: ui.get_digital_location().to_string(),
-            contact: ui.get_digital_contact().to_string(),
-        };
+        let details = super::signing_details(ui);
         if let Err(message) = details.validate() {
             let locale = crate::i18n::locale_for_index(ui.get_form_locale());
             ui.set_digital_status(crate::i18n::status(locale, &message).into());
