@@ -156,7 +156,9 @@ impl SessionInner {
 }
 
 /// Fields drop in declaration order on either path: the engine first — its
-/// drop is the join — and the retained save lock only after it.
+/// drop is the join — and the retained save lock only after it. Neither field
+/// is ever read; dropping them in this order is the entire point.
+#[allow(dead_code)]
 struct CloseOut {
     engine: Arc<Engine>,
     lock: Option<crate::save_lock::SaveLock>,
