@@ -1,6 +1,6 @@
 use crate::{AutoError, DocumentCapabilities, DocumentInfoResult, PageSizeResult};
 use crossbeam_channel::Receiver;
-use pdf_engine::{DocumentInfo, Engine, EngineError, Event, FileAction};
+use pdf_engine::{DocumentInfo, Engine, EngineError, Event};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -8,13 +8,13 @@ use std::time::{Duration, Instant};
 
 static DOCUMENT_IDS: AtomicU64 = AtomicU64::new(1);
 
-fn deadline_after(timeout: Duration) -> Result<Instant, AutoError> {
+pub(crate) fn deadline_after(timeout: Duration) -> Result<Instant, AutoError> {
     Instant::now()
         .checked_add(timeout)
         .ok_or_else(|| AutoError::invalid_input("timeout is too large"))
 }
 
-fn dispose_engine_async(engine: Engine) {
+pub(crate) fn dispose_engine_async(engine: Engine) {
     let engine = Arc::new(Mutex::new(Some(engine)));
     let cleanup = Arc::clone(&engine);
     let worker = std::thread::Builder::new()
@@ -64,14 +64,73 @@ impl std::fmt::Debug for OpenOptions {
 pub(crate) struct SessionState {
     pub info: DocumentInfo,
     pub path: PathBuf,
+    /// The file as this session last read or wrote it. Saving in place would
+    /// otherwise silently erase what another program wrote since.
+    on_disk: Option<FileStamp>,
     pub revision: u64,
     pub dirty: bool,
     pub can_undo: bool,
     pub can_redo: bool,
 }
 
+impl SessionState {
+    /// Record a completed write. `stamp` is the engine-captured publication
+    /// metadata, which is authoritative: the engine reads it microseconds
+    /// after writing. When it is missing there is no safe fallback — a
+    /// filesystem that cannot report times fails the same calls here, so a
+    /// re-read only ever succeeds in the dangerous case, adopting whatever
+    /// external modification landed in the delivery window as the clean
+    /// baseline. Unknown stays unknown instead; a baseline that cannot be
+    /// trusted protects nothing.
+    pub fn saved_to(&mut self, path: PathBuf, stamp: Option<FileStamp>) {
+        self.on_disk = stamp;
+        self.path = path;
+        self.dirty = false;
+    }
+
+    /// Fail if the file is not the one this session last read or wrote.
+    pub fn ensure_unchanged_on_disk(&self) -> Result<(), AutoError> {
+        match self.on_disk {
+            Some(stamp) if file_stamp(&self.path) == Some(stamp) => Ok(()),
+            Some(_) => Err(AutoError::stale_revision(
+                "The file changed on disk after it was opened, so nothing was saved. Open it again, or save to a new file.",
+            )),
+            // A missing stamp is an unsafe baseline, not a passing one:
+            // whatever made the capture fail — a transient error after a
+            // successful write is the realistic case — must not silently
+            // retire the stale-write protection for the rest of the session.
+            // Filesystems with no meaningful times can still save to a new
+            // file, which never needs this check.
+            None => Err(AutoError::stale_revision(
+                "Whether the file changed on disk cannot be determined, so nothing was saved. Open it again, or save to a new file.",
+            )),
+        }
+    }
+}
+
+type FileStamp = (u64, std::time::SystemTime);
+
+/// The terminal result of an engine file operation. `written` distinguishes a
+/// rename that published bytes from one that resolved to the existing name
+/// and changed nothing; `stamp` is the engine-captured publication metadata.
+pub(crate) struct FileCompletion {
+    pub path: PathBuf,
+    pub written: bool,
+    pub stamp: Option<FileStamp>,
+}
+
+fn file_stamp(path: &std::path::Path) -> Option<FileStamp> {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some((metadata.len(), metadata.modified().ok()?))
+}
+
 pub(crate) struct SessionInner {
-    pub engine: Engine,
+    /// Optional only so the close can take the original reference: cloning
+    /// it onto the cleanup thread would leave the field itself to drop last
+    /// here, and the join would land on the caller after all — or the lock
+    /// could release before it, letting another writer in while a timed-out
+    /// write can still land. Every use goes through `engine()`.
+    engine: Option<Arc<Engine>>,
     pub events: Receiver<Event>,
     pub state: Mutex<SessionState>,
     pub request: Mutex<()>,
@@ -81,12 +140,68 @@ pub(crate) struct SessionInner {
     pub generation: AtomicU64,
     pub operation: AtomicU64,
     pub search: AtomicU64,
-    pub timeout: Duration,
+    /// Set for sessions whose caller reports and exits rather than waiting:
+    /// the close must not synchronously join work that outlived its deadline.
+    pub detached: AtomicBool,
+    /// A save lock whose operation ended without a known outcome. Its release
+    /// must happen only after the engine is joined, whether that happens here
+    /// or on the cleanup thread of a detached close: no write can still land
+    /// once it is gone.
+    pub retained_save_lock: Mutex<Option<crate::save_lock::SaveLock>>,
+}
+
+impl SessionInner {
+    /// The engine is present for the session's whole life; only the close
+    /// takes it, and no operation can still be running then.
+    pub(crate) fn engine(&self) -> &Arc<Engine> {
+        self.engine
+            .as_ref()
+            .expect("the engine lives until the session closes")
+    }
+}
+
+/// Fields drop in declaration order on either path: the engine first — its
+/// drop is the join — and the retained save lock only after it. Neither field
+/// is ever read; dropping them in this order is the entire point.
+#[allow(dead_code)]
+struct CloseOut {
+    engine: Arc<Engine>,
+    lock: Option<crate::save_lock::SaveLock>,
+}
+
+impl Drop for SessionInner {
+    fn drop(&mut self) {
+        if !self.detached.load(Ordering::Acquire) {
+            return;
+        }
+        let lock = self
+            .retained_save_lock
+            .lock()
+            .ok()
+            .and_then(|mut retained| retained.take());
+        let Some(engine) = self.engine.take() else {
+            return;
+        };
+        // The original reference moves onto the cleanup thread, so the join
+        // cannot land back on this caller whichever side finishes first. The
+        // engine's own drop still requests shutdown and joins the coordinator
+        // — a detached close abandons nothing — but the caller, typically a
+        // process that reports and exits, is not held up by work that already
+        // outlived the deadline it was given. If no thread can be spawned the
+        // CloseOut drops right here, which joins synchronously and is always
+        // correct, and its field order still keeps the lock held past the join.
+        let close = CloseOut { engine, lock };
+        let _ = std::thread::Builder::new()
+            .name("pdfree-session-close".into())
+            .spawn(move || drop(close));
+    }
 }
 
 #[derive(Clone)]
 pub struct AutomationSession {
     pub(crate) inner: Arc<SessionInner>,
+    /// Deadline for each engine operation started through this handle.
+    timeout: Duration,
 }
 
 impl std::fmt::Debug for AutomationSession {
@@ -128,6 +243,9 @@ impl AutomationSession {
         if !path.is_file() {
             return Err(AutoError::invalid_input("input path is not a regular file"));
         }
+        let path = conventional_path(path);
+        // Taken before the engine reads the file, so a later change always shows.
+        let on_disk = file_stamp(&path);
         let engine = Engine::spawn(1);
         let events = engine.events.clone();
         let document = DOCUMENT_IDS.fetch_add(1, Ordering::Relaxed);
@@ -164,11 +282,12 @@ impl AutomationSession {
         };
         Ok(Self {
             inner: Arc::new(SessionInner {
-                engine,
+                engine: Some(Arc::new(engine)),
                 events,
                 state: Mutex::new(SessionState {
                     info,
                     path,
+                    on_disk,
                     revision: 0,
                     dirty: false,
                     can_undo: false,
@@ -181,8 +300,24 @@ impl AutomationSession {
                 generation: AtomicU64::new(generation),
                 operation: AtomicU64::new(1),
                 search: AtomicU64::new(1),
-                timeout: options.timeout,
+                detached: AtomicBool::new(false),
+                retained_save_lock: Mutex::new(None),
             }),
+            timeout: options.timeout,
+        })
+    }
+
+    /// The same session with a different deadline for the operations started
+    /// through the returned handle. A long-lived session needs this because
+    /// one OCR scan can take far longer than every other operation.
+    pub fn with_timeout(&self, timeout: Duration) -> Result<Self, AutoError> {
+        if timeout.is_zero() {
+            return Err(AutoError::invalid_input("timeout must be non-zero"));
+        }
+        deadline_after(timeout)?;
+        Ok(Self {
+            inner: Arc::clone(&self.inner),
+            timeout,
         })
     }
 
@@ -192,6 +327,17 @@ impl AutomationSession {
             .lock()
             .map(|state| state.revision)
             .unwrap_or(0)
+    }
+
+    /// Whether the document has edits that no save has written yet. It
+    /// matters beyond display: writing or moving a dirty document publishes
+    /// those edits, so policies that distinguish the two need to know.
+    pub fn is_dirty(&self) -> bool {
+        self.inner
+            .state
+            .lock()
+            .map(|state| state.dirty)
+            .unwrap_or(false)
     }
 
     pub fn path(&self) -> PathBuf {
@@ -204,9 +350,9 @@ impl AutomationSession {
 
     pub fn cancel(&self) {
         self.inner.cancelled.store(true, Ordering::Release);
-        self.inner.engine.cancel_detection();
-        self.inner.engine.cancel_signing();
-        self.inner.engine.cancel_output();
+        self.inner.engine().cancel_detection();
+        self.inner.engine().cancel_signing();
+        self.inner.engine().cancel_output();
     }
 
     pub fn is_cancelled(&self) -> bool {
@@ -255,6 +401,34 @@ impl AutomationSession {
         error
     }
 
+    /// Whether an operation has ended without a known outcome. Callers use it
+    /// rather than error codes, because timeout, disconnect and recovery
+    /// failures all poison the session but keep their own codes.
+    pub fn is_outcome_unknown(&self) -> bool {
+        self.inner.outcome_unknown.load(Ordering::Acquire)
+    }
+
+    /// Close without synchronously joining the engine when the last reference
+    /// ends. Callers that report a result and exit — instead of waiting on
+    /// the session — use this so a timeout is not nullified by a close that
+    /// blocks on the very work that outlived its deadline. Shutdown is still
+    /// requested and the engine still finishes on a cleanup thread; only the
+    /// waiting moves.
+    pub fn detach_on_close(&self) {
+        self.inner.detached.store(true, Ordering::Release);
+    }
+
+    /// Keep a save lock until the session ends. A save whose outcome is
+    /// unknown can still be published by the engine after the wait fails;
+    /// releasing the lock then would let another process pass its file check
+    /// before that write lands and have its own write erased by it. The lock
+    /// outlives the engine because of the field order in `SessionInner`.
+    pub(crate) fn retain_save_lock(&self, lock: crate::save_lock::SaveLock) {
+        if let Ok(mut retained) = self.inner.retained_save_lock.lock() {
+            *retained = Some(lock);
+        }
+    }
+
     pub(crate) fn next_operation(&self) -> u64 {
         self.inner.operation.fetch_add(1, Ordering::Relaxed)
     }
@@ -277,7 +451,7 @@ impl AutomationSession {
     }
 
     pub(crate) fn deadline(&self) -> Result<Instant, AutoError> {
-        deadline_after(self.inner.timeout)
+        deadline_after(self.timeout)
     }
 
     /// Consume the remainder of an in-flight forms chunk after one of its
@@ -318,10 +492,7 @@ impl AutomationSession {
         }
     }
 
-    pub(crate) fn wait_file_done(
-        &self,
-        operation: u64,
-    ) -> Result<(PathBuf, FileAction), AutoError> {
+    pub(crate) fn wait_file_done(&self, operation: u64) -> Result<FileCompletion, AutoError> {
         let deadline = self.deadline()?;
         // File operations always resolve at the engine's publication gate:
         // either cancellation wins and the operation errors before anything is
@@ -347,20 +518,31 @@ impl AutomationSession {
                     document,
                     operation: id,
                     path,
-                    kind,
+                    written,
+                    stamp,
+                    ..
                 } if document == self.inner.document && id == operation => {
-                    return Ok((path, kind));
+                    return Ok(FileCompletion {
+                        path: conventional_path(path),
+                        written,
+                        stamp,
+                    });
                 }
                 Event::FileError {
                     document,
                     operation: id,
                     message,
                 } if document == self.inner.document && id == operation => {
+                    // Every phrase here marks a failure after bytes were
+                    // published: the messages are composed in
+                    // pdf-engine/src/files.rs, and any new failure that can
+                    // leave output behind must join this list.
                     let lower = message.to_ascii_lowercase();
                     if lower.contains("recovery copy")
                         || lower.contains("rollback failed")
                         || lower.contains("file is at")
                         || lower.contains("file remains at")
+                        || lower.contains("link remains at")
                     {
                         return Err(self.outcome_unknown_error(
                             AutoError::engine_message(message),
@@ -380,6 +562,54 @@ impl AutomationSession {
             }
         }
     }
+}
+
+/// Undo the `\\?\` prefix `canonicalize` adds on Windows. Paths are returned
+/// to callers, and many programs do not accept the prefixed form. The prefix
+/// stays when the short form is too long or names a different file.
+#[cfg(windows)]
+fn conventional_path(path: PathBuf) -> PathBuf {
+    // Leaves room for the staging names used beside a document.
+    const SAFE_LENGTH: usize = 200;
+    let short = path
+        .to_str()
+        .and_then(short_form)
+        .filter(|text| text.len() <= SAFE_LENGTH)
+        .map(PathBuf::from);
+    match short {
+        Some(short) if std::fs::canonicalize(&short).is_ok_and(|same| same == path) => short,
+        _ => path,
+    }
+}
+
+#[cfg(windows)]
+fn short_form(path: &str) -> Option<String> {
+    let rest = path.strip_prefix(r"\\?\")?;
+    if let Some(share) = rest.strip_prefix(r"UNC\") {
+        return Some(format!(r"\\{share}"));
+    }
+    (rest.as_bytes().get(1) == Some(&b':')).then(|| rest.to_owned())
+}
+
+#[cfg(all(test, windows))]
+mod path_tests {
+    use super::short_form;
+
+    #[test]
+    fn drive_and_share_paths_lose_the_prefix_and_others_keep_it() {
+        assert_eq!(short_form(r"\\?\C:\a.pdf").unwrap(), r"C:\a.pdf");
+        assert_eq!(
+            short_form(r"\\?\UNC\server\share\a.pdf").unwrap(),
+            r"\\server\share\a.pdf"
+        );
+        assert_eq!(short_form(r"\\?\Volume{0}\a.pdf"), None);
+        assert_eq!(short_form(r"C:\a.pdf"), None);
+    }
+}
+
+#[cfg(not(windows))]
+fn conventional_path(path: PathBuf) -> PathBuf {
+    path
 }
 
 pub(crate) fn receive_event(
@@ -475,6 +705,15 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_baseline_fails_closed_instead_of_retiring_the_stale_check() {
+        let session = open_session();
+        session.inner.state.lock().unwrap().on_disk.take();
+        let error = session.save().unwrap_err();
+        assert_eq!(error.code(), "stale_revision");
+        assert!(error.message.contains("cannot be determined"));
+    }
+
+    #[test]
     fn open_options_debug_redacts_the_password() {
         let options = OpenOptions {
             path: PathBuf::from("document.pdf"),
@@ -497,6 +736,50 @@ mod tests {
             open_timeout: None,
         })
         .unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn session_paths_omit_the_verbatim_prefix() {
+        let path = open_session().path();
+        // The prefix may only survive when the short form would exceed the
+        // length budget — a deep enough checkout legitimately hits that
+        // fallback, so assert the contract rather than the common case.
+        let text = path.to_string_lossy();
+        if let Some(stripped) = text.strip_prefix(r"\\?\") {
+            assert!(
+                stripped.len() > 200,
+                "path fits the short form yet keeps the verbatim prefix: {text}"
+            );
+        }
+        assert!(path.is_file());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn conventional_path_keeps_the_verbatim_prefix_for_long_paths() {
+        // The short form would exceed the length limit, so the prefix stays:
+        // without it most Windows programs could not address the file at all.
+        let long = PathBuf::from(r"\\?\D:\pdfree\").join("a".repeat(210));
+        assert_eq!(conventional_path(long.clone()), long);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn output_paths_omit_the_verbatim_prefix() {
+        let output =
+            std::env::temp_dir().join(format!("pdfree-output-path-{}.pdf", std::process::id()));
+        let _ = std::fs::remove_file(&output);
+        let result = open_session().save_as(&output).unwrap();
+        let text = result.output.to_string_lossy();
+        if let Some(stripped) = text.strip_prefix(r"\\?\") {
+            assert!(
+                stripped.len() > 200,
+                "output fits the short form yet keeps the verbatim prefix: {text}"
+            );
+        }
+        assert!(output.is_file());
+        let _ = std::fs::remove_file(&output);
     }
 
     #[test]

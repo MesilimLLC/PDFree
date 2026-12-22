@@ -12,9 +12,11 @@ making changes; it is intentionally short and stable.
 | `crates/pdfree` | Slint GUI application. Owns models, dialogs, traces, and display state. |
 | `crates/pdfree-protocol` | Versioned agent-facing wire contracts: DTOs, stable error codes, validation that needs no open document, JSON Schema generation. Data only — no engine access. |
 | `crates/pdfree-automation` | Blocking transactional automation facade over pdf-engine. Sessions, queries, mutations, detection, signing, printing. Shared print primitives also serve the GUI. |
+| `crates/pdfree-cli` | `pdfree-cli`, the machine-first JSON command line over pdfree-automation. Prints exactly one JSON report per command. `pdfree-cli mcp` is the stdio MCP server; there stdout carries only protocol messages. |
 
-Dependency direction is one-way: `viewer-core` ← `pdf-engine` ← `pdfree` /
-`pdfree-automation`. `pdfree-protocol` depends only on `viewer-core`. Never
+Dependency direction is one-way: `viewer-core` ← `pdf-engine` ←
+`pdfree-automation` ← `pdfree` / `pdfree-cli`. `pdfree` also uses `pdf-engine`
+directly. `pdfree-protocol` depends only on `viewer-core`. Never
 introduce a reverse or lateral dependency (for example engine → protocol).
 
 ## Verification
@@ -91,6 +93,10 @@ OCR is offline Tesseract. Do not add runtime network dependencies, download
 caches, update checkers, or remote endpoints. Network use is limited to
 build-time toolchain/dependency bootstrap, and even that is pinned and
 checksum-verified wherever the scripts control it.
+
+The one exception is local and opt-in: the GUI's agent control socket
+(`--agent-ipc`) and Slint's MCP debug server (`SLINT_MCP_PORT`, loopback only)
+listen only when the person turns them on.
 
 ## Editing safety rules
 

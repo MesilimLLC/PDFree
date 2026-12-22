@@ -1,3 +1,4 @@
+use crate::save_lock::SaveLock;
 use crate::{
     AutoError, AutomationSession, MutationResult, OutputResult, SplitFileResult, SplitResult,
     external_pages, file_size,
@@ -534,7 +535,7 @@ impl AutomationSession {
         drop(state);
         if !self
             .inner
-            .engine
+            .engine()
             .edit(document, revision, operation, generation, command)
         {
             return Err(AutoError::busy("PDF engine is busy"));
@@ -610,18 +611,43 @@ impl AutomationSession {
         // Brief lock only: the guard must not live across wait_file_done,
         // or read-only queries on a cloned session would block for the whole
         // file operation. State updates re-acquire it after completion.
-        let revision = self.lock_state()?.revision;
+        // Held until the new file's stamp is recorded, so that no other process
+        // can write between the check and the save.
+        let saving = SaveLock::acquire(&self.path(), self.deadline()?, &self.inner.cancelled)?;
+        let revision = {
+            let state = self.lock_state()?;
+            state.ensure_unchanged_on_disk()?;
+            state.revision
+        };
         let document = self.inner.document;
         let operation = self.next_operation();
-        if !self.inner.engine.save(document, operation) {
+        if !self.inner.engine().save(document, operation) {
             return Err(AutoError::busy("PDF engine is busy"));
         }
-        let (path, _) = self.wait_file_done(operation)?;
-        {
+        // Once the operation is dispatched the lock must stay held until the
+        // engine reaches a terminal state. On success that is the recorded
+        // stamp below. On failure the lock moves into the session — but only
+        // when the outcome is unknown, because then a write can still land.
+        // A known failure has no write left to land, and keeping the lock
+        // would make this session's own retry contend with itself.
+        let done = match self.wait_file_done(operation) {
+            Ok(done) => done,
+            Err(error) => {
+                if self.is_outcome_unknown() {
+                    self.retain_save_lock(saving);
+                }
+                return Err(error);
+            }
+        };
+        // A clean document saved under its own name writes nothing, so the
+        // recorded stamp stays as it is: re-reading metadata here would adopt
+        // any external modification as the clean baseline.
+        if done.written {
             let mut state = self.lock_state()?;
-            state.path = path.clone();
-            state.dirty = false;
+            state.saved_to(done.path.clone(), done.stamp);
         }
+        drop(saving);
+        let path = done.path;
         Ok(OutputResult {
             bytes: file_size(&path),
             output: path,
@@ -643,17 +669,17 @@ impl AutomationSession {
         let operation = self.next_operation();
         if !self
             .inner
-            .engine
+            .engine()
             .save_as(document, operation, output.to_path_buf(), vec![])
         {
             return Err(AutoError::busy("PDF engine is busy"));
         }
-        let (path, _) = self.wait_file_done(operation)?;
+        let done = self.wait_file_done(operation)?;
         {
             let mut state = self.lock_state()?;
-            state.path = path.clone();
-            state.dirty = false;
+            state.saved_to(done.path.clone(), done.stamp);
         }
+        let path = done.path;
         Ok(OutputResult {
             bytes: file_size(&path),
             output: path,
@@ -664,24 +690,70 @@ impl AutomationSession {
     }
 
     pub fn rename(&self, name: &str) -> Result<OutputResult, AutoError> {
+        self.rename_impl(name, false)
+    }
+
+    /// Rename the document, failing while it still has unsaved edits. The
+    /// dirty check runs under the same request lock that serializes every
+    /// mutation, immediately before dispatch: a concurrent `apply_ops` either
+    /// completed first (and the edit is visible here) or queues behind this
+    /// rename. Checking before taking the lock — as callers otherwise must —
+    /// leaves a window where an in-flight edit lands after the check and is
+    /// published by the rename unnoticed.
+    pub fn rename_if_clean(&self, name: &str) -> Result<OutputResult, AutoError> {
+        self.rename_impl(name, true)
+    }
+
+    fn rename_impl(&self, name: &str, require_clean: bool) -> Result<OutputResult, AutoError> {
         let valid_name = validate_pdf_name(name).map_err(AutoError::invalid_input)?;
         let _request = self.lock_request()?;
         self.ensure_active()?;
-        // Brief lock only: the guard must not live across wait_file_done,
-        // or read-only queries on a cloned session would block for the whole
-        // file operation. State updates re-acquire it after completion.
-        let revision = self.lock_state()?.revision;
+        // A rename publishes the session's bytes and destroys the file as it
+        // exists on disk, so it needs the same stale gate and interprocess
+        // lock as a save: another program's changes since the load must never
+        // be erased silently, and no other writer may slip between the check
+        // and the publication. The lock discipline matches save() — held
+        // across the operation, retained only when the outcome is unknown.
+        // The dirty check is session-internal state, serialized by the
+        // request lock alone — running it before lock acquisition keeps a
+        // refusal from waiting on (or creating) the interprocess lock at all.
+        if require_clean {
+            let state = self.lock_state()?;
+            if state.dirty {
+                return Err(AutoError::invalid_input(
+                    "the document has unsaved edits; save or discard them before renaming",
+                ));
+            }
+        }
+        let saving = SaveLock::acquire(&self.path(), self.deadline()?, &self.inner.cancelled)?;
+        let revision = {
+            let state = self.lock_state()?;
+            state.ensure_unchanged_on_disk()?;
+            state.revision
+        };
         let document = self.inner.document;
         let operation = self.next_operation();
-        if !self.inner.engine.rename(document, operation, valid_name) {
+        if !self.inner.engine().rename(document, operation, valid_name) {
             return Err(AutoError::busy("PDF engine is busy"));
         }
-        let (path, _) = self.wait_file_done(operation)?;
-        {
+        let done = match self.wait_file_done(operation) {
+            Ok(done) => done,
+            Err(error) => {
+                if self.is_outcome_unknown() {
+                    self.retain_save_lock(saving);
+                }
+                return Err(error);
+            }
+        };
+        // A rename that resolves to the existing name writes nothing. The
+        // engine reports written=false then, and the previously recorded
+        // stamp is left in place: re-reading metadata here would adopt any
+        // external modification as the clean baseline.
+        if done.written {
             let mut state = self.lock_state()?;
-            state.path = path.clone();
-            state.dirty = false;
+            state.saved_to(done.path.clone(), done.stamp);
         }
+        let path = done.path;
         Ok(OutputResult {
             bytes: file_size(&path),
             output: path,
@@ -706,7 +778,7 @@ impl AutomationSession {
         let document = self.inner.document;
         drop(state);
         let operation = self.next_operation();
-        if !self.inner.engine.extract(
+        if !self.inner.engine().extract(
             document,
             revision,
             operation,
@@ -715,7 +787,8 @@ impl AutomationSession {
         ) {
             return Err(AutoError::busy("PDF engine is busy"));
         }
-        let (path, _) = self.wait_file_done(operation)?;
+        let done = self.wait_file_done(operation)?;
+        let path = done.path;
         Ok(OutputResult {
             bytes: file_size(&path),
             output: path,
@@ -764,7 +837,7 @@ impl AutomationSession {
         let document = self.inner.document;
         drop(state);
         let operation = self.next_operation();
-        if !self.inner.engine.split(
+        if !self.inner.engine().split(
             document,
             revision,
             operation,

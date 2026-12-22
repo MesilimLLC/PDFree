@@ -29,7 +29,7 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 use viewer_core::{Annotation, PageSize, PageText, PixelTile, RenderRequest, SearchHit, TileKey};
 
@@ -339,6 +339,18 @@ pub enum Event {
         operation: u64,
         path: PathBuf,
         kind: FileAction,
+        /// Whether the operation published document bytes at `path`. False for
+        /// printing (the copy is transient) and for a rename that resolved to
+        /// the existing name, where nothing moved and the previously recorded
+        /// stamp still describes the bytes.
+        written: bool,
+        /// The written file's length and modification time, captured by the
+        /// engine immediately after publication. Consumers must adopt this
+        /// stamp rather than re-reading metadata themselves: the file can be
+        /// modified by another process in the window between publication and
+        /// the consumer receiving this event, and a re-read would then adopt
+        /// foreign bytes as the clean baseline.
+        stamp: Option<(u64, SystemTime)>,
     },
     FileError {
         document: u64,

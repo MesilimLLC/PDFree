@@ -1,6 +1,6 @@
 //! Local command routing and coarse document markers. No independent PDF index.
 use super::State;
-use crate::{AppWindow, DeckRow, MapTick, settings};
+use crate::{AppWindow, DeckRow, MapTick, agent_ipc, settings};
 use slint::{Model, ModelRc, SharedString, VecModel};
 use std::{
     collections::BTreeMap,
@@ -43,6 +43,7 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     ("Facing pages", "view-facing", ""),
     ("Toggle light or dark mode", "toggle-theme", ""),
     ("Animation settings…", "motion-settings", ""),
+    ("Agent control…", "agent-settings", ""),
     ("Keyboard shortcuts", "keyboard-help", ""),
     ("About PDFree", "about", ""),
     ("Toggle recent files", "toggle-recents", ""),
@@ -74,7 +75,7 @@ fn page_number(input: &str, count: usize) -> Option<usize> {
 }
 
 impl State {
-    fn workbench_blocked(&self, ui: &AppWindow) -> bool {
+    pub fn workbench_blocked(&self, ui: &AppWindow) -> bool {
         self.dialog_open
             || ui.get_file_busy()
             || ui.get_pending_open()
@@ -95,7 +96,7 @@ impl State {
         }
         match command {
             "open" | "toggle-theme" | "keyboard-help" | "about" | "toggle-recents"
-            | "motion-settings" => "",
+            | "motion-settings" | "agent-settings" => "",
             "clear-recents" => {
                 if ui.get_recent_paths().row_count() == 0 {
                     "No recent files"
@@ -173,11 +174,25 @@ impl State {
                 }
             }
             "toggle-theme" => ui.set_dark_mode(!ui.get_dark_mode()),
-            "motion-settings" => {
+            // Both panels share one surface, so they block and close alike.
+            // "agent-settings" is left out of the agent's action catalog: an
+            // agent cannot open the panel that sets its own access.
+            "motion-settings" | "agent-settings" => {
                 if !self.workbench_blocked(ui) && ui.get_help_title().is_empty() {
                     ui.set_more_menu_visible(false);
+                    let agent = action == "agent-settings";
+                    ui.set_settings_page(i32::from(agent));
                     ui.set_motion_settings_visible(true);
-                    ui.set_help_title("Animation settings".into());
+                    ui.set_agent_control_unsaved(false);
+                    self.show_agent_control(ui);
+                    ui.set_help_title(
+                        if agent {
+                            "Agent control"
+                        } else {
+                            "Animation settings"
+                        }
+                        .into(),
+                    );
                     ui.invoke_focus_motion_settings();
                 } else {
                     ui.set_motion_return_more(false);
@@ -226,6 +241,23 @@ impl State {
             _ => return false,
         }
         true
+    }
+
+    /// Show what is saved. Another window may change it while this panel is
+    /// open, and a choice that looks selected already cannot be made again.
+    pub fn show_agent_control(&self, ui: &AppWindow) {
+        if ui.get_motion_settings_visible() && ui.get_settings_page() == 1 {
+            let saved = agent_ipc::saved_mode(self.agent_control_file.as_deref());
+            ui.set_agent_control_mode(agent_ipc::mode_choice(saved));
+        }
+    }
+
+    /// Save at once. When that fails, say so and show what still applies.
+    pub fn choose_agent_control(&self, ui: &AppWindow, choice: i32) {
+        let mode = agent_ipc::mode_from_choice(choice);
+        let saved = agent_ipc::save_mode(self.agent_control_file.as_deref(), mode);
+        ui.set_agent_control_unsaved(saved.is_err());
+        self.show_agent_control(ui);
     }
 
     pub fn go_to_page(&mut self, ui: &AppWindow, input: &str) -> bool {
@@ -421,7 +453,7 @@ impl State {
         }
         match self.deck.get(index)? {
             Command::Action(action) if self.command_reason(ui, action).is_empty() => {
-                if *action == "motion-settings" {
+                if matches!(*action, "motion-settings" | "agent-settings") {
                     ui.invoke_remember_motion_focus();
                 }
                 ui.invoke_dismiss_deck();

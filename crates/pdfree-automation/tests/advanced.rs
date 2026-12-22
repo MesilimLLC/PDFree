@@ -76,6 +76,7 @@ fn unconfirmed_detection_reports_candidates_without_installing_fields() {
     );
     assert!(!result.cancelled);
     assert_eq!(result.processed_pages, vec![1]);
+    assert_eq!(result.language, "eng");
     assert!(output.is_file(), "the CLI output artifact is still written");
 
     // The output reopens with no installed form fields: preview never mutates.

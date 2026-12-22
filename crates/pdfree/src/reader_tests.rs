@@ -594,6 +594,64 @@ fn motion_settings_route_from_deck_and_obey_windows() {
 }
 
 #[test]
+fn agent_control_setting_is_chosen_from_the_deck() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window,
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(680., 480.));
+    ui.show().unwrap();
+    let folder = std::env::temp_dir().join(format!("pdfree-agent-choice-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let file = folder.join("agent-control");
+    let saved = || crate::agent_ipc::saved_mode(Some(&file));
+    let full = Some(crate::agent_ipc::IpcMode::Full);
+    let mut state = State::new(Trace::new(Instant::now(), None).unwrap(), false);
+    state.agent_control_file = Some(file.clone());
+
+    state.action(&ui, "command-deck");
+    state.update_deck(&ui, "agent control");
+    let action = state.accept_deck(&ui, 0).unwrap();
+    assert_eq!(action, "agent-settings");
+    state.action(&ui, action);
+    assert!(ui.get_motion_settings_visible());
+    assert_eq!(ui.get_settings_page(), 1);
+    assert_eq!(ui.get_agent_control_mode(), 0);
+    state.choose_agent_control(&ui, 3);
+    assert_eq!((saved(), ui.get_agent_control_mode()), (full, 3));
+
+    // Another window turns it off, then on, while this panel is open.
+    crate::agent_ipc::save_mode(Some(&file), None).unwrap();
+    state.show_agent_control(&ui);
+    assert_eq!(ui.get_agent_control_mode(), 0);
+    crate::agent_ipc::save_mode(Some(&file), full).unwrap();
+    state.show_agent_control(&ui);
+    assert_eq!(ui.get_agent_control_mode(), 3);
+    assert!(!ui.get_agent_control_unsaved());
+
+    // A choice that cannot be saved leaves the saved one shown. A folder where
+    // the draft goes stops the write while the file stays readable.
+    let draft = file.with_extension(format!("{}.tmp", std::process::id()));
+    std::fs::create_dir(&draft).unwrap();
+    state.choose_agent_control(&ui, 2);
+    assert!(ui.get_agent_control_unsaved());
+    assert_eq!((saved(), ui.get_agent_control_mode()), (full, 3));
+    std::fs::remove_dir(&draft).unwrap();
+    state.choose_agent_control(&ui, 0);
+    assert!(!ui.get_agent_control_unsaved());
+    assert_eq!(saved(), None);
+
+    // Shift+Tab stays in the panel: from the choice it reaches Close.
+    press_key(&ui, Key::Backtab.into());
+    press_key(&ui, Key::Return.into());
+    assert!(!ui.get_motion_settings_visible());
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
 fn stepped_zoom_commits_before_preview_and_cancels_without_queueing() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -9675,6 +9733,8 @@ fn browser_applies_deferred_selection_and_focus_when_file_busy_clears() {
         operation,
         path: "out.pdf".into(),
         kind: pdf_engine::FileAction::Save,
+        written: true,
+        stamp: None,
     };
     assert!(!state.borrow_mut().form_event(&ui, &done));
     settle();
@@ -9900,6 +9960,8 @@ fn file_done_does_not_replay_navigation_before_the_page_loads() {
         operation,
         path: "out.pdf".into(),
         kind: pdf_engine::FileAction::Save,
+        written: true,
+        stamp: None,
     };
     assert!(!state.borrow_mut().form_event(&ui, &done));
     let state_now = state.borrow();
@@ -10083,6 +10145,8 @@ fn file_done_does_not_replay_review_next_before_the_page_loads() {
         operation,
         path: "out.pdf".into(),
         kind: pdf_engine::FileAction::Save,
+        written: true,
+        stamp: None,
     };
     assert!(!state.borrow_mut().form_event(&ui, &done));
     assert_eq!(
@@ -10150,6 +10214,8 @@ fn file_done_does_not_replay_review_previous_before_the_page_loads() {
         operation,
         path: "out.pdf".into(),
         kind: pdf_engine::FileAction::Save,
+        written: true,
+        stamp: None,
     };
     assert!(!state.borrow_mut().form_event(&ui, &done));
     assert_eq!(
@@ -10262,6 +10328,8 @@ fn changed_form_requests_the_page_a_review_step_still_needs() {
         operation,
         path: "out.pdf".into(),
         kind: pdf_engine::FileAction::Save,
+        written: true,
+        stamp: None,
     };
     assert!(!state.borrow_mut().form_event(&ui, &done));
     assert_eq!(
@@ -10410,6 +10478,8 @@ fn form_focus_left_cancels_a_delayed_focus_restore() {
         operation,
         path: "out.pdf".into(),
         kind: pdf_engine::FileAction::Save,
+        written: true,
+        stamp: None,
     };
     assert!(!state.borrow_mut().form_event(&ui, &done));
     assert!(!ui.get_form_edit_focus_pending());
@@ -11665,6 +11735,8 @@ fn unrelated_form_response_does_not_resume_save_held_ordinary_next() {
         operation: state.borrow().editor.operation,
         path: "out.pdf".into(),
         kind: pdf_engine::FileAction::Save,
+        written: true,
+        stamp: None,
     };
     assert!(!state.borrow_mut().form_event(&ui, &done));
     assert_eq!(
@@ -11754,6 +11826,8 @@ fn navigation_waits_for_target_forms_and_abandons_failed_targets() {
         operation,
         path: "out.pdf".into(),
         kind: pdf_engine::FileAction::Save,
+        written: true,
+        stamp: None,
     };
     state.borrow_mut().form_event(&ui, &done);
     assert_eq!(
@@ -11859,6 +11933,8 @@ fn non_navigation_continuations_ignore_unrelated_navigation_waits() {
         operation: state.borrow().editor.operation,
         path: "out.pdf".into(),
         kind: pdf_engine::FileAction::Save,
+        written: true,
+        stamp: None,
     };
     state.borrow_mut().form_event(&ui, &file_done);
     assert_ne!(

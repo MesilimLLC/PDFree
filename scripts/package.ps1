@@ -1,4 +1,4 @@
-param([string]$Destination = 'dist/PDFree', [string]$Executable = 'target/release/pdfree.exe', [string]$OcrSource = '')
+param([string]$Destination = 'dist/PDFree', [string]$Executable = 'target/release/pdfree.exe', [string]$CliExecutable = 'target/release/pdfree-cli.exe', [string]$OcrSource = '')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $root
@@ -29,11 +29,13 @@ $signatureFontLicenses = Join-Path $destinationPath 'licenses/SignatureFonts'
 $null = New-Item -ItemType Directory -Force -Path $signatureFontLicenses
 Copy-Item -Path (Join-Path $root 'assets/signatures/OFL-*.txt') -Destination $signatureFontLicenses
 Copy-Item -LiteralPath $Executable -Destination (Join-Path $destinationPath 'pdfree.exe')
+Copy-Item -LiteralPath $CliExecutable -Destination (Join-Path $destinationPath 'pdfree-cli.exe')
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'register-pdfree.ps1') -Destination $destinationPath
 foreach ($file in @('README.md','LICENSE','THIRD_PARTY_NOTICES.md','Cargo.lock')) { Copy-Item -LiteralPath $file -Destination $destinationPath }
 $brandDestination = Join-Path $destinationPath 'assets'
 $null = New-Item -ItemType Directory -Force -Path $brandDestination
 Copy-Item -LiteralPath 'assets/pdfree-logo.svg','assets/favicon.svg' -Destination $brandDestination
+Copy-Item -LiteralPath 'assets/agent' -Destination $brandDestination -Recurse -Force
 Copy-Item -LiteralPath 'docs' -Destination $destinationPath -Recurse -Force
 $benchmarkDestination = Join-Path $destinationPath 'benchmarks'
 $null = New-Item -ItemType Directory -Force -Path $benchmarkDestination
@@ -70,5 +72,5 @@ $installation = & $vswhere -latest -products '*' -requires Microsoft.VisualStudi
 $runtime = Get-ChildItem -LiteralPath (Join-Path $installation 'VC/Redist/MSVC') -Directory | Sort-Object Name -Descending | ForEach-Object { Get-ChildItem -LiteralPath (Join-Path $_.FullName 'x64') -Directory -Filter 'Microsoft.VC*.CRT' -ErrorAction SilentlyContinue } | Select-Object -First 1
 if (!$runtime) { throw 'Installed Visual Studio x64 redistributable CRT directory not found.' }
 Get-ChildItem -LiteralPath $runtime.FullName -File -Filter '*.dll' | Copy-Item -Destination $destinationPath
-Get-FileHash -LiteralPath (Join-Path $destinationPath 'pdfree.exe') -Algorithm SHA256 | Format-List
+foreach ($binary in @('pdfree.exe', 'pdfree-cli.exe')) { Get-FileHash -LiteralPath (Join-Path $destinationPath $binary) -Algorithm SHA256 | Format-List }
 Write-Host "Portable release: $destinationPath"

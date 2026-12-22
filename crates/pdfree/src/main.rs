@@ -1,5 +1,8 @@
 #![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
 
+#[cfg(test)]
+mod agent_compat_tests;
+mod agent_ipc;
 mod app;
 #[cfg(test)]
 mod capture;
@@ -156,6 +159,32 @@ fn sync_motion(ui: &AppWindow, trace: &trace::Trace, initial: bool) {
     }
 }
 
+/// Open the control socket and serve its requests from the UI thread.
+fn start_agent_ipc(
+    mode: agent_ipc::IpcMode,
+    ui: &AppWindow,
+    state: Rc<RefCell<app::State>>,
+) -> Result<(agent_ipc::AgentIpcServer, slint::Timer), String> {
+    let variable =
+        |name: &str| std::env::var_os(name).map(|value| value.to_string_lossy().into_owned());
+    let config = agent_ipc::prepare(
+        mode,
+        variable("PDFREE_AGENT_SOCKET").as_deref(),
+        variable("USERNAME").or_else(|| variable("USER")).as_deref(),
+        variable("PDFREE_AGENT_TOKEN").as_deref(),
+        settings::config_dir().as_deref(),
+    )?;
+    let listening = format!(
+        "Agent control is listening on {} in {} mode.",
+        config.socket_name,
+        config.mode.name()
+    );
+    let (jobs, queue) = std::sync::mpsc::channel();
+    let server = agent_ipc::start(config, jobs)?;
+    eprintln!("{listening}");
+    Ok((server, agent_ipc::start_ipc_timer(ui, state, queue)))
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "linux")]
     start_motion_preference_monitor();
@@ -164,18 +193,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut path = None;
     let mut trace_path = None;
     let mut benchmark = false;
+    let mut ipc_argument = None;
     while let Some(arg) = args.next() {
         if arg == "--trace" {
             trace_path = args.next().map(PathBuf::from);
         } else if arg == "--benchmark-ui" {
             benchmark = true;
+        } else if arg == "--agent-ipc" {
+            ipc_argument = Some("control".to_owned());
+        } else if let Some(mode) = arg
+            .to_str()
+            .and_then(|arg| arg.strip_prefix("--agent-ipc="))
+        {
+            ipc_argument = Some(mode.to_owned());
         } else if arg == "--help" {
-            println!("PDFree [document.pdf] [--trace events.jsonl] [--benchmark-ui]");
+            println!("PDFree [document.pdf] [--trace events.jsonl] [--benchmark-ui] [--agent-ipc]");
+            println!("{}", agent_ipc::USAGE);
             return Ok(());
         } else {
             path = Some(PathBuf::from(arg));
         }
     }
+    // It has a file of its own, so a window saving another setting cannot turn
+    // agent control back on.
+    let agent_control_file = settings::config_dir().map(|folder| folder.join("agent-control"));
+    // A wrong mode stops the program before any window appears.
+    let ipc_mode = agent_ipc::requested_mode(
+        ipc_argument.as_deref(),
+        std::env::var_os("PDFREE_AGENT_IPC")
+            .map(|mode| mode.to_string_lossy().into_owned())
+            .as_deref(),
+        agent_ipc::saved_mode(agent_control_file.as_deref()),
+    )?;
     let trace = trace::Trace::new(started, trace_path)?;
     trace.event(
         "process_start",
@@ -204,12 +253,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "render_notifier",
         serde_json::json!({"available":notifier.is_ok()}),
     );
-    settings::remove_legacy_detection_cache();
+    // The cache can be rebuilt, so a folder that cannot go now is not an error.
+    let _ = pdfree_automation::remove_legacy_detection_cache();
     let state = Rc::new(RefCell::new(app::State::new_with_detection_cache(
         trace.clone(),
         benchmark,
-        settings::detection_cache_dir(),
+        pdfree_automation::detection_cache_dir(),
     )));
+    state.borrow_mut().agent_control_file = agent_control_file;
+    let agent_ui = ui.as_weak();
+    let agent_state = state.clone();
+    ui.on_agent_control_selected(move |choice| {
+        if let Some(ui) = agent_ui.upgrade() {
+            agent_state.borrow().choose_agent_control(&ui, choice);
+        }
+    });
     sync_motion(&ui, &trace, true);
     // Winit emits one event per path. Collect the drop batch before opening
     // anything so dropping multiple files cannot replace the active document.
@@ -636,6 +694,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if motion_checked.get().elapsed() >= Duration::from_secs(1) {
                 motion_checked.set(std::time::Instant::now());
                 sync_motion(&ui, &motion_trace, false);
+                timer_state.borrow().show_agent_control(&ui);
             }
             let mut state = timer_state.borrow_mut();
             let batch = std::mem::take(&mut *drops.borrow_mut());
@@ -661,7 +720,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     DialogResult::SignatureImage { document, path } => {
                         state.signature_image_result(&ui, document, path)
                     }
-                    DialogResult::Open(Some(path)) => state.request_open(&ui, path),
+                    DialogResult::Open(Some(path)) => {
+                        state.request_open(&ui, path);
+                    }
                     DialogResult::Open(None) => {}
                     DialogResult::Save { document, path } => {
                         state.save_dialog_result(&ui, document, path);
@@ -891,6 +952,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         },
     );
+    // Held until the event loop ends: dropping them stops the socket.
+    let agent = ipc_mode.and_then(|mode| {
+        start_agent_ipc(mode, &ui, state.clone())
+            // PDFree stays usable without the socket, and never opens one
+            // that does not ask for the token.
+            .inspect_err(|error| eprintln!("Agent control is off. {error}"))
+            .ok()
+    });
     ui.show()?;
     trace.event("window_show_requested", serde_json::json!({}));
     if let Some(path) = path {
@@ -902,6 +971,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     slint::run_event_loop()?;
+    drop(agent);
     timer.stop();
     let current_settings = settings::snapshot(&ui);
     if current_settings != *saved_settings.borrow() {

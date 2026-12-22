@@ -19,21 +19,24 @@ the index for that work.
   cancellation/timeout semantics. Secret hygiene is contractual: passwords and
   certificate passphrases never appear in any serialized error or report.
 
-There is no command-line or socket surface yet — the crates are consumed as
-Rust libraries only, plus the GUI's reuse of the shared print primitives.
+**Command line (implemented, experimental):**
 
-## What arrives in later plans
+- `pdfree-cli` — a machine-first JSON command surface over
+  `pdfree-automation`. Reference: [cli.md](cli.md). Guide for agents:
+  [SKILL.md](../../assets/agent/pdfree/SKILL.md), also printed by
+  `pdfree-cli guide`.
 
-- **CLI** (`pdfree-cli`): a machine-first JSON command surface over
-  `pdfree-automation`. Plan: `docs/superpowers/plans/2026-12-14-agent-cli.md`.
-- **MCP server** (`pdfree-cli mcp`): a stdio-only Model Context Protocol server
-  owning bounded automation sessions. Plan:
-  `docs/superpowers/plans/2026-12-14-agent-mcp.md`.
-- **GUI compatibility**: inspectability and a guarded control bridge for the
-  live application. Plan:
-  `docs/superpowers/plans/2026-12-14-agent-gui-compatibility.md`.
+**MCP server (implemented, experimental):**
+
+- `pdfree-cli mcp` — a stdio-only Model Context Protocol server that keeps a
+  bounded number of documents open for one client. Reference:
+  [mcp.md](mcp.md).
+
+**Live window (implemented, experimental):**
+
+- An open PDFree window can be read and driven by a local agent, off by
+  default. Reference: [gui.md](gui.md).
 
 The shared design spec for all three is
-`docs/superpowers/specs/2026-12-14-agent-compatibility-design.md`. Usage
-documentation for the CLI and MCP server lands here with those plans; this
-index is the stable entry point.
+`docs/superpowers/specs/2026-12-14-agent-compatibility-design.md`. This index
+is the stable entry point.

@@ -19,15 +19,17 @@ try {
         if (!(Test-Path -LiteralPath $innounp -PathType Leaf)) { throw 'innounp.exe was not found in the pinned archive.' }
     }
     $payload = Join-Path $inspection.FullName 'payload'
-    & $innounp -x "-d$payload" $Installer pdfree.exe install_script.iss
+    & $innounp -x "-d$payload" $Installer pdfree.exe pdfree-cli.exe install_script.iss
     if ($LASTEXITCODE -ne 0) { throw "innounp failed with exit code $LASTEXITCODE." }
     $manifest = Join-Path $payload 'install_script.iss'
     if (!(Test-Path -LiteralPath $manifest -PathType Leaf)) { throw 'Installer manifest was not extracted.' }
-    if (!(Test-Path -LiteralPath (Join-Path $payload '{app}\pdfree.exe') -PathType Leaf)) { throw 'Installer did not include pdfree.exe.' }
+    foreach ($binary in @('pdfree.exe', 'pdfree-cli.exe')) {
+        if (!(Test-Path -LiteralPath (Join-Path $payload "{app}\$binary") -PathType Leaf)) { throw "Installer did not include $binary." }
+    }
     if (!(Select-String -LiteralPath $manifest -SimpleMatch 'Subkey: "Software\Classes\PDFree.Installed.PDF\shell\open\command"' -Quiet)) {
         throw 'Installer did not register the installed PDF ProgID.'
     }
-    Write-Host 'Installer includes the executable and PDFree PDF registration.'
+    Write-Host 'Installer includes both executables and PDFree PDF registration.'
 } finally {
     if ($inspection.Parent.FullName -eq $tempRoot.FullName) {
         Remove-Item -Recurse -Force -LiteralPath $inspection.FullName -ErrorAction SilentlyContinue

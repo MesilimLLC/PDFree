@@ -78,7 +78,7 @@ impl AutomationSession {
         drop(state);
         let mut output = Vec::with_capacity(internal.len());
         for chunk in internal.chunks(16) {
-            self.inner.engine.text_pages(document, chunk.to_vec());
+            self.inner.engine().text_pages(document, chunk.to_vec());
             let mut pending: HashSet<usize> = chunk.iter().copied().collect();
             let mut received = HashMap::new();
             let deadline = self.deadline()?;
@@ -142,7 +142,7 @@ impl AutomationSession {
         drop(state);
         let document = self.inner.document;
         let search = self.next_search();
-        self.inner.engine.search(document, search, query);
+        self.inner.engine().search(document, search, query);
         let mut hits = Vec::new();
         let mut truncated = false;
         let deadline = self.deadline()?;
@@ -175,7 +175,7 @@ impl AutomationSession {
                     if hits.len() >= max_hits {
                         truncated = true;
                         let replacement = self.next_search();
-                        self.inner.engine.search(document, replacement, "");
+                        self.inner.engine().search(document, replacement, "");
                         break (scanned, event_errors);
                     }
                 }
@@ -202,7 +202,7 @@ impl AutomationSession {
         let revision = state.revision;
         let document = self.inner.document;
         drop(state);
-        self.inner.engine.outlines(document, revision);
+        self.inner.engine().outlines(document, revision);
         let deadline = self.deadline()?;
         loop {
             match self.recv_event(deadline)? {
@@ -247,7 +247,7 @@ impl AutomationSession {
         let mut output = Vec::new();
         for chunk in internal.chunks(16) {
             self.inner
-                .engine
+                .engine()
                 .links_pages(document, revision, chunk.to_vec());
             let mut pending: HashSet<usize> = chunk.iter().copied().collect();
             let mut received = HashMap::new();
@@ -320,7 +320,7 @@ impl AutomationSession {
         let mut unsupported_count = 0;
         for chunk in internal.chunks(16) {
             self.inner
-                .engine
+                .engine()
                 .annotation_pages(document, revision, chunk.to_vec());
             let mut pending: HashSet<usize> = chunk.iter().copied().collect();
             let mut received = HashMap::new();
@@ -422,7 +422,7 @@ impl AutomationSession {
         let mut fields = Vec::new();
         for chunk in pages.chunks(16) {
             self.inner
-                .engine
+                .engine()
                 .form_pages(document, revision, chunk.to_vec());
             let mut pending: HashSet<usize> = chunk.iter().copied().collect();
             let deadline = self.deadline()?;
@@ -513,7 +513,7 @@ impl AutomationSession {
         let document = self.inner.document;
         let operation = self.next_operation();
         let scale_milli = (scale * 1000.0).round() as u32;
-        if !self.inner.engine.page_raster(
+        if !self.inner.engine().page_raster(
             document,
             revision,
             operation,

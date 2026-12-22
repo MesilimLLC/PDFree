@@ -5,6 +5,7 @@ members = [
     "crates/pdfree",
     "crates/pdfree-protocol",
     "crates/pdfree-automation",
+    "crates/pdfree-cli",
 ]
 resolver = "2"
 
