@@ -7,6 +7,8 @@
 mod config;
 mod discovery;
 mod errors;
+mod prompts;
+mod resources;
 mod server;
 mod sessions;
 mod tasks;

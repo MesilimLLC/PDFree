@@ -271,4 +271,4 @@ Serves the same operations to one MCP client over stdin and stdout until the
 client disconnects. It prints protocol messages instead of a report; only a
 rejected command line gets a report. `--allow-in-place-save`, `--allow-rename`,
 `--allow-signing` and `--allow-print` each add one sensitive tool and cannot be
-combined with `--read-only`.
+combined with `--read-only`. Reference: [mcp.md](mcp.md).
