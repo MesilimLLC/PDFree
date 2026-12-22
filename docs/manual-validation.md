@@ -139,3 +139,15 @@ cargo test -p pdfree --features rfd/xdg-portal -- --test-threads=1
 ```
 
 The tests use a software window, so no display server is needed. `fontconfig` and `fonts-dejavu-core` are runtime test dependencies; without a font, the form tests fail when the editor lays out text.
+
+## Live window access for agents
+
+Run `scripts/validate-agent-gui.ps1` (Windows) or `scripts/validate-agent-gui.sh` (Linux). Each starts PDFree with `--agent-ipc=read` and `SLINT_MCP_PORT`, reads the window's state over the socket, and waits while you check:
+
+- The Slint MCP element tree contains source IDs.
+- An operating system accessibility inspector shows readable names for controls.
+- With `--agent-ipc=read`, navigation and actions are refused.
+- With `--agent-ipc=control`, navigating to page 2 moves the window.
+- Disconnecting a client leaves the window responsive.
+
+Passing the script shows that startup, sign-in and reading work. It does not show that any control or platform accessibility client behaves correctly.

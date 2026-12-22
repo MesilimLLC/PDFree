@@ -144,3 +144,17 @@ fn gui_agent_docs_cover_ipc_security_methods_and_action_classes() {
         assert!(doc.contains(phrase), "missing {phrase}");
     }
 }
+
+#[test]
+fn validation_scripts_cover_slint_mcp_and_ipc_without_destructive_actions() {
+    for script in [
+        "scripts/validate-agent-gui.ps1",
+        "scripts/validate-agent-gui.sh",
+    ] {
+        let text = read(script);
+        assert!(text.contains("SLINT_MCP_PORT"), "{script}");
+        assert!(text.contains("--agent-ipc=read"), "{script}");
+        assert!(!text.contains("gui.invoke_action"), "{script} runs actions");
+        assert!(!text.contains("\"print\""), "{script} prints");
+    }
+}
