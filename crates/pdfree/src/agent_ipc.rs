@@ -16,7 +16,7 @@ mod ui_bridge;
 #[cfg(test)]
 mod tests;
 
-pub use config::{USAGE, prepare, requested_mode};
-pub use protocol::IpcMode;
+pub use config::{USAGE, prepare, requested_mode, save_mode, saved_mode};
+pub use protocol::{IpcMode, mode_choice, mode_from_choice};
 pub use server::{AgentIpcServer, start};
 pub use ui_bridge::start_ipc_timer;

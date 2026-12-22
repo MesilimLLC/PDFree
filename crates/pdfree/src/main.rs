@@ -206,12 +206,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             path = Some(PathBuf::from(arg));
         }
     }
+    // It has a file of its own, so a window saving another setting cannot turn
+    // agent control back on.
+    let agent_control_file = settings::config_dir().map(|folder| folder.join("agent-control"));
     // A wrong mode stops the program before any window appears.
     let ipc_mode = agent_ipc::requested_mode(
         ipc_argument.as_deref(),
         std::env::var_os("PDFREE_AGENT_IPC")
             .map(|mode| mode.to_string_lossy().into_owned())
             .as_deref(),
+        agent_ipc::saved_mode(agent_control_file.as_deref()),
     )?;
     let trace = trace::Trace::new(started, trace_path)?;
     trace.event(
@@ -248,6 +252,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         benchmark,
         pdfree_automation::detection_cache_dir(),
     )));
+    state.borrow_mut().agent_control_file = agent_control_file;
+    let agent_ui = ui.as_weak();
+    let agent_state = state.clone();
+    ui.on_agent_control_selected(move |choice| {
+        if let Some(ui) = agent_ui.upgrade() {
+            agent_state.borrow().choose_agent_control(&ui, choice);
+        }
+    });
     sync_motion(&ui, &trace, true);
     // Winit emits one event per path. Collect the drop batch before opening
     // anything so dropping multiple files cannot replace the active document.
@@ -674,6 +686,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if motion_checked.get().elapsed() >= Duration::from_secs(1) {
                 motion_checked.set(std::time::Instant::now());
                 sync_motion(&ui, &motion_trace, false);
+                timer_state.borrow().show_agent_control(&ui);
             }
             let mut state = timer_state.borrow_mut();
             let batch = std::mem::take(&mut *drops.borrow_mut());

@@ -1,10 +1,10 @@
 use super::{
     actions::{ActionRisk, action_allowed, action_catalog, action_spec},
     auth::{load_or_create_token, token_equals},
-    config::{AgentIpcConfig, prepare, requested_mode, socket_name},
+    config::{AgentIpcConfig, prepare, requested_mode, save_mode, saved_mode, socket_name},
     protocol::{
         FrameDecision, GuiControl, GuiError, IpcMethod, IpcMode, IpcSession, ValidatedRequest,
-        handle_frame, validate_frame,
+        handle_frame, mode_choice, mode_from_choice, validate_frame,
     },
     server::{GuiIpcJob, JobClaim, send_line_within, start},
     state::GuiStateSnapshot,
@@ -227,11 +227,44 @@ fn malformed_frames_get_the_standard_codes() {
 #[test]
 fn mode_socket_name_and_token_settings_are_checked() {
     assert_eq!(
-        requested_mode(Some("read"), Some("full")).unwrap(),
+        requested_mode(Some("read"), Some("full"), None).unwrap(),
         Some(IpcMode::Read)
     );
-    assert_eq!(requested_mode(None, Some("")).unwrap(), None);
-    assert!(requested_mode(Some("bad"), None).is_err());
+    assert_eq!(requested_mode(None, Some(""), None).unwrap(), None);
+    assert!(requested_mode(Some("bad"), None, None).is_err());
+    let saved = Some(IpcMode::Full);
+    assert_eq!(requested_mode(None, Some(""), saved).unwrap(), saved);
+    assert_eq!(
+        requested_mode(None, Some("read"), saved).unwrap(),
+        Some(IpcMode::Read)
+    );
+    assert_eq!(requested_mode(Some("off"), None, saved).unwrap(), None);
+    assert_eq!(requested_mode(None, Some("off"), saved).unwrap(), None);
+
+    let file = std::env::temp_dir().join(format!("pdfree-agent-mode-{}", std::process::id()));
+    // The order of the labels in the panel, spelled out: a swap would grant more
+    // than the person picked.
+    let labels = r#"model: ["Off", "Read only", "Control", "Full"];"#;
+    assert!(include_str!("../../ui/app.slint").contains(labels));
+    let modes = [
+        None,
+        Some(IpcMode::Read),
+        Some(IpcMode::Control),
+        Some(IpcMode::Full),
+    ];
+    for (index, mode) in (0..).zip(modes) {
+        assert_eq!(mode_from_choice(index), mode);
+        save_mode(Some(&file), mode).unwrap();
+        assert_eq!(saved_mode(Some(&file)), mode);
+        assert_eq!(mode_choice(mode), index);
+    }
+    for text in ["", "ful", "FULL", "full control"] {
+        std::fs::write(&file, text).unwrap();
+        assert_eq!(saved_mode(Some(&file)), None, "{text}");
+    }
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(saved_mode(Some(&file)), None);
+    assert!(save_mode(None, saved).is_err());
     assert_eq!(
         socket_name(None, Some("a user/x")).unwrap(),
         "pdfree-agent-auserx"
