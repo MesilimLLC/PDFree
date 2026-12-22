@@ -45,6 +45,7 @@ fn secret_values_never_appear_in_json_rpc_errors_or_tool_results() {
     assert_eq!(exit.code, Some(0));
     exit.assert_absent("sentinel-WRONG-password");
     exit.assert_absent("sentinel-open-password");
+    exit.assert_absent("sentinel_open_password");
 }
 
 #[test]
