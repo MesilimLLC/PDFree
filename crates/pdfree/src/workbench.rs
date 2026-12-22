@@ -30,7 +30,7 @@ const ACTIONS: &[(&str, &str, &str, &str)] = &[
     ("Highlight selection", "annotate-highlight", "", "Edit"),
     ("Add note", "annotate-note", "", "Edit"),
     ("Notes and highlights", "annotation-list", "", "Edit"),
-    ("Form", "form", "", "Edit"),
+    ("Form", "form-fill", "", "Edit"),
     ("Manage pages", "page-tools", "", "Edit"),
     ("Find in document", "find", "Ctrl+F", "Go to"),
     ("Go to page", "page-picker", "", "Go to"),
@@ -253,6 +253,10 @@ impl State {
 
     /// Show the Settings screen with one of its rows focused.
     pub fn open_settings(&mut self, ui: &AppWindow, row: i32) {
+        // Already open: keep where focus goes back to.
+        if ui.get_settings_visible() {
+            return;
+        }
         if self.workbench_blocked(ui) || !ui.get_help_title().is_empty() {
             ui.invoke_clear_settings_return();
             return;
@@ -633,7 +637,20 @@ impl State {
 
 #[cfg(test)]
 mod tests {
-    use super::{page_number, rank};
+    use super::{ACTIONS, page_number, rank};
+
+    #[test]
+    fn every_deck_command_runs_an_action_the_window_knows() {
+        for (label, action, _, _) in ACTIONS {
+            // The catalog matches the window file. Agents have no use for the
+            // page picker, so the Deck alone starts it.
+            assert!(
+                *action == "page-picker" || crate::agent_ipc::action_spec(action).is_some(),
+                "{label} runs the unknown action {action}"
+            );
+        }
+    }
+
     #[test]
     fn typed_page_bounds_and_fuzzy_commands() {
         assert_eq!(page_number(" 743 ", 1000), Some(743));

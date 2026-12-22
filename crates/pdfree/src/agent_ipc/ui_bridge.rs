@@ -121,7 +121,8 @@ impl GuiControl for UiGuiControl<'_> {
         if action == "password-cancel" && !self.ui.get_password_required() {
             return Err(GuiError::Unavailable("No password is being asked for."));
         }
-        // The window ignores these silently, so say so instead.
+        // The window ignores these silently, so say so instead. Settings lets
+        // the person's own buttons through; an agent still waits for them.
         if self.ui.get_settings_visible()
             || (self.ui.get_pending_open() && !action.starts_with("pending-"))
         {

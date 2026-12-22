@@ -740,6 +740,20 @@ fn settings_hold_behaviour_and_the_deck_opens_them_at_a_row() {
 }
 
 #[test]
+fn asking_for_settings_again_keeps_the_way_back_to_the_gear() {
+    let (ui, _state) = settings_harness(1280., 850.);
+    let gear = || control(&ui, "Settings").invoke_accessible_default_action();
+    gear();
+    // A screen reader can still reach the gear behind the screen.
+    gear();
+    assert!(ui.get_settings_visible());
+    press_key(&ui, Key::Escape.into());
+    assert!(!ui.get_settings_visible());
+    press_key(&ui, Key::Return.into());
+    assert!(ui.get_settings_visible(), "focus must be back on the gear");
+}
+
+#[test]
 fn settings_rows_stay_in_view_and_tab_wraps_at_minimum_size() {
     let (ui, _state) = settings_harness(680., 480.);
     ui.set_reduced_motion(false);
