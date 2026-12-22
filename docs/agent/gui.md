@@ -37,3 +37,13 @@ This is not the document MCP server. That one speaks over standard input and out
 - It listens on `127.0.0.1` only, so other computers cannot reach it directly.
 
 Use it in a session you trust, with documents you are willing to show the agent, and unset the variable afterwards.
+
+## Finding controls
+
+Controls can be recognized in three ways:
+
+- **Source ID**, such as `open-btn` or `find-input`. Slint MCP reports it with the element's type, label and position.
+- **`accessible-id`**, such as `pdfree.toolbar.open` or `pdfree.search.input`. Slint passes it to the operating system's accessibility layer as an AccessKit author ID. Whether an accessibility client can read it depends on the platform and the client. The element data from Slint MCP 1.18.1 does not include it.
+- **Visible or accessible label**, such as "Open PDF". Use this when neither ID is available. Some labels change with the state of the window or its language.
+
+The names follow `pdfree.<surface>.<control>`. Repeated rows, such as thumbnails, bookmarks and form fields, share one source ID. Tell them apart by their label, row order or position.

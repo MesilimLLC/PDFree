@@ -569,6 +569,7 @@ component InputFrame inherits Rectangle {
 }
 
 component WorkbenchLine inherits InputFrame {
+    in property <string> input-id;
     in property <string> input-label;
     in-out property <string> text <=> editor.text;
     in property <string> placeholder-text <=> editor.placeholder-text;
@@ -584,12 +585,13 @@ component WorkbenchLine inherits InputFrame {
     forward-focus: editor;
     editor := LineEdit {
         x: 2px; y: 2px; width: parent.width - 4px; height: parent.height - 4px;
-        enabled: root.enabled; accessible-label: root.input-label;
+        enabled: root.enabled; accessible-id: root.input-id; accessible-label: root.input-label;
         key-pressed(event) => { return root.key-pressed(event); }
     }
 }
 
 component WorkbenchText inherits InputFrame {
+    in property <string> input-id;
     in property <string> input-label;
     in-out property <string> text <=> editor.text;
     in property <string> placeholder-text <=> editor.placeholder-text;
@@ -602,12 +604,13 @@ component WorkbenchText inherits InputFrame {
     forward-focus: editor;
     editor := TextEdit {
         x: 2px; y: 2px; width: parent.width - 4px; height: parent.height - 4px;
-        enabled: root.enabled; accessible-label: root.input-label;
+        enabled: root.enabled; accessible-id: root.input-id; accessible-label: root.input-label;
         key-pressed(event) => { return root.key-pressed(event); }
     }
 }
 
 component WorkbenchChoice inherits InputFrame {
+    in property <string> input-id;
     in property <string> input-label;
     in property <[string]> model <=> editor.model;
     in-out property <int> current-index <=> editor.current-index;
@@ -618,7 +621,7 @@ component WorkbenchChoice inherits InputFrame {
     forward-focus: editor;
     editor := ComboBox {
         x: 2px; y: 2px; width: parent.width - 4px; height: parent.height - 4px;
-        enabled: root.enabled; accessible-label: root.input-label;
+        enabled: root.enabled; accessible-id: root.input-id; accessible-label: root.input-label;
     }
 }
 
@@ -933,7 +936,7 @@ export component AppWindow inherits Window {
     property <int> digital-contact-count: root.digital-field-count(root.digital-contact);
     property <bool> digital-can-apply: !root.file-busy && !root.digital-over-limit;
     function digital-focus-index() -> int {
-        dpw.has-focus ? 0 : dreason.has-focus ? 1 : dloc.has-focus ? 2 : dcontact.has-focus ? 3 : dcancel.has-focus ? 4 : dsign.has-focus ? 5 : target-keys.has-focus ? 6 : -1
+        digital-password-input.has-focus ? 0 : dreason.has-focus ? 1 : dloc.has-focus ? 2 : dcontact.has-focus ? 3 : dcancel.has-focus ? 4 : dsign.has-focus ? 5 : target-keys.has-focus ? 6 : -1
     }
     function digital-dialog-key(event: KeyEvent) -> EventResult {
         if event.text == Key.Escape { root.action("form-digital-cancel"); return accept; }
@@ -970,7 +973,7 @@ export component AppWindow inherits Window {
             : root.digital-target-overflows && (back ? at == 0 : at >= last) ? 6
             : back ? (at <= 0 || at > last ? last : at - 1) : (at < 0 || at >= last ? 0 : at + 1);
         if next == 6 { target-keys.focus(); }
-        else if next == 0 { dpw.focus(); root.reveal-digital-field(pw-row.y, pw-row.height); }
+        else if next == 0 { digital-password-input.focus(); root.reveal-digital-field(pw-row.y, pw-row.height); }
         else if next == 1 { dreason.focus(); root.reveal-digital-field(reason-row.y, reason-row.height); }
         else if next == 2 { dloc.focus(); root.reveal-digital-field(location-row.y, location-row.height); }
         else if next == 3 { dcontact.focus(); root.reveal-digital-field(contact-row.y, contact-row.height); }
@@ -1305,7 +1308,7 @@ export component AppWindow inherits Window {
     in-out property <bool> deck-visible;
     property <bool> deck-from-find;
     in-out property <bool> deck-from-more;
-    public function remember-deck-focus() { root.deck-from-find = search-entry.has-focus; }
+    public function remember-deck-focus() { root.deck-from-find = find-input.has-focus; }
     in-out property <int> deck-index;
     in-out property <string> deck-query;
     in-out property <string> missing-recent: "";
@@ -1325,7 +1328,7 @@ export component AppWindow inherits Window {
     out property <int> more-index;
     public function focus-more-trigger() { more-btn.focus-button(); }
     function focusable_more(index: int) -> bool {
-        if index == 0 { return more-print.enabled; }
+        if index == 0 { return print-btn.enabled; }
         if index == 1 { return more-theme.enabled; }
         if index == 2 { return more-contrast.enabled; }
         if index == 3 { return more-read.enabled; }
@@ -1344,7 +1347,7 @@ export component AppWindow inherits Window {
     function focus_more(index: int) {
         if index < 0 || index > 13 || !root.focusable_more(index) { return; }
         root.more-index = index;
-        if index == 0 { more-print.focus-item(); }
+        if index == 0 { print-btn.focus-item(); }
         else if index == 1 { more-theme.focus-item(); }
         else if index == 2 { more-contrast.focus-item(); }
         else if index == 3 { more-read.focus-item(); }
@@ -1383,8 +1386,8 @@ export component AppWindow inherits Window {
     }
     callback recent-accept(int);
     callback zoom-at(bool, float, float);
-    public function focus-page-trigger() { page-trigger.focus-button(); }
-    public function focus-deck() { deck-entry.focus(); }
+    public function focus-page-trigger() { page-count-text.focus-button(); }
+    public function focus-deck() { deck-input.focus(); }
     public function focus-help() { help-close.focus-button(); }
     public function focus-motion-settings() { motion-choice.focus(); }
     public function remember-motion-focus() {
@@ -1402,7 +1405,7 @@ export component AppWindow inherits Window {
         root.missing-recent = "";
         if root.motion-settings-visible {
             root.motion-settings-visible = false;
-            if root.motion-return-toolbar { deck-trigger.focus-button(); }
+            if root.motion-return-toolbar { command-deck-btn.focus-button(); }
             else if root.motion-return-more { more-btn.focus-button(); }
             else if root.motion-return-find && root.search-visible { root.focus-search(); }
             else { root.focus-document(); }
@@ -1416,7 +1419,7 @@ export component AppWindow inherits Window {
         root.page-error = "";
         root.page-menu-visible = true;
         page-list.first = max(0, min(root.page-count - 8, root.current-page-number - 4));
-        page-jump.focus();
+        page-entry-input.focus();
     }
     public function toggle-highlight-options() {
         root.highlight-options-visible = !root.highlight-options-visible;
@@ -1460,7 +1463,7 @@ export component AppWindow inherits Window {
     }
     public function dismiss-highlight-options() {
         root.highlight-options-visible = false;
-        highlight-options-trigger.focus-button();
+        highlight-options-btn.focus-button();
     }
     public function focus-highlight-options() {
         if root.highlight-options-visible {
@@ -1473,7 +1476,7 @@ export component AppWindow inherits Window {
     }
     public function dismiss-deck() {
         root.deck-visible = false;
-        if root.deck-from-toolbar { deck-trigger.focus-button(); } else if root.deck-from-more { more-btn.focus-button(); } else if root.deck-from-find && root.search-visible { root.focus-search(); } else { root.focus-document(); }
+        if root.deck-from-toolbar { command-deck-btn.focus-button(); } else if root.deck-from-more { more-btn.focus-button(); } else if root.deck-from-find && root.search-visible { root.focus-search(); } else { root.focus-document(); }
         root.deck-from-more = false;
         root.deck-from-toolbar = false;
     }
@@ -1489,10 +1492,10 @@ export component AppWindow inherits Window {
     in-out property <float> document-height: 1;
     in-out property <length> scroll-x: 0px;
     in-out property <length> scroll-y: 0px;
-    out property <float> view-width: viewport.width / 1px;
-    out property <float> view-x: viewport.absolute-position.x / 1px;
-    out property <float> view-y: viewport.absolute-position.y / 1px;
-    out property <float> view-height: viewport.height / 1px;
+    out property <float> view-width: document-viewport.width / 1px;
+    out property <float> view-x: document-viewport.absolute-position.x / 1px;
+    out property <float> view-y: document-viewport.absolute-position.y / 1px;
+    out property <float> view-height: document-viewport.height / 1px;
     in property <[PageSurface]> pages;
     in property <[int]> page-numbers;
     in property <[TileSurface]> previews;
@@ -1534,11 +1537,11 @@ export component AppWindow inherits Window {
     public function form-focus-left-user() {
         if !root.programmatic-focus { root.form-focus-left(); }
     }
-    public function focus-search() { search-entry.focus(); }
-    public function focus-rename() { rename-edit.focus(); rename-edit.select-all(); }
-    public function focus-note() { note-edit.focus(); }
+    public function focus-search() { find-input.focus(); }
+    public function focus-rename() { rename-input.focus(); rename-input.select-all(); }
+    public function focus-note() { note-editor.focus(); }
     public function focus-modal() { modal-keys.focus(); }
-    public function focus-page-tools() { page-range-edit.focus(); }
+    public function focus-page-tools() { page-range-input.focus(); }
     public function focus-browser-row(row: int) {
         if (row < 0 || row >= root.form-browser-rows.length) { return; }
         root.form-browser-focus-target = row;
@@ -1553,7 +1556,7 @@ export component AppWindow inherits Window {
         }
         return root.form-issue-focus;
     }
-    clipboard-text := WorkbenchLine {
+    clipboard-text := WorkbenchLine { input-id: "pdfree.document.clipboard";
         visible: false;
         read-only: true;
         text: root.selection-text;
@@ -1654,7 +1657,7 @@ export component AppWindow inherits Window {
                                 else { root.caption-action("maximize"); }
                             }
                         }
-                        rename-edit := WorkbenchLine { input-label: "Document name";
+                        rename-input := WorkbenchLine { input-id: "pdfree.toolbar.rename"; input-label: "Document name";
                             width: 100%; height: 100%; visible: root.rename-active;
                             text <=> root.rename-text;
                             enabled: !root.file-busy;
@@ -1662,15 +1665,15 @@ export component AppWindow inherits Window {
                             key-pressed(event) => { if event.text == Key.Escape { root.action("rename-cancel"); return accept; } return reject; }
                         }
                     }
-                    deck-trigger := ToolButton { text: "Commands"; icon: Icons.command; outlined: true; leading: true; font-size: Theme.font-s; compact: root.caption-compact; trailing-text: root.caption-show-shortcut ? "Ctrl+K" : ""; checkable: true; checked: root.deck-visible; hint: "Command Deck — actions, pages, matches, and recent files (Ctrl+K)";
+                    command-deck-btn := ToolButton { accessible-id: "pdfree.toolbar.command_deck"; text: "Commands"; icon: Icons.command; outlined: true; leading: true; font-size: Theme.font-s; compact: root.caption-compact; trailing-text: root.caption-show-shortcut ? "Ctrl+K" : ""; checkable: true; checked: root.deck-visible; hint: "Command Deck — actions, pages, matches, and recent files (Ctrl+K)";
                         accessible-label: "Commands, Ctrl+K"; enabled: !root.file-busy && !root.rename-active;
                         clicked => { root.deck-from-toolbar = true; root.action("command-deck"); } }
                     Rectangle { width: 1px; background: Theme.border; }
-                    ToolButton { text: "Open"; icon: Icons.open; compact: root.caption-compact; accessible-label: "Open PDF"; enabled: !root.file-busy && !root.rename-active; clicked => { root.action("open"); } }
+                    open-btn := ToolButton { accessible-id: "pdfree.toolbar.open"; text: "Open"; icon: Icons.open; compact: root.caption-compact; accessible-label: "Open PDF"; enabled: !root.file-busy && !root.rename-active; clicked => { root.action("open"); } }
                     Text { visible: root.dirty-document; text: root.caption-compact ? "Unsaved" : "Unsaved changes"; color: Theme.warning; vertical-alignment: center; font-size: Theme.font-s; }
-                    ToolButton { text: root.file-busy ? "Saving…" : "Save"; icon: Icons.save; compact: root.caption-compact; accessible-label: "Save"; enabled: root.ready && !root.file-busy && !root.rename-active; clicked => { root.action("save"); } }
-                    ToolButton { text: "Save as…"; icon: Icons.save-as; compact: root.caption-compact; accessible-label: "Save as"; enabled: root.ready && !root.file-busy && !root.rename-active; clicked => { root.action("save-as"); } }
-                    more-btn := ToolButton { hint: "More actions"; hover-hint(value) => { root.tool-hint = value; } icon: Icons.more; compact: true; checkable: true; checked: root.more-menu-visible; accessible-label: "More actions"; clicked => { root.more-menu-visible = !root.more-menu-visible; if root.more-menu-visible { root.move_more(-1, 1); } } }
+                    save-btn := ToolButton { accessible-id: "pdfree.toolbar.save"; text: root.file-busy ? "Saving…" : "Save"; icon: Icons.save; compact: root.caption-compact; accessible-label: "Save"; enabled: root.ready && !root.file-busy && !root.rename-active; clicked => { root.action("save"); } }
+                    save-as-btn := ToolButton { accessible-id: "pdfree.toolbar.save_as"; text: "Save as…"; icon: Icons.save-as; compact: root.caption-compact; accessible-label: "Save as"; enabled: root.ready && !root.file-busy && !root.rename-active; clicked => { root.action("save-as"); } }
+                    more-btn := ToolButton { accessible-id: "pdfree.toolbar.more"; hint: "More actions"; hover-hint(value) => { root.tool-hint = value; } icon: Icons.more; compact: true; checkable: true; checked: root.more-menu-visible; accessible-label: "More actions"; clicked => { root.more-menu-visible = !root.more-menu-visible; if root.more-menu-visible { root.move_more(-1, 1); } } }
                     Rectangle { width: 1px; Rectangle { y: 7px; width: 100%; height: parent.height - 14px; background: Theme.border; } }
                     HorizontalLayout {
                         spacing: 2px;
@@ -1688,25 +1691,25 @@ export component AppWindow inherits Window {
                 background: Theme.surface;
                 HorizontalLayout {
                     padding-left: Theme.space-m; padding-right: Theme.space-m; padding-top: 4px; padding-bottom: 4px; spacing: 6px;
-                    ToolButton { text: "Pages"; icon: Icons.pages; checkable: true; checked: root.ready && root.sidebar-visible && !root.compact-layout; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: root.compact-layout ? "Choose page" : "Toggle page thumbnails"; hint: root.compact-layout ? "Choose page" : "Toggle page thumbnails"; enabled: root.ready; clicked => { if root.compact-layout { root.show-page-picker(); } else { root.action("thumbnails"); } } }
-                    ToolButton { text: "Bookmarks"; icon: Icons.bookmarks; checkable: true; checked: root.ready && root.bookmarks-visible; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: "Toggle bookmarks"; enabled: root.ready; clicked => { root.action("bookmarks"); } }
+                    thumbnails-btn := ToolButton { accessible-id: "pdfree.toolbar.thumbnails"; text: "Pages"; icon: Icons.pages; checkable: true; checked: root.ready && root.sidebar-visible && !root.compact-layout; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: root.compact-layout ? "Choose page" : "Toggle page thumbnails"; hint: root.compact-layout ? "Choose page" : "Toggle page thumbnails"; enabled: root.ready; clicked => { if root.compact-layout { root.show-page-picker(); } else { root.action("thumbnails"); } } }
+                    bookmarks-btn := ToolButton { accessible-id: "pdfree.toolbar.bookmarks"; text: "Bookmarks"; icon: Icons.bookmarks; checkable: true; checked: root.ready && root.bookmarks-visible; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: "Toggle bookmarks"; enabled: root.ready; clicked => { root.action("bookmarks"); } }
                     Rectangle { width: 1px; background: Theme.border; }
                     HorizontalLayout {
                         horizontal-stretch: 0; spacing: 2px;
-                        ToolButton { text: "Highlight"; icon: Icons.highlight; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: "Highlight selection"; enabled: root.can-annotate && root.selection-single-page && root.selection-text != "" && !root.file-busy; clicked => { root.action("annotate-highlight"); } }
-                        highlight-options-trigger := ToolButton { text: "Options"; trailing-icon: Icons.chevron-down; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } hint: "Highlight options"; accessible-label: "Highlight options"; checkable: true; checked: root.highlight-options-visible; enabled: root.can-annotate && !root.file-busy; clicked => { root.toggle-highlight-options(); } }
+                        highlight-btn := ToolButton { accessible-id: "pdfree.toolbar.highlight"; text: "Highlight"; icon: Icons.highlight; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: "Highlight selection"; enabled: root.can-annotate && root.selection-single-page && root.selection-text != "" && !root.file-busy; clicked => { root.action("annotate-highlight"); } }
+                        highlight-options-btn := ToolButton { accessible-id: "pdfree.toolbar.highlight_options"; text: "Options"; trailing-icon: Icons.chevron-down; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } hint: "Highlight options"; accessible-label: "Highlight options"; checkable: true; checked: root.highlight-options-visible; enabled: root.can-annotate && !root.file-busy; clicked => { root.toggle-highlight-options(); } }
                     }
-                    ToolButton { text: root.note-placement ? "Cancel note" : "Add note"; checkable: true; checked: root.note-placement; icon: root.note-placement ? Icons.close : Icons.add-note; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: root.note-placement ? "Cancel note" : "Add note"; enabled: root.can-annotate && !root.file-busy; clicked => { if root.note-placement { root.action("cancel-note"); } else { root.action("annotate-note"); } } }
-                    if root.toolbar-wide: ToolButton { text: "Annotations"; icon: Icons.annotations; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: "Annotations on this page"; enabled: root.ready && !root.file-busy; clicked => { root.action("annotation-list"); } }
+                    note-btn := ToolButton { accessible-id: "pdfree.toolbar.note"; text: root.note-placement ? "Cancel note" : "Add note"; checkable: true; checked: root.note-placement; icon: root.note-placement ? Icons.close : Icons.add-note; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: root.note-placement ? "Cancel note" : "Add note"; enabled: root.can-annotate && !root.file-busy; clicked => { if root.note-placement { root.action("cancel-note"); } else { root.action("annotate-note"); } } }
+                    if root.toolbar-wide: annotations-btn := ToolButton { accessible-id: "pdfree.toolbar.annotations"; text: "Annotations"; icon: Icons.annotations; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: "Annotations on this page"; enabled: root.ready && !root.file-busy; clicked => { root.action("annotation-list"); } }
                     Rectangle { width: 1px; background: Theme.border; }
-                    ToolButton { text: "Form"; icon: Icons.form; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: "Toggle form panel"; checkable: true; checked: root.form-mode > 0; enabled: root.ready && !root.file-busy; clicked => { root.action(root.form-mode == 0 ? "form-fill" : "form-close"); } }
-                    if root.toolbar-wide: ToolButton { text: "Manage pages"; icon: Icons.manage-pages; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: "Manage pages"; enabled: root.ready && !root.file-busy && !root.rename-active; clicked => { root.action("page-tools"); } }
+                    form-btn := ToolButton { accessible-id: "pdfree.toolbar.form"; text: "Form"; icon: Icons.form; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: "Toggle form panel"; checkable: true; checked: root.form-mode > 0; enabled: root.ready && !root.file-busy; clicked => { root.action(root.form-mode == 0 ? "form-fill" : "form-close"); } }
+                    if root.toolbar-wide: page-tools-btn := ToolButton { accessible-id: "pdfree.toolbar.page_tools"; text: "Manage pages"; icon: Icons.manage-pages; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: "Manage pages"; enabled: root.ready && !root.file-busy && !root.rename-active; clicked => { root.action("page-tools"); } }
                     Rectangle { width: 1px; background: Theme.border; }
-                    ToolButton { text: "Undo"; icon: Icons.undo; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } hint: "Undo (Ctrl+Z)"; accessible-label: "Undo"; enabled: root.can-undo && !root.file-busy; clicked => { root.action("undo"); } }
-                    ToolButton { text: "Redo"; icon: Icons.redo; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } hint: "Redo (Ctrl+Y)"; accessible-label: "Redo"; enabled: root.can-redo && !root.file-busy; clicked => { root.action("redo"); } }
+                    undo-btn := ToolButton { accessible-id: "pdfree.toolbar.undo"; text: "Undo"; icon: Icons.undo; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } hint: "Undo (Ctrl+Z)"; accessible-label: "Undo"; enabled: root.can-undo && !root.file-busy; clicked => { root.action("undo"); } }
+                    redo-btn := ToolButton { accessible-id: "pdfree.toolbar.redo"; text: "Redo"; icon: Icons.redo; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } hint: "Redo (Ctrl+Y)"; accessible-label: "Redo"; enabled: root.can-redo && !root.file-busy; clicked => { root.action("redo"); } }
                     Text { horizontal-stretch: 1; min-width: 0px; overflow: elide; horizontal-alignment: right; text: ""; color: Theme.text-secondary; vertical-alignment: center; font-size: Theme.font-s; }
 
-                    ToolButton { text: "Find"; icon: Icons.find; checkable: true; checked: root.search-visible; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } hint: "Find (Ctrl+F)"; accessible-label: "Find in document"; enabled: root.ready; clicked => { root.action("find"); } }
+                    find-btn := ToolButton { accessible-id: "pdfree.toolbar.find"; text: "Find"; icon: Icons.find; checkable: true; checked: root.search-visible; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } hint: "Find (Ctrl+F)"; accessible-label: "Find in document"; enabled: root.ready; clicked => { root.action("find"); } }
                 }
             }
             Rectangle { height: 1px; background: Theme.border; }
@@ -2302,30 +2305,30 @@ export component AppWindow inherits Window {
                             ToolButton { text: root.form-draw ? root.form-text.drawing : root.form-text.draw; accessible-label: root.form-draw ? root.form-text.drawing : root.form-text.draw; enabled: root.can-edit-forms && !root.file-busy; clicked => { root.action("form-new"); } }
                             Text { text: root.form-text.field_properties; font-weight: 700; color: Theme.text-primary; accessible-role: AccessibleRole.text; }
                             Text { text: root.form-text.label; color: Theme.text-secondary; }
-                            WorkbenchLine { input-label: root.form-text.label; text <=> root.form-label; enabled: !root.file-busy; }
+                            field-label-input := WorkbenchLine { input-id: "pdfree.field.label"; input-label: root.form-text.label; text <=> root.form-label; enabled: !root.file-busy; }
                             if root.form-section != "": Text { text: root.form-text.section + root.form-section; color: Theme.text-secondary; font-size: Theme.font-s; overflow: elide; }
                             if root.form-name != "": Text { text: root.form-text.field_name + root.form-name; color: Theme.text-secondary; font-size: Theme.font-s; overflow: elide; }
                             FormCheckBox { text: root.form-text.required; label: root.form-text.required; checked <=> root.form-required; enabled: !root.file-busy; }
                             FormCheckBox { text: root.form-text.read_only; label: root.form-text.read_only; checked <=> root.form-readonly; enabled: !root.file-busy; }
-                            if root.form-kind==2: WorkbenchChoice { input-label: root.form-text.date_format; model: root.date-formats; current-value <=> root.form-date; enabled: !root.file-busy; }
-                            if root.form-kind==3: WorkbenchChoice { input-label: root.form-text.number_format; model: root.number-formats; current-value <=> root.form-number-format; enabled: !root.file-busy; }
+                            if root.form-kind==2: field-date-format-input := WorkbenchChoice { input-id: "pdfree.field.date_format"; input-label: root.form-text.date_format; model: root.date-formats; current-value <=> root.form-date; enabled: !root.file-busy; }
+                            if root.form-kind==3: field-number-format-input := WorkbenchChoice { input-id: "pdfree.field.number_format"; input-label: root.form-text.number_format; model: root.number-formats; current-value <=> root.form-number-format; enabled: !root.file-busy; }
                             if root.form-kind==3: VerticalLayout {
                                 spacing: 2px;
                                 Text { text: root.form-text.currency; color: Theme.text-secondary; font-size: Theme.font-s; }
-                                WorkbenchChoice { input-label: root.form-text.currency; model: root.currency-options; current-value <=> root.form-currency; enabled: !root.file-busy; }
+                                field-currency-input := WorkbenchChoice { input-id: "pdfree.field.currency"; input-label: root.form-text.currency; model: root.currency-options; current-value <=> root.form-currency; enabled: !root.file-busy; }
                             }
                             if root.form-kind==3: VerticalLayout {
                                 spacing: 2px;
                                 Text { text: root.form-text.decimals; color: Theme.text-secondary; font-size: Theme.font-s; }
-                                WorkbenchLine { input-label: root.form-text.decimals; text <=> root.form-decimals; placeholder-text: root.form-text.decimals; enabled: !root.file-busy; }
+                                field-decimals-input := WorkbenchLine { input-id: "pdfree.field.decimals"; input-label: root.form-text.decimals; text <=> root.form-decimals; placeholder-text: root.form-text.decimals; enabled: !root.file-busy; }
                             }
                             if root.form-kind==3 && root.form-value-preview != "": Text { text: root.form-text.local_format + root.form-value-preview; color: Theme.text-secondary; font-size: Theme.font-s; wrap: word-wrap; }
                             if root.form-kind==5: VerticalLayout {
                                 spacing: 2px;
                                 Text { text: root.form-text.radio_group; color: Theme.text-secondary; font-size: Theme.font-s; }
-                                WorkbenchLine { input-label: root.form-text.radio_group; text <=> root.form-group; placeholder-text: root.form-text.radio_group; enabled: !root.file-busy; }
+                                field-group-input := WorkbenchLine { input-id: "pdfree.field.radio_group"; input-label: root.form-text.radio_group; text <=> root.form-group; placeholder-text: root.form-text.radio_group; enabled: !root.file-busy; }
                             }
-                            if root.form-kind==6 || root.form-kind==7: WorkbenchText { input-label: root.form-text.choice_options; height: 80px; text <=> root.form-options-text; enabled: !root.file-busy; }
+                            if root.form-kind==6 || root.form-kind==7: field-options-editor := WorkbenchText { input-id: "pdfree.field.options"; input-label: root.form-text.choice_options; height: 80px; text <=> root.form-options-text; enabled: !root.file-busy; }
                             if root.form-selected: HorizontalLayout {
                                 spacing: 4px;
                                 ToolButton { text: root.form-text.apply_properties; accessible-label: root.form-text.apply_properties; horizontal-stretch: 1; enabled: root.form-authorable && !root.file-busy; clicked => { root.action("form-properties"); } }
@@ -2377,7 +2380,7 @@ export component AppWindow inherits Window {
                         }
                         if root.form-selected: VerticalLayout {
                             Text { text: root.form-label=="" ? root.form-text.selected_field : root.form-label; wrap: word-wrap; font-weight: 600; color: Theme.text-primary; accessible-role: AccessibleRole.text; }
-                            if root.form-value-kind <= 3 && (root.form-value-kind != 1 || root.form-password): WorkbenchLine {
+                            if root.form-value-kind <= 3 && (root.form-value-kind != 1 || root.form-password): field-value-input := WorkbenchLine { input-id: "pdfree.field.value";
                                 property <bool> value-focus: root.form-value-focus-pending;
                                 init => { if value-focus { self.focus(); root.form-value-focus-pending = false; } }
                                 changed value-focus => { if value-focus { self.focus(); root.form-value-focus-pending = false; } }
@@ -2388,7 +2391,7 @@ export component AppWindow inherits Window {
                                 changed has-focus => { if !self.has-focus { root.form-blur += 1; root.form-focus-left-user(); } }
                                 key-pressed(event) => { if event.text==Key.Tab { root.form-value = self.text; root.action(event.modifiers.shift ? "form-previous" : "form-next"); return accept; } return reject; }
                             }
-                            if root.form-value-kind==1 && !root.form-password: WorkbenchText {
+                            if root.form-value-kind==1 && !root.form-password: field-value-editor := WorkbenchText { input-id: "pdfree.field.value_multiline";
                                 property <bool> value-focus: root.form-value-focus-pending;
                                 init => { if value-focus { self.focus(); root.form-value-focus-pending = false; } }
                                 changed value-focus => { if value-focus { self.focus(); root.form-value-focus-pending = false; } }
@@ -2408,7 +2411,7 @@ export component AppWindow inherits Window {
                                 enabled: root.form-editable && !root.file-busy;
                                 toggled => { root.action("form-toggle"); }
                             }
-                            if root.form-value-kind==6: WorkbenchChoice {
+                            if root.form-value-kind==6: field-value-choice := WorkbenchChoice { input-id: "pdfree.field.value_choice";
                                 property <bool> value-focus: root.form-value-focus-pending || root.form-list-focus;
                                 property <int> request: root.form-list-focus-request;
                                 init => { if value-focus { self.focus(); root.form-value-focus-pending = false; } }
@@ -2433,7 +2436,10 @@ export component AppWindow inherits Window {
                     }
                     ResizeHandle { x: parent.width - 4px; height: 100%; label: "Resize form panel"; target <=> root.form-width; min-width-value: 240px; max-width-value: 480px; }
                 }
-                viewport := Rectangle {
+                document-viewport := Rectangle {
+                accessible-role: AccessibleRole.groupbox;
+                accessible-id: "pdfree.document.viewport";
+                accessible-label: "Document area";
                 background: Theme.canvas;
                 horizontal-stretch: 1;
                 if root.ready: ScrollView {
@@ -2804,7 +2810,7 @@ export component AppWindow inherits Window {
                     background: Theme.surface; border-width: 1px; border-color: Theme.border; border-radius: Theme.radius;
                     HorizontalLayout {
                         padding: Theme.space-s; spacing: Theme.space-s;
-                        search-entry := WorkbenchLine { input-label: "Find in document";
+                        find-input := WorkbenchLine { input-id: "pdfree.search.input"; input-label: "Find in document";
                             horizontal-stretch: 1;
                             placeholder-text: "Find in document";
                             text <=> root.search-query;
@@ -2816,9 +2822,9 @@ export component AppWindow inherits Window {
                             }
                         }
                         Text { visible: !small-search.small; horizontal-stretch: 1; min-width: 0px; overflow: elide; text: root.search-status; color: Theme.text-secondary; vertical-alignment: center; }
-                        ToolButton { text: "Previous"; icon: Icons.chevron-left; compact: small-search.small; accessible-label: "Previous match"; clicked => { root.action("search-previous"); } }
-                        ToolButton { text: "Next"; icon: Icons.chevron-right; compact: small-search.small; accessible-label: "Next match"; clicked => { root.action("search-next"); } }
-                        ToolButton { icon: Icons.close; compact: true; accessible-label: "Close search"; clicked => { root.action("search-close"); } }
+                        find-previous-btn := ToolButton { accessible-id: "pdfree.search.previous"; text: "Previous"; icon: Icons.chevron-left; compact: small-search.small; accessible-label: "Previous match"; clicked => { root.action("search-previous"); } }
+                        find-next-btn := ToolButton { accessible-id: "pdfree.search.next"; text: "Next"; icon: Icons.chevron-right; compact: small-search.small; accessible-label: "Next match"; clicked => { root.action("search-next"); } }
+                        find-close-btn := ToolButton { accessible-id: "pdfree.search.close"; icon: Icons.close; compact: true; accessible-label: "Close search"; clicked => { root.action("search-close"); } }
                     }
                 }
                 if !root.ready: VerticalLayout {
@@ -2826,13 +2832,13 @@ export component AppWindow inherits Window {
                     spacing: 16px;
                     padding-left: 70px; padding-right: 70px;
                     if root.loading: Spinner { width: 36px; height: 36px; }
-                    Text { text: root.status; color: Theme.text-primary; font-size: 25px; font-weight: 600; horizontal-alignment: center; wrap: word-wrap; }
+                    status-text := Text { accessible-id: "pdfree.document.status"; text: root.status; color: Theme.text-primary; font-size: 25px; font-weight: 600; horizontal-alignment: center; wrap: word-wrap; }
                     if root.detail != "": Text { text: root.detail; color: Theme.text-secondary; font-size: Theme.font-m; horizontal-alignment: center; wrap: word-wrap; }
                     if root.password-required: HorizontalLayout {
                         alignment: center; spacing: 8px;
-                        WorkbenchLine { input-label: "Document password"; width: 250px; input-type: InputType.password; placeholder-text: "Document password"; text <=> root.password; accepted => { root.password-submit(self.text); } }
-                        ToolButton { tone: 1; text: "Unlock"; clicked => { root.password-submit(root.password); } }
-                        ToolButton { text: "Cancel"; clicked => { root.action("password-cancel"); } }
+                        password-input := WorkbenchLine { input-id: "pdfree.dialog.password"; input-label: "Document password"; width: 250px; input-type: InputType.password; placeholder-text: "Document password"; text <=> root.password; accepted => { root.password-submit(self.text); } }
+                        password-unlock-btn := ToolButton { accessible-id: "pdfree.dialog.password_unlock"; tone: 1; text: "Unlock"; clicked => { root.password-submit(root.password); } }
+                        password-cancel-btn := ToolButton { accessible-id: "pdfree.dialog.password_cancel"; text: "Cancel"; clicked => { root.action("password-cancel"); } }
                     }
                     if !root.password-required && !root.loading: HorizontalLayout {
                         alignment: center;
@@ -2890,17 +2896,17 @@ export component AppWindow inherits Window {
                     padding-left: 12px; padding-right: 12px; padding-top: 1px; padding-bottom: 1px; spacing: 6px;
                     // Page navigation: arrows step one page, the label opens
                     // a drop-up page picker.
-                    ToolButton { width: 30px; icon: Icons.chevron-left; compact: true; accessible-label: "Previous page"; enabled: root.ready; clicked => { root.action("previous"); } }
-                    page-trigger := ToolButton { text: root.ready ? "Page \{root.current-page-number} of \{root.page-count}" : "No document"; font-size: Theme.font-s; accessible-label: "Choose page"; hint: "Choose page"; hover-hint(value) => { root.tool-hint = value; } enabled: root.ready; clicked => { root.show-page-picker(); } }
-                    ToolButton { width: 30px; icon: Icons.chevron-right; compact: true; accessible-label: "Next page"; enabled: root.ready; clicked => { root.action("next"); } }
+                    previous-page-btn := ToolButton { accessible-id: "pdfree.navigation.previous_page"; width: 30px; icon: Icons.chevron-left; compact: true; accessible-label: "Previous page"; enabled: root.ready; clicked => { root.action("previous"); } }
+                    page-count-text := ToolButton { accessible-id: "pdfree.navigation.page_count"; text: root.ready ? "Page \{root.current-page-number} of \{root.page-count}" : "No document"; font-size: Theme.font-s; accessible-label: "Choose page"; hint: "Choose page"; hover-hint(value) => { root.tool-hint = value; } enabled: root.ready; clicked => { root.show-page-picker(); } }
+                    next-page-btn := ToolButton { accessible-id: "pdfree.navigation.next_page"; width: 30px; icon: Icons.chevron-right; compact: true; accessible-label: "Next page"; enabled: root.ready; clicked => { root.action("next"); } }
                     Rectangle { width: 1px; background: Theme.border; }
                     Text { text: map-rail.scrub-page > 0 ? "Go to page " + map-rail.scrub-page : map-rail.hovering ? "Blue: Find matches · Amber: annotations on checked pages" : root.tool-hint != "" ? root.tool-hint : root.render-message != "" ? root.render-message : root.search-visible && small-search.small && root.search-status != "" ? root.search-status : ""; color: Theme.text-secondary; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; min-width: 0px; overflow: elide; }
                     // Compact zoom and view controls live in the status bar.
                     Rectangle { width: 1px; background: Theme.border; }
-                    ToolButton { width: 30px; icon: Icons.zoom-out; compact: true; accessible-label: "Zoom out"; enabled: root.ready; clicked => { root.action("zoom-out"); } }
-                    Text { text: root.zoom-percent + "%"; width: 42px; horizontal-alignment: center; vertical-alignment: center; color: Theme.text-primary; font-size: 12px; }
-                    ToolButton { width: 30px; icon: Icons.zoom-in; compact: true; accessible-label: "Zoom in"; enabled: root.ready; clicked => { root.action("zoom-in"); } }
-                    ToolButton { text: root.fit-page ? "Fit width" : "Fit page"; font-size: Theme.font-s; hint: root.fit-page ? "Fit width" : "Fit page"; accessible-label: "Toggle fit page or fit width"; checkable: true; checked: root.fit-page; enabled: root.ready; clicked => { root.action(root.fit-page ? "fit-width" : "fit-page"); } }
+                    zoom-out-btn := ToolButton { accessible-id: "pdfree.view.zoom_out"; width: 30px; icon: Icons.zoom-out; compact: true; accessible-label: "Zoom out"; enabled: root.ready; clicked => { root.action("zoom-out"); } }
+                    zoom-status-text := Text { accessible-id: "pdfree.view.zoom_status"; text: root.zoom-percent + "%"; width: 42px; horizontal-alignment: center; vertical-alignment: center; color: Theme.text-primary; font-size: 12px; }
+                    zoom-in-btn := ToolButton { accessible-id: "pdfree.view.zoom_in"; width: 30px; icon: Icons.zoom-in; compact: true; accessible-label: "Zoom in"; enabled: root.ready; clicked => { root.action("zoom-in"); } }
+                    fit-width-btn := ToolButton { accessible-id: "pdfree.view.fit"; text: root.fit-page ? "Fit width" : "Fit page"; font-size: Theme.font-s; hint: root.fit-page ? "Fit width" : "Fit page"; accessible-label: "Toggle fit page or fit width"; checkable: true; checked: root.fit-page; enabled: root.ready; clicked => { root.action(root.fit-page ? "fit-width" : "fit-page"); } }
                     view-mode-btn := Rectangle {
                         property <string> view-tooltip: "View mode: " + root.view-mode-label;
                         width: 118px; height: 26px;
@@ -2908,6 +2914,7 @@ export component AppWindow inherits Window {
                         border-color: view-mode-fs.has-focus ? Theme.accent : transparent;
                         background: !root.ready ? transparent : view-mode-touch.has-hover ? Theme.control-hover : transparent;
                         accessible-role: button;
+                        accessible-id: "pdfree.view.mode";
                         accessible-label: "View mode: " + root.view-mode-label;
                         accessible-enabled: root.ready;
                         accessible-action-default => { if root.ready { root.view-menu-visible = !root.view-menu-visible; if root.view-menu-visible { view-menu-current.focus-item(); } } }
@@ -3010,7 +3017,7 @@ export component AppWindow inherits Window {
                 }
                 VerticalLayout {
                     padding: 8px; spacing: 4px;
-                    page-jump := WorkbenchLine { input-label: "Go to page"; placeholder-text: "Go to page"; text <=> root.page-draft; accepted => { root.activate-page(self.text); } }
+                    page-entry-input := WorkbenchLine { input-id: "pdfree.navigation.page_entry"; input-label: "Go to page"; placeholder-text: "Go to page"; text <=> root.page-draft; accepted => { root.activate-page(self.text); } }
                     Text { text: root.page-error == "" ? "Page 1–" + root.page-count : root.page-error; color: root.page-error == "" ? Theme.text-secondary : Theme.warning; font-size: Theme.font-s; }
                     page-list := VerticalLayout {
                         spacing: 4px;
@@ -3048,8 +3055,8 @@ export component AppWindow inherits Window {
         Rectangle {
             width: 248px; height: 132px;
             x: max(8px, min(parent.width - self.width - 8px,
-                highlight-options-trigger.absolute-position.x - parent.absolute-position.x));
-            y: max(8px, highlight-options-trigger.absolute-position.y - parent.absolute-position.y + highlight-options-trigger.height + 5px);
+                highlight-options-btn.absolute-position.x - parent.absolute-position.x));
+            y: max(8px, highlight-options-btn.absolute-position.y - parent.absolute-position.y + highlight-options-btn.height + 5px);
             background: Theme.surface; border-width: 1px; border-color: Theme.border; border-radius: Theme.radius;
             TouchArea { }
             FocusScope {
@@ -3098,10 +3105,10 @@ export component AppWindow inherits Window {
             animate arrival { duration: root.calm-motion; easing: ease-out; }
             property <length> landing-x: (parent.width - self.width) / 2;
             property <length> button-x: max(20px, min(parent.width - self.width - 20px,
-                deck-trigger.absolute-position.x - parent.absolute-position.x + deck-trigger.width / 2 - self.width / 2));
+                command-deck-btn.absolute-position.x - parent.absolute-position.x + command-deck-btn.width / 2 - self.width / 2));
             property <length> origin-x: root.deck-visible && root.deck-from-toolbar ? self.button-x : self.landing-x;
             property <length> origin-y: root.deck-visible && root.deck-from-toolbar
-                ? max(8px, deck-trigger.absolute-position.y - parent.absolute-position.y + deck-trigger.height / 2 - 18px)
+                ? max(8px, command-deck-btn.absolute-position.y - parent.absolute-position.y + command-deck-btn.height / 2 - 18px)
                 : 44px;
             x: self.origin-x + (self.landing-x - self.origin-x) * self.arrival;
             y: self.origin-y + (80px - self.origin-y) * self.arrival;
@@ -3126,7 +3133,7 @@ export component AppWindow inherits Window {
                         Text { text: root.deck-visible ? "Command Deck" : root.help-title; color: Theme.text-primary; font-size: Theme.font-l; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
                         if root.deck-visible: ToolButton { compact: true; outlined: true; icon: Icons.close; accessible-label: "Close Command Deck"; clicked => { root.dismiss-help(); } }
                     }
-                    deck-entry := WorkbenchLine {
+                    deck-input := WorkbenchLine { input-id: "pdfree.deck.input";
                         visible: root.deck-visible; height: self.visible ? 38px : 0px; border-color: self.focused ? Theme.accent : Theme.action-border; text <=> root.deck-query; input-label: "Search commands";
                         placeholder-text: "Type a command or page number";
                         edited => { root.deck-update(self.text); }
@@ -3155,7 +3162,7 @@ export component AppWindow inherits Window {
                     if root.deck-visible: Rectangle { height: 1px; background: Theme.border; }
                     if root.deck-visible: Text { text: "Arrow keys to choose · Enter to run · Esc to close"; color: Theme.text-secondary; font-size: Theme.font-s; }
                     if root.motion-settings-visible: Text { height: 18px; text: "Motion mode"; color: Theme.text-primary; }
-                    motion-choice := WorkbenchChoice {
+                    motion-choice := WorkbenchChoice { input-id: "pdfree.settings.motion";
                         visible: root.motion-settings-visible;
                         height: self.visible ? 34px : 0px; border-color: self.focused ? Theme.accent : Theme.action-border;
                         input-label: root.reduced-motion ? "Motion mode. System reduced motion is active" : "Motion mode";
@@ -3270,7 +3277,7 @@ export component AppWindow inherits Window {
                     more-layout := VerticalLayout {
                     width: 100%;
                     padding: Theme.space-s; spacing: 1px;
-                    more-print := MenuItem { height: 28px; text: "Print"; icon: Icons.print; hint: "Ctrl+P"; enabled: root.ready && !root.file-busy && !root.rename-active; clicked => { root.more-menu-visible = false; root.action("print"); root.focus-document(); } }
+                    print-btn := MenuItem { accessible-id: "pdfree.menu.print"; height: 28px; text: "Print"; icon: Icons.print; hint: "Ctrl+P"; enabled: root.ready && !root.file-busy && !root.rename-active; clicked => { root.more-menu-visible = false; root.action("print"); root.focus-document(); } }
                     more-theme := MenuItem { height: 28px; text: root.dark-mode ? "Light mode" : "Dark mode"; icon: root.dark-mode ? Icons.sun : Icons.moon; clicked => { root.more-menu-visible = false; root.dark-mode = !root.dark-mode; root.focus-document(); } }
                     more-contrast := MenuItem { height: 28px; text: root.high-contrast ? "Use normal contrast" : "Use high contrast"; clicked => { root.more-menu-visible = false; root.high-contrast = !root.high-contrast; root.focus-document(); } }
                     more-read := MenuItem { height: 28px; text: "Read page text"; enabled: root.ready && !root.file-busy && !root.rename-active; clicked => { root.more-menu-visible = false; root.action("read-page-text"); } }
@@ -3365,7 +3372,7 @@ export component AppWindow inherits Window {
                 if root.page-text-body != "" && root.page-text-status != "": Text {
                     text: root.page-text-status; color: Theme.text-secondary; wrap: word-wrap;
                 }
-                page-text-editor := WorkbenchText {
+                page-text-editor := WorkbenchText { input-id: "pdfree.page_text.text";
                     input-label: "Page " + root.page-text-number + " of " + root.page-count + ". " +
                         (root.page-text-body == "" ? root.page-text-status : "Read-only text. " + root.page-text-status);
                     text: root.page-text-body == "" ? root.page-text-status : root.page-text-body;
@@ -3373,10 +3380,10 @@ export component AppWindow inherits Window {
                 }
                 HorizontalLayout {
                     spacing: 8px;
-                    page-text-previous := ToolButton { text: "Previous page"; enabled: root.page-text-number > 1; clicked => { root.action("page-text-previous"); } }
-                    page-text-next := ToolButton { text: "Next page"; enabled: root.page-text-number < root.page-count; clicked => { root.action("page-text-next"); } }
+                    page-text-previous := ToolButton { accessible-id: "pdfree.page_text.previous"; text: "Previous page"; enabled: root.page-text-number > 1; clicked => { root.action("page-text-previous"); } }
+                    page-text-next := ToolButton { accessible-id: "pdfree.page_text.next"; text: "Next page"; enabled: root.page-text-number < root.page-count; clicked => { root.action("page-text-next"); } }
                     Rectangle { horizontal-stretch: 1; }
-                    page-text-close := ToolButton { text: "Close"; clicked => { root.action("close-page-text"); } }
+                    page-text-close := ToolButton { accessible-id: "pdfree.page_text.close"; text: "Close"; clicked => { root.action("close-page-text"); } }
                 }
             }
         }
@@ -3398,7 +3405,7 @@ export component AppWindow inherits Window {
                 padding: 20px; spacing: 10px;
                 Text { text: "Delete " + root.delete-pages-count + (root.delete-pages-count == 1 ? " page?" : " pages?"); color: Theme.text-primary; font-size: 21px; font-weight: 600; }
                 Text { text: "Selected pages"; color: Theme.text-secondary; }
-                delete-range := WorkbenchText { input-label: "Pages to delete"; read-only: true; wrap: word-wrap; text: root.delete-pages-preview; vertical-stretch: 1; }
+                delete-range := WorkbenchText { input-id: "pdfree.page_tools.delete_range"; input-label: "Pages to delete"; read-only: true; wrap: word-wrap; text: root.delete-pages-preview; vertical-stretch: 1; }
                 Text { text: "You can undo this edit. The file on disk won’t change until you save."; color: Theme.text-secondary; wrap: word-wrap; }
                 HorizontalLayout {
                     alignment: end; spacing: 8px;
@@ -3420,7 +3427,7 @@ export component AppWindow inherits Window {
                 padding: 20px; spacing: 14px;
                 Text { text: root.pending-open ? "Save your changes?" : (root.note-read-only ? "Document note" : "Sticky note"); color: Theme.text-primary; font-size: 21px; font-weight: 600; }
                 if root.pending-open: Text { text: root.pending-unload ? "This PDF has unsaved changes. Save before closing the document, or discard these changes." : root.pending-close ? "This PDF has unsaved changes. Save before closing PDFree, or discard these changes." : "This PDF has unsaved changes. Save before opening another document, or discard these changes."; wrap: word-wrap; color: Theme.text-secondary; }
-                note-edit := WorkbenchText { input-label: "Note text";
+                note-editor := WorkbenchText { input-id: "pdfree.dialog.note"; input-label: "Note text";
                     visible: !root.pending-open;
                     height: root.pending-open ? 0px : 190px;
                     text <=> root.note-text; read-only: root.note-read-only;
@@ -3468,7 +3475,7 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     spacing: 8px;
                     Text { text: "Pages"; vertical-alignment: center; color: Theme.text-secondary; }
-                    page-range-edit := WorkbenchLine { input-label: "Page range"; border-color: self.focused ? Theme.accent : Theme.action-border; text <=> root.page-range; placeholder-text: "For example: 1-3,5"; horizontal-stretch: 1; enabled: !root.file-busy; }
+                    page-range-input := WorkbenchLine { input-id: "pdfree.page_tools.range"; input-label: "Page range"; border-color: self.focused ? Theme.accent : Theme.action-border; text <=> root.page-range; placeholder-text: "For example: 1-3,5"; horizontal-stretch: 1; enabled: !root.file-busy; }
                 }
                 Text { text: "Enter page numbers or ranges, such as 1-3,5."; wrap: word-wrap; color: Theme.text-secondary; font-size: Theme.font-s; }
                 HorizontalLayout {
@@ -3483,7 +3490,7 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     spacing: 8px;
                     Text { text: "Move page " + root.current-page-number + " to"; vertical-alignment: center; color: Theme.text-secondary; }
-                    WorkbenchLine { input-label: "Move current page to"; border-color: self.focused ? Theme.accent : Theme.action-border; text <=> root.move-to; placeholder-text: "Page number"; width: 110px; enabled: root.can-assemble && !root.file-busy; }
+                    move-to-input := WorkbenchLine { input-id: "pdfree.page_tools.move_to"; input-label: "Move current page to"; border-color: self.focused ? Theme.accent : Theme.action-border; text <=> root.move-to; placeholder-text: "Page number"; width: 110px; enabled: root.can-assemble && !root.file-busy; }
                     ToolButton { outlined: true; text: "Move"; enabled: root.can-assemble && !root.file-busy; clicked => { root.action("move-page"); } }
                 }
                 Text { text: "After page " + root.current-page-number; color: Theme.text-secondary; font-size: Theme.font-s; }
@@ -3575,7 +3582,7 @@ export component AppWindow inherits Window {
                 padding: 20px; spacing: 12px;
                 Text { text: "Visual signature"; font-size: 22px; font-weight: 700; color: Theme.text-primary; }
                 Text { text: "This places a visible mark in the PDF. Certificate signing is a separate action."; wrap: word-wrap; color: Theme.text-secondary; }
-                if root.signature-mode==0: WorkbenchLine { text <=> root.signature-text; placeholder-text: "Signature text"; key-pressed(event)=>{if event.text==Key.Escape{root.action("form-sign-cancel");return accept;}return reject;} }
+                if root.signature-mode==0: signature-text-input := WorkbenchLine { input-id: "pdfree.signature.text"; text <=> root.signature-text; placeholder-text: "Signature text"; key-pressed(event)=>{if event.text==Key.Escape{root.action("form-sign-cancel");return accept;}return reject;} }
                 Rectangle {
                     width: 420px; height: 140px; background: Theme.page; border-width: 1px; border-color: Theme.border;
                     if root.signature-mode==0: Text { width: 100%; height: 100%; text: root.signature-text; font-family: root.signature-fonts[root.signature-font]; font-size: 48px; color: #0c2450; horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
@@ -3612,7 +3619,7 @@ export component AppWindow inherits Window {
         changed visible => {
             // Focus moves to the password on open, and back to the document on
             // close so the shortcuts that depend on focus keep working.
-            if self.visible { target-scroll.content-y = 0px; signing-scroll.content-y = 0px; dpw.focus(); } else { root.focus-document(); }
+            if self.visible { target-scroll.content-y = 0px; signing-scroll.content-y = 0px; digital-password-input.focus(); } else { root.focus-document(); }
         }
         TouchArea {}
         digital-keys := FocusScope {
@@ -3659,7 +3666,7 @@ export component AppWindow inherits Window {
                         pw-row := VerticalLayout {
                             spacing: 4px;
                             Text { text: root.form-text.sign_password; color: Theme.text-secondary; font-size: Theme.font-s; accessible-role: AccessibleRole.none; }
-                            dpw := WorkbenchLine {
+                            digital-password-input := WorkbenchLine { input-id: "pdfree.signature.password";
                                 input-label: root.form-text.sign_password;
                                 text <=> root.digital-password;
                                 input-type: InputType.password;
@@ -3671,7 +3678,7 @@ export component AppWindow inherits Window {
                         reason-row := VerticalLayout {
                             spacing: 4px;
                             Text { text: root.form-text.sign_reason; color: Theme.text-secondary; font-size: Theme.font-s; accessible-role: AccessibleRole.none; }
-                            dreason := WorkbenchText {
+                            dreason := WorkbenchText { input-id: "pdfree.signature.reason";
                                 input-label: root.form-text.sign_reason;
                                 text <=> root.digital-reason;
                                 placeholder-text: root.form-text.sign_reason_hint;
@@ -3683,7 +3690,7 @@ export component AppWindow inherits Window {
                         location-row := VerticalLayout {
                             spacing: 4px;
                             Text { text: root.form-text.sign_location; color: Theme.text-secondary; font-size: Theme.font-s; accessible-role: AccessibleRole.none; }
-                            dloc := WorkbenchText {
+                            dloc := WorkbenchText { input-id: "pdfree.signature.location";
                                 input-label: root.form-text.sign_location;
                                 text <=> root.digital-location;
                                 placeholder-text: root.form-text.sign_location_hint;
@@ -3695,7 +3702,7 @@ export component AppWindow inherits Window {
                         contact-row := VerticalLayout {
                             spacing: 4px;
                             Text { text: root.form-text.sign_contact; color: Theme.text-secondary; font-size: Theme.font-s; accessible-role: AccessibleRole.none; }
-                            dcontact := WorkbenchText {
+                            dcontact := WorkbenchText { input-id: "pdfree.signature.contact";
                                 input-label: root.form-text.sign_contact;
                                 text <=> root.digital-contact;
                                 placeholder-text: root.form-text.sign_contact_hint;
