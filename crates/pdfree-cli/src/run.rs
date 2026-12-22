@@ -1,7 +1,7 @@
 //! Central dispatch. Handlers return an [`Outcome`]; only `main` writes it.
 
 use crate::cli::{Cli, Command, command_name, parse_message};
-use crate::commands::utility;
+use crate::commands::{read, utility};
 use crate::reporting::{Outcome, usage_error};
 use clap::Parser;
 use clap::error::ErrorKind;
@@ -27,6 +27,14 @@ pub fn run(cli: Cli) -> Outcome {
         Command::Capabilities => utility::capabilities(),
         Command::Schema(args) => utility::schema(args.schema),
         Command::Guide => utility::guide(),
+        Command::Open(args) => read::open(args),
+        Command::Info(args) => read::info(args),
+        Command::Text(args) => read::text(args),
+        Command::Search(args) => read::search(args),
+        Command::Outlines(args) => read::outlines(args),
+        Command::Links(args) => read::links(args),
+        Command::Annotations(args) => read::annotations(args),
+        Command::Forms(args) => read::forms(args),
         _ => usage_error("pdfree-cli", "this command is not available yet"),
     }
 }

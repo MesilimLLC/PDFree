@@ -57,7 +57,7 @@ impl<T> Done<T> {
 /// A failed command. `result` is normally absent; it is present when part of
 /// the work took effect and the caller needs to know.
 pub struct Failure {
-    pub error: AutoError,
+    pub error: Box<AutoError>,
     pub result: Option<Value>,
     pub diagnostics: Vec<Diagnostic>,
 }
@@ -65,7 +65,7 @@ pub struct Failure {
 impl From<AutoError> for Failure {
     fn from(error: AutoError) -> Self {
         Self {
-            error,
+            error: Box::new(error),
             result: None,
             diagnostics: Vec::new(),
         }
@@ -105,7 +105,7 @@ pub fn respond<T: Serialize>(
                 command,
                 input,
                 None,
-                problem.error.into(),
+                (*problem.error).into(),
                 problem.diagnostics,
             );
             report.result = problem.result;
