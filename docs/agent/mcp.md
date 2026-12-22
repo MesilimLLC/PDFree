@@ -100,8 +100,11 @@ result. The work is the same either way.
 
 Cancelling a request or a task stops its document at the next safe point and
 closes it, together with anything else running on it. Its handle then answers
-`cancelled` until it is closed. Open the file again to continue. If a file was
-already written when the cancel arrived, the result says so instead.
+`cancelled` until it is closed. Open the file again to continue. A file
+already written when the cancel arrived is reported as written — but only
+when the write's completion reached the server. A cancel that cuts the wait
+short can still leave the outcome unknown; the timeout guidance below then
+applies.
 
 ## Errors
 
@@ -123,9 +126,15 @@ line report, and the [error codes](cli.md) are the same.
 
 The numeric code is `-32602` for `invalid_input` and `-32000` for the rest.
 
-If a change or a write times out, its outcome is unknown. The document then
-answers `stale_revision`: check whether the output file exists, then close the
-handle and open the file again.
+If a change or a write times out, its outcome is unknown: the write may or
+may not have reached the file. The document then answers `stale_revision`.
+Close the handle first — a write that has not started publishing stops there —
+and only then check the file. For an output at a new path its existence tells
+the outcome; for `pdfree_save` and `pdfree_rename` the file was already there,
+so reopen it and compare its content with what the edit should have produced
+before relying on it or repeating the operation. A write already publishing
+when the close arrived still finishes, so a check made the instant after close
+can be a moment too early.
 
 `pdfree_save` also answers `stale_revision`, and writes nothing, if another
 program changed the file since it was opened. `pdfree_save_as` can still keep

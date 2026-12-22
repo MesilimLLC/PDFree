@@ -60,7 +60,8 @@ Retry only when `error.retryable` is true.
 - **Never overwrite a file.** Outputs must be new paths. Only the in-place
   operations — the CLI's `edit --in-place`, the MCP `pdfree_save` — replace
   the input, and `rename` moves it. Use those only when the user asked for
-  that.
+  that. Renaming a document with unsaved edits publishes them into the moved
+  file — a rename is never only a move when edits are pending.
 - **Never put a password where a name belongs.** Store it in an environment
   variable and pass the variable's name: `--password-env NAME` or the
   `password_env` argument, and the `certificate` equivalents for signing.
