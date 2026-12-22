@@ -281,22 +281,29 @@ fn submit_to_cups(executable: &std::ffi::OsStr, path: &Path) -> Result<(), Strin
     };
     // lp has exited, so everything it wrote is durable in the capture file;
     // a leaked helper inheriting the descriptor cannot block a plain file
-    // read. Capture is capped — a verbose failure only needs its tail.
-    let detail = std::fs::read(&capture_path)
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-        .unwrap_or_default();
+    // read.
+    let detail = read_capture_tail(&capture_path);
     let _ = std::fs::remove_file(&capture_path);
-    // Keep the tail: banners and progress noise come first in verbose lp
-    // output, while the failure reason is at the end.
-    let tail: Vec<char> = detail.chars().collect();
-    let detail: String = tail.iter().skip(tail.len().saturating_sub(2048)).collect();
     if status.success() {
         Ok(())
-    } else if detail.trim().is_empty() {
+    } else if detail.is_empty() {
         Err(format!("CUPS rejected the print job ({status})."))
     } else {
-        Err(format!("CUPS rejected the print job: {}", detail.trim()))
+        Err(format!("CUPS rejected the print job: {detail}"))
     }
+}
+
+/// Read the last 2048 characters a print client wrote to stderr, trimmed.
+/// Banners and progress noise come first in verbose lp output, while the
+/// failure reason is at the end.
+#[cfg(target_os = "linux")]
+fn read_capture_tail(capture: &Path) -> String {
+    let detail = std::fs::read(capture)
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default();
+    let skipped = detail.chars().count().saturating_sub(2048);
+    let tail: String = detail.chars().skip(skipped).collect();
+    tail.trim().to_owned()
 }
 
 impl AutomationSession {
@@ -412,15 +419,6 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
-    /// Held by every test that launches a client. A launch made while another
-    /// test is still writing its fake `lp` inherits the open file, and running
-    /// that script then fails with "Text file busy".
-    fn launching() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        LOCK.lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
     fn test_dir() -> PathBuf {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let directory = std::env::temp_dir().join(format!(
@@ -433,51 +431,95 @@ mod tests {
         directory
     }
 
-    fn fake_lp(directory: &Path, name: &str, script: &str) -> PathBuf {
-        let path = directory.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-        path
-    }
+    // The clients below are immutable system binaries. Writing a stand-in `lp`
+    // and running it races every other test's fork: a child that inherits the
+    // still-open script makes execve fail with "Text file busy".
 
     #[test]
     fn cups_submission_protects_the_copy_and_reports_acceptance() {
-        let _launching = launching();
         let directory = test_dir();
         let path = directory.join("print.pdf");
-        let command = fake_lp(
-            &directory,
-            "lp-success",
-            "test \"$#\" -eq 1 && test -f \"$1\" && test \"$(stat -c %a \"$1\")\" = 600",
-        );
+        std::fs::write(&path, b"print data").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        // `stat` succeeds only when it is handed exactly the existing copy.
+        submit_to_cups(std::ffi::OsStr::new("stat"), &path).unwrap();
+
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_only_the_copy_remains(&directory);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn cups_rejection_without_stderr_reports_the_exit_status() {
+        let directory = test_dir();
+        let path = directory.join("print.pdf");
         std::fs::write(&path, b"print data").unwrap();
 
-        submit_to_cups(command.as_os_str(), &path).unwrap();
+        let error = submit_to_cups(std::ffi::OsStr::new("false"), &path).unwrap_err();
+        assert_eq!(error, "CUPS rejected the print job (exit status: 1).");
+        assert_only_the_copy_remains(&directory);
         let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]
     fn cups_rejection_reports_stderr_detail() {
-        let _launching = launching();
         let directory = test_dir();
         let path = directory.join("print.pdf");
-        let command = fake_lp(&directory, "lp-fail", "echo nope >&2; exit 1");
         std::fs::write(&path, b"print data").unwrap();
 
-        let error = submit_to_cups(command.as_os_str(), &path).unwrap_err();
-        assert!(error.contains("nope"), "unexpected error: {error}");
+        // `mkdir` on an existing file always fails with a diagnostic naming it.
+        let error = submit_to_cups(std::ffi::OsStr::new("mkdir"), &path).unwrap_err();
+        assert!(
+            error.starts_with("CUPS rejected the print job: mkdir: "),
+            "unexpected error: {error}"
+        );
+        assert!(error.contains("print.pdf"), "unexpected error: {error}");
+        assert_only_the_copy_remains(&directory);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn captured_stderr_keeps_the_tail_and_survives_invalid_utf8() {
+        let directory = test_dir();
+        let capture = directory.join("stderr");
+
+        std::fs::write(&capture, b"lp: \xff unknown destination\n").unwrap();
+        assert_eq!(
+            read_capture_tail(&capture),
+            "lp: \u{fffd} unknown destination"
+        );
+
+        let verbose = format!("banner{}the reason\n", "é".repeat(4096));
+        std::fs::write(&capture, verbose).unwrap();
+        let tail = read_capture_tail(&capture);
+        assert!(tail.ends_with("the reason"), "lost the reason: {tail}");
+        assert!(!tail.contains("banner"));
+        assert!(tail.chars().count() <= 2048);
+
+        assert_eq!(read_capture_tail(&directory.join("missing")), "");
         let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]
     fn cups_submission_reports_a_missing_client() {
-        let _launching = launching();
         let directory = test_dir();
         let path = directory.join("print.pdf");
         std::fs::write(&path, b"print data").unwrap();
 
         let error = submit_to_cups(directory.join("missing-lp").as_os_str(), &path).unwrap_err();
         assert!(error.contains("cups-client"), "unexpected error: {error}");
+        assert_only_the_copy_remains(&directory);
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    /// The stderr capture file must never outlive the submission.
+    fn assert_only_the_copy_remains(directory: &Path) {
+        let names: Vec<_> = std::fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["print.pdf"]);
     }
 }
