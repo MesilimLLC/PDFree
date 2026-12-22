@@ -97,6 +97,22 @@ fn settings_path() -> Option<PathBuf> {
     Some(app_dir(base).join("ui-settings.json"))
 }
 
+/// Folder that holds the settings. It never falls back to the current folder,
+/// which is what makes it safe for a secret.
+pub(crate) fn config_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    let base = linux_home_dir(
+        std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+        ".config",
+    )?;
+    #[cfg(not(target_os = "linux"))]
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())?;
+    Some(app_dir(base))
+}
+
 fn app_dir(base: PathBuf) -> PathBuf {
     #[cfg(windows)]
     let name = "PDFree";

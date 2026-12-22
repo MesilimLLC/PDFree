@@ -20,10 +20,3 @@ pub use config::{USAGE, prepare, requested_mode};
 pub use protocol::IpcMode;
 pub use server::{AgentIpcServer, start};
 pub use ui_bridge::start_ipc_timer;
-
-#[cfg(test)]
-pub(crate) use {
-    protocol::{IpcMethod, ValidatedRequest},
-    server::{GuiIpcJob, JobClaim},
-    ui_bridge::{drain_ipc_jobs, snapshot},
-};

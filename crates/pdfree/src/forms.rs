@@ -2940,6 +2940,13 @@ impl State {
         }
         true
     }
+    /// Whether the selected field holds a typed value that the next commit
+    /// would write to the document.
+    pub fn form_draft_pending(&self, ui: &AppWindow) -> bool {
+        self.selected_form().is_some_and(|f| {
+            f.editable && f.spec.kind.is_text() && f.value.text() != ui.get_form_value().as_str()
+        })
+    }
     fn form_commit(&mut self, ui: &AppWindow) -> bool {
         let Some(f) = self.selected_form() else {
             return false;

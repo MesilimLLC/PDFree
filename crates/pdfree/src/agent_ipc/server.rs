@@ -121,11 +121,12 @@ struct Slot(Arc<AtomicUsize>);
 
 impl Slot {
     fn take(open: &Arc<AtomicUsize>) -> Option<Self> {
-        open.fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-            (count < MAX_CONNECTIONS).then_some(count + 1)
-        })
-        .ok()
-        .map(|_| Self(open.clone()))
+        if open.fetch_add(1, Ordering::AcqRel) < MAX_CONNECTIONS {
+            Some(Self(open.clone()))
+        } else {
+            open.fetch_sub(1, Ordering::AcqRel);
+            None
+        }
     }
 }
 
@@ -316,12 +317,13 @@ fn prepare_stream(_: &Stream) -> std::io::Result<()> {
 fn read_some(stream: &mut Stream, buffer: &mut [u8]) -> std::io::Result<Option<usize>> {
     use std::os::windows::io::{AsHandle, AsRawHandle};
     use windows_sys::Win32::System::Pipes::PeekNamedPipe;
+    let Stream::NamedPipe(pipe) = &*stream;
     let mut available = 0u32;
     // The handle is borrowed from the open stream, and every pointer except the
     // byte count is null, which the function allows.
     let ok = unsafe {
         PeekNamedPipe(
-            stream.as_handle().as_raw_handle(),
+            pipe.as_handle().as_raw_handle(),
             std::ptr::null_mut(),
             0,
             std::ptr::null_mut(),

@@ -444,10 +444,7 @@ pub fn execute_request(request: ValidatedRequest, control: &mut dyn GuiControl) 
     Some(match outcome {
         // Accepted, not finished: opening, searching and saving continue in the
         // background, and some actions only ask the person a question.
-        Ok(()) => success(
-            &id,
-            json!({"accepted": true, "state": state_json(control)}),
-        ),
+        Ok(()) => success(&id, json!({"accepted": true, "state": state_json(control)})),
         Err(GuiError::Unavailable(message)) => failure(&id, UNAVAILABLE, message),
         Err(GuiError::Invalid(message)) => failure(&id, INVALID_PARAMS, &message),
     })
