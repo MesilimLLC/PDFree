@@ -6,7 +6,7 @@ use super::{
         FrameDecision, GuiControl, GuiError, IpcMethod, IpcMode, IpcSession, ValidatedRequest,
         handle_frame, validate_frame,
     },
-    server::{GuiIpcJob, JobClaim, send_line, start},
+    server::{GuiIpcJob, JobClaim, send_line_within, start},
     state::GuiStateSnapshot,
     ui_bridge::{drain_ipc_jobs, snapshot},
 };
@@ -481,7 +481,11 @@ fn a_client_that_stops_reading_does_not_hold_a_write() {
     stream
         .set_send_timeout(Some(Duration::from_millis(20)))
         .unwrap();
-    // Already stopping, so the first full buffer ends the write.
-    let stop = AtomicBool::new(true);
-    assert!(!send_line(&mut stream, &"x".repeat(4 * 1024 * 1024), &stop));
+    let stop = AtomicBool::new(false);
+    // A spent limit stops even a write that could make progress.
+    assert!(!send_line_within(&mut stream, "x", &stop, Duration::ZERO));
+    // Nothing is read, so only the limit can end this one.
+    let large = "x".repeat(4 * 1024 * 1024);
+    let limit = Duration::from_millis(200);
+    assert!(!send_line_within(&mut stream, &large, &stop, limit));
 }

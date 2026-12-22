@@ -53,12 +53,18 @@ impl GuiControl for UiGuiControl<'_> {
         self.keep_field_draft()?;
         // Unsaved changes still get the window's own question.
         if self.state.borrow_mut().request_open(self.ui, path) {
-            Ok(())
-        } else {
-            Err(GuiError::Unavailable(
-                "The window did not open the file. Check the selected form field and gui.state.",
-            ))
+            return Ok(());
         }
+        // The window's own message can quote the typed value, so it is not
+        // passed on.
+        Err(GuiError::Unavailable(
+            if self.state.borrow().form_draft_pending(self.ui) {
+                "The value typed in the selected form field is not valid. Correct it in the \
+                 window, then try again."
+            } else {
+                "The window did not open the file. Check gui.state."
+            },
+        ))
     }
 
     fn navigate(&mut self, page: usize) -> Result<(), GuiError> {

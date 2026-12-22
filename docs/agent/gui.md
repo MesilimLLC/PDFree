@@ -113,7 +113,7 @@ What `result` holds depends on the method. `gui.state` returns the state itself;
 
 `gui.capabilities` lists every action the mode allows, with its risk: `safe` or `full_only`. Safe actions change only what is shown, or cancel something: page movement, zoom, view mode, most panels, find, help, and closing or cancelling dialogs. `thumbnails` and `bookmarks` are `full_only` because PDFree saves those choices. Everything that can change a document, a file or a setting, print, or open a native dialog is `full_only`, including `save`, `print`, `undo`, `open`, `close-document`, `pending-discard` and `motion-settings`. `form-next`, `form-previous`, `form-first` and `form-close` are `full_only` too, because they apply a typed field value. While the motion settings panel is open, invoking `motion-settings` again closes it.
 
-In `control` mode, requests that would apply an unfinished field edit are refused. `password-cancel` is refused unless a password is being asked for. `full` mode does not skip the window's own questions, such as the one about unsaved changes.
+In `control` mode, requests that would apply an unfinished field edit are refused. `password-cancel` is refused unless a password is being asked for. `gui.open` answers `-32003` when the selected form field holds a value that is not valid; its message says so, without repeating the value. `full` mode does not skip the window's own questions, such as the one about unsaved changes.
 
 ### What IPC does not reveal
 

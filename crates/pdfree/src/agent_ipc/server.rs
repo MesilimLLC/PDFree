@@ -287,26 +287,32 @@ fn refuse_frame(stream: &mut Stream, session: &IpcSession, response: &str, stop:
 
 /// Send one line. A client that stops reading must not keep its thread and its
 /// connection slot, so this gives up after a while or when the server stops.
-pub(super) fn send_line(stream: &mut Stream, response: &str, stop: &AtomicBool) -> bool {
+fn send_line(stream: &mut Stream, response: &str, stop: &AtomicBool) -> bool {
+    send_line_within(stream, response, stop, WRITE_TIMEOUT)
+}
+
+/// `send_line` with the time limit given, so tests need not wait for the real one.
+pub(super) fn send_line_within(
+    stream: &mut Stream,
+    response: &str,
+    stop: &AtomicBool,
+    limit: Duration,
+) -> bool {
     let mut line = Vec::with_capacity(response.len() + 1);
     line.extend_from_slice(response.as_bytes());
     line.push(b'\n');
     let started = Instant::now();
     let mut rest = line.as_slice();
-    while !rest.is_empty() {
+    // Checked before every write: a client that takes a little at a time must
+    // not stretch the limit.
+    while !rest.is_empty() && !stop.load(Ordering::Acquire) && started.elapsed() < limit {
         // Windows takes nothing from a non-blocking write that does not fit,
         // so offer no more than the pipe's buffer holds.
         match stream.write(&rest[..rest.len().min(WRITE_CHUNK)]) {
             Ok(0) => std::thread::sleep(WRITE_POLL),
-            Ok(count) => {
-                rest = &rest[count..];
-                continue;
-            }
+            Ok(count) => rest = &rest[count..],
             Err(error) if retry(&error) => {}
             Err(_) => break,
-        }
-        if stop.load(Ordering::Acquire) || started.elapsed() >= WRITE_TIMEOUT {
-            break;
         }
     }
     if rest.is_empty() {
