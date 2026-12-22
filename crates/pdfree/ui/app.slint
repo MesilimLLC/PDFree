@@ -528,7 +528,7 @@ component StrengthSlider inherits Rectangle {
         }
     }
 
-    height: 24px;
+    height: 26px;
     accessible-role: AccessibleRole.slider;
     accessible-label: "Highlight strength";
     accessible-enabled: root.enabled;
@@ -607,7 +607,7 @@ component StrengthSlider inherits Rectangle {
         enabled: root.enabled;
         property <length> down-x;
         property <bool> dragged;
-        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        mouse-cursor: root.enabled ? (self.pressed ? MouseCursor.grabbing : MouseCursor.grab) : MouseCursor.default;
         pointer-event(event) => {
             if !root.enabled || event.button != PointerEventButton.left { return EventResult.reject; }
             if event.kind == PointerEventKind.down {
