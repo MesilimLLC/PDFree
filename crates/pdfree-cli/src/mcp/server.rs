@@ -24,6 +24,15 @@ pub struct PdfreeMcpServer {
     tasks: TaskManager,
 }
 
+/// Task-manager failures are all the same to a client: the ID names nothing
+/// live. The error stays fixed rather than quoting the submitted ID, and the
+/// body keeps the documented shape.
+fn task_unknown() -> ErrorData {
+    operation_error(AutoError::not_found(
+        "no live task has that ID; it is unknown or already expired",
+    ))
+}
+
 impl PdfreeMcpServer {
     pub fn new(policy: McpPolicy) -> Self {
         Self {
@@ -138,6 +147,7 @@ impl ServerHandler for PdfreeMcpServer {
         self.tasks
             .get_task(&request.task_id)
             .map(GetTaskResult::new)
+            .map_err(|_| task_unknown())
     }
 
     async fn update_task(
@@ -147,6 +157,7 @@ impl ServerHandler for PdfreeMcpServer {
     ) -> Result<(), ErrorData> {
         self.tasks
             .update_task(&request.task_id, request.input_responses)
+            .map_err(|_| task_unknown())
     }
 
     async fn cancel_task(
@@ -154,6 +165,8 @@ impl ServerHandler for PdfreeMcpServer {
         request: CancelTaskParams,
         _: RequestContext<RoleServer>,
     ) -> Result<(), ErrorData> {
-        self.tasks.cancel_task(&request.task_id)
+        self.tasks
+            .cancel_task(&request.task_id)
+            .map_err(|_| task_unknown())
     }
 }

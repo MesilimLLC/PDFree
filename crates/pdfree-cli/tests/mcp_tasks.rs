@@ -63,7 +63,12 @@ fn unknown_tasks_are_rejected() {
     let mut client = mcp_with_tasks(&[]);
     for method in ["tasks/get", "tasks/cancel"] {
         let id = client.request(method, json!({"taskId": "no-such-task"}));
-        assert_eq!(client.response(id)["error"]["code"], -32602, "{method}");
+        let error = client.response(id)["error"].clone();
+        // The same shape as any other failure, with a message that does not
+        // quote the submitted id back.
+        assert_eq!(error["code"], -32000, "{method}: {error:#}");
+        assert_eq!(error["data"]["code"], "not_found", "{method}: {error:#}");
+        assert!(!error["message"].as_str().unwrap().contains("no-such-task"));
     }
 }
 
