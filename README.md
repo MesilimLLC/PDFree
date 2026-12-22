@@ -86,6 +86,10 @@ Native editing, direct save, and page-tool checks: [page tools validation](bench
 
 Bookmarks, links, reading modes, cross-page selection and interactive merging: [navigation validation](benchmarks/results/navigation.md).
 
+## Local agents
+
+A local agent can work with an open window in two ways, both off by default: a token-protected control socket (`--agent-ipc=read|control|full`) and Slint's MCP debug server (`SLINT_MCP_PORT`, no authentication). See [driving the live window](docs/agent/gui.md).
+
 ## Known limits
 
 The application raster cache is bounded at 128 MiB. MuPDF 0.8.0 fixes its native-store threshold at 256 MiB; the planned 64 MiB target remains unmet. Native allocations, Slint images, GPU resources, and live document/display-list objects are additional memory. Cancellation drops queued/stale work; active native calls finish. Malicious native inputs are not isolated in a separate process.

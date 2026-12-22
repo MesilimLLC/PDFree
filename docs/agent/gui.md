@@ -5,8 +5,9 @@ PDFree has two ways for a local agent to work with a window that is already open
 | Surface | Use it for | Turned on by |
 |---|---|---|
 | Slint MCP | Screenshots, the element tree, clicking and typing | `SLINT_MCP_PORT` |
+| Local control socket (IPC) | Reading state and driving the window through a limited, token-protected interface | `--agent-ipc` |
 
-To read or change PDF files without a window, use the document automation surfaces described in [README.md](README.md) instead.
+To read or change PDF files without a window, use PDFree's document automation instead.
 
 ## Slint MCP
 
@@ -47,3 +48,83 @@ Controls can be recognized in three ways:
 - **Visible or accessible label**, such as "Open PDF". Use this when neither ID is available. Some labels change with the state of the window or its language.
 
 The names follow `pdfree.<surface>.<control>`. Repeated rows, such as thumbnails, bookmarks and form fields, share one source ID. Tell them apart by their label, row order or position.
+
+## Local control socket (IPC)
+
+A small JSON-RPC interface that reads the window's state and drives it without screenshots. Unlike Slint MCP it requires a token, limits what a client may do, and never returns typed or document text.
+
+### Turning it on
+
+```powershell
+./target/release/pdfree.exe --agent-ipc=read ./tests/corpus/office.pdf
+```
+
+| Setting | Meaning |
+|---|---|
+| `--agent-ipc=read` | State and capabilities only |
+| `--agent-ipc=control` (or `--agent-ipc`) | Also open, navigate, search and the safe actions |
+| `--agent-ipc=full` | Also every other action |
+| `PDFREE_AGENT_IPC` | `read`, `control` or `full`; the command-line option wins |
+| `PDFREE_AGENT_SOCKET` | Socket name; letters, digits, `.`, `-` and `_`, at most 100 |
+| `PDFREE_AGENT_TOKEN` | Token to require, at least 16 characters |
+
+An unknown mode stops PDFree before a window appears. If the socket or token cannot be set up, PDFree says why on standard error and starts without IPC.
+
+**Token.** Without `PDFREE_AGENT_TOKEN`, PDFree uses the file `agent-token` beside its settings (`%LOCALAPPDATA%\PDFree\` on Windows, `~/.config/pdfree/` or `$XDG_CONFIG_HOME/pdfree/` on Linux). It creates the file with 64 random hexadecimal characters, readable only by you on Linux. A file that is not valid is reported, not replaced; delete it to get a new token.
+
+**Socket.** The default name is `pdfree-agent-<user>`: the named pipe `\\.\pipe\pdfree-agent-<user>` on Windows, and the abstract local socket of that name on Linux. When it is listening, PDFree prints `Agent control is listening on <name> in <mode> mode.` to standard error. Release builds on Windows have no console, so redirect standard error to see it.
+
+Another program could take the same name first and receive your token. Send the token only after PDFree has reported that it is listening, and use a fresh `PDFREE_AGENT_SOCKET` name if that matters to you.
+
+### Protocol
+
+JSON-RPC 2.0, one object per line, at most 64 KiB per line. No batches. Up to eight connections at once. The first request must be `system.hello` within ten seconds; a wrong or missing token closes the connection with no answer.
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"system.hello","params":{"protocol_version":"1","token":"<token>"}}
+{"jsonrpc":"2.0","id":2,"method":"gui.state"}
+{"jsonrpc":"2.0","id":3,"method":"gui.navigate","params":{"page":2}}
+```
+
+| Method | Params | Needs |
+|---|---|---|
+| `system.hello` | `protocol_version`, `token` | any mode |
+| `gui.capabilities` | none | any mode |
+| `gui.state` | none | any mode |
+| `gui.open` | `path`: absolute path of an existing PDF | `control` |
+| `gui.navigate` | `page`: from 1 | `control` |
+| `gui.search` | `query`: at most 512 bytes | `control` |
+| `gui.invoke_action` | `action`: a name from `gui.capabilities` | `control`; `full` for `full_only` actions |
+
+A successful request answers `{"accepted":true,"state":{...}}`. **Accepted does not mean finished.** Opening, searching and saving continue in the background, and some actions only show a question or a native file dialog. Check `gui.state` until it shows what you expect. Native dialogs cannot be operated through IPC.
+
+| Code | Meaning |
+|---|---|
+| -32700 | Not valid JSON or UTF-8 |
+| -32600 | Not a valid request, or too long |
+| -32601 | No such method |
+| -32602 | Invalid params |
+| -32001 | Not signed in |
+| -32002 | The mode does not allow this |
+| -32003 | The window cannot do this right now |
+| -32004 | No such action |
+
+### Which actions are safe
+
+`gui.capabilities` lists every action the mode allows, with its risk: `safe` or `full_only`. Safe actions change only what is shown, or cancel something: page movement, zoom, view mode, panels, find, help, and closing or cancelling dialogs. Everything that can change a document, a file or a setting, print, or open a native dialog is `full_only`, including `save`, `print`, `undo`, `open`, `close-document`, `pending-discard` and `motion-settings`. `form-next`, `form-previous`, `form-first` and `form-close` are `full_only` too, because they apply a typed field value.
+
+In `control` mode, requests that would apply an unfinished field edit are refused. `password-cancel` is refused unless a password is being asked for. `full` mode does not skip the window's own questions, such as the one about unsaved changes.
+
+### What IPC does not reveal
+
+`gui.state` has no passwords, note text, form values, search text, copied text or page text. It does include the document's file name, the status line and counts. Screenshots and Slint MCP are different: they show whatever is on screen.
+
+## Troubleshooting
+
+| Problem | What to check |
+|---|---|
+| Slint MCP does not answer | `SLINT_MCP_PORT` must be set before launch, and the port must be free |
+| IPC does not answer | Start with `--agent-ipc`; read standard error for the reason |
+| The token file is rejected | Delete `agent-token` and start again |
+| `-32003` | A dialog, a background save or an unfinished field edit is in the way; read `gui.state` |
+| Nothing seems to happen | A native file dialog may be waiting for a person |

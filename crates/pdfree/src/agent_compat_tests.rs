@@ -119,3 +119,28 @@ fn accessible_ids_do_not_replace_human_labels() {
         .expect("open control");
     assert!(open.contains("accessible-label: \"Open PDF\""));
 }
+
+#[test]
+fn gui_agent_docs_cover_ipc_security_methods_and_action_classes() {
+    let doc = read("docs/agent/gui.md");
+    for phrase in [
+        "--agent-ipc=read",
+        "--agent-ipc=control",
+        "--agent-ipc=full",
+        "PDFREE_AGENT_TOKEN",
+        "system.hello",
+        "gui.capabilities",
+        "gui.state",
+        "gui.open",
+        "gui.navigate",
+        "gui.search",
+        "gui.invoke_action",
+        "full_only",
+        "Slint MCP",
+        "accessible-id",
+        "AccessKit author ID",
+        "depends on the platform",
+    ] {
+        assert!(doc.contains(phrase), "missing {phrase}");
+    }
+}

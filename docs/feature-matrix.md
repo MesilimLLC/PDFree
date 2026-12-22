@@ -46,7 +46,8 @@ Statuses describe application behavior, not everything MuPDF could support.
 | Automation form detection | Implemented, experimental | OCR language threading, preview/install modes, mid-flight cancellation; same offline qualification limits as GUI detection |
 | Automation signing and verification | Implemented, experimental | Incremental signing of one unsigned field; encrypted-document verification through coordinator inspection; certificate claims reported without secret material |
 | Automation printing | Implemented, experimental | Shared primitives with the GUI; Windows copy retained for spooler, Linux private copy removed after CUPS resolution |
-| Agent CLI / MCP server | Unsupported in prototype | Separate approved plans; no command-line or socket surface yet |
+| Live window access for local agents | Implemented, experimental | Off by default; token-protected IPC with read, control and full modes; optional Slint MCP debug server without authentication |
+| Agent CLI / MCP server | Unsupported in prototype | Separate approved plans; no command-line or document server surface yet |
 | Redaction, searchable-text OCR, compression, conversion | Unsupported in prototype | Detection OCR does not add a text layer |
 | Existing content editing | Unsupported in prototype | Separate fidelity research |
 | AI, cloud, telemetry | Unsupported in prototype | No startup services or network runtime |
