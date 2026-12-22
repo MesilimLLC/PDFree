@@ -2,15 +2,20 @@
 
 use super::errors::operation_error;
 use super::tools::{Shared, ToolSpec, execute};
+use pdfree_automation::AutoError;
 use pdfree_protocol::ERR_CANCELLED;
 use rmcp::model::{CallToolResult, JsonObject, Task};
 use rmcp::task_manager::{TaskExit, TaskManager, TaskOptions};
 use std::sync::Arc;
+use std::time::Duration;
 
 const POLL_INTERVAL_MS: u64 = 500;
-/// rmcp stops a task at this age, which cancels its document, and keeps a
-/// finished one for as long again. No operation comes near it: the longest
-/// time limit a client can ask for is half of this.
+/// No task lives longer than this. rmcp's own TTL enforcement only sweeps
+/// when the client touches the task manager again, so the timeout below is
+/// what actually stops the operation: dropping the timed-out future cancels
+/// the document cooperatively, exactly as a client cancellation would. No
+/// operation comes near the limit in practice — the longest time limit a
+/// client can ask for is half of this.
 const LIFETIME_MS: u64 = 2 * 60 * 60 * 1_000;
 
 /// Run a tool as a task. It runs exactly as an ordinary call would; only the
@@ -26,10 +31,10 @@ pub fn spawn(
         .with_ttl_ms(LIFETIME_MS);
     tasks.spawn(options, move |context| {
         Box::pin(async move {
-            execute(shared, spec, arguments, context.cancelled())
-                .await
-                .map(CallToolResult::structured)
-                .map_err(|error| {
+            let work = execute(shared, spec, arguments, context.cancelled());
+            let finished = tokio::time::timeout(Duration::from_millis(LIFETIME_MS), work).await;
+            match finished {
+                Ok(result) => result.map(CallToolResult::structured).map_err(|error| {
                     // Another request can also cancel this document. Then this
                     // task failed; nobody cancelled it.
                     if error.code == ERR_CANCELLED && context.is_cancel_requested() {
@@ -37,7 +42,11 @@ pub fn spawn(
                     } else {
                         TaskExit::Error(operation_error(error))
                     }
-                })
+                }),
+                Err(_) => Err(TaskExit::Error(operation_error(AutoError::timeout(
+                    "the operation reached the server's two-hour limit for one task",
+                )))),
+            }
         })
     })
 }
