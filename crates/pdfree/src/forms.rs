@@ -3382,6 +3382,8 @@ impl State {
                 self.forms.certificate = None;
                 self.forms.signed_target = None;
                 self.forms.certificate_target = None;
+                self.forms.certificate_pick_request = None;
+                self.forms.target_pick_request = None;
             }
             "form-digital-apply" => self.apply_digital_signature(ui),
             "form-signature-details" => self.inspect_signature(ui),
@@ -4989,6 +4991,8 @@ impl State {
                 self.forms.certificate = None;
                 self.forms.signed_target = None;
                 self.forms.certificate_target = None;
+                self.forms.certificate_pick_request = None;
+                self.forms.target_pick_request = None;
                 ui.set_file_busy(false);
                 self.open(ui, path.clone());
                 ui.set_file_message(

@@ -786,9 +786,12 @@ component WorkbenchLine inherits InputFrame {
             accessible-id: root.input-id;
             accessible-label: root.input-label;
             cursor-position-changed(cursor-position) => {
-                let left = min(0px, -cursor-position.x);
-                let right = min(left, viewport.width - (cursor-position.x + 8px));
-                root.scroll-x = clamp(root.scroll-x, right, left);
+                let min-scroll = min(0px, viewport.width - editor.width);
+                if cursor-position.x + root.scroll-x < 0px {
+                    root.scroll-x = clamp(-cursor-position.x, min-scroll, 0px);
+                } else if cursor-position.x + 8px + root.scroll-x > viewport.width {
+                    root.scroll-x = clamp(viewport.width - (cursor-position.x + 8px), min-scroll, 0px);
+                }
             }
             key-pressed(event) => { return root.key-pressed(event); }
         }
@@ -839,9 +842,12 @@ component WorkbenchText inherits InputFrame {
             accessible-id: root.input-id;
             accessible-label: root.input-label;
             cursor-position-changed(cursor-position) => {
-                let top = min(0px, -cursor-position.y);
-                let bottom = min(top, scroll.visible-height - (cursor-position.y + 24px));
-                scroll.content-y = clamp(scroll.content-y, bottom, top);
+                let min-scroll = min(0px, scroll.visible-height - scroll.content-height);
+                if cursor-position.y + scroll.content-y < 0px {
+                    scroll.content-y = clamp(-cursor-position.y, min-scroll, 0px);
+                } else if cursor-position.y + 24px + scroll.content-y > scroll.visible-height {
+                    scroll.content-y = clamp(scroll.visible-height - (cursor-position.y + 24px), min-scroll, 0px);
+                }
             }
             key-pressed(event) => { return root.key-pressed(event); }
         }
