@@ -150,6 +150,7 @@ export struct FormText {
     limit_over_end: string,
     details_open: string,
     details_title: string,
+    details_note: string,
     details_export: string,
     details_close: string,
     page_prefix: string,
@@ -1135,6 +1136,7 @@ export component AppWindow inherits Window {
         limit_over_end: ".",
         details_open: "Signature details…",
         details_title: "Signature details",
+        details_note: "PDFree confirmed the signature matches this file. It did not check whether the certificate is trusted or revoked, and the reason, location, contact and time are the signer's own statements.",
         details_export: "Export certificate…",
         details_close: "Close",
         page_prefix: "Page ",
@@ -3606,7 +3608,7 @@ export component AppWindow inherits Window {
                     }
                 }
                 if root.digital-reason.character-count + root.digital-location.character-count + root.digital-contact.character-count > 0: Text { text: "\{root.form-text.count_reason} \{root.digital-reason.character-count}/200 · \{root.form-text.count_location} \{root.digital-location.character-count}/200 · \{root.form-text.count_contact} \{root.digital-contact.character-count}/200\{root.digital-over-mark}"; font-size: 12px; color: root.digital-over-limit ? Theme.warning : Theme.text-secondary; }
-                if root.digital-limit-note != "": Text { text: root.digital-limit-note; wrap: word-wrap; color: Theme.warning; font-size: 12px; }
+                if root.digital-limit-note != "": Text { text: root.digital-limit-note; wrap: word-wrap; color: Theme.warning; font-size: 12px; accessible-live-region: AccessibleLiveness.polite; }
                 if root.digital-status != "": Text { text: root.digital-status; wrap: word-wrap; color: Theme.warning; font-size: 12px; accessible-live-region: AccessibleLiveness.polite; }
                 HorizontalLayout { alignment: end;
                     dcancel := ToolButton { text: root.form-text.cancel; clicked => {root.action("form-digital-cancel");} }
@@ -3659,10 +3661,10 @@ export component AppWindow inherits Window {
                             Text { text: row.label; width: 170px; wrap: word-wrap; color: Theme.text-secondary; }
                             Text { text: row.value; wrap: word-wrap; horizontal-stretch: 1; overflow: elide; color: Theme.text-primary; }
                         }
-                        Text { text: "PDFree confirmed the signature matches this file. It did not check whether the certificate is trusted or revoked, and the reason, location, contact and time are the signer's own statements."; wrap: word-wrap; color: Theme.text-secondary; }
+                        Text { text: root.form-text.details_note; wrap: word-wrap; color: Theme.text-secondary; }
                     }
                 }
-                if root.signature-details-message != "": Text { text: root.signature-details-message; wrap: word-wrap; color: root.signature-details-error ? Theme.warning : Theme.text-secondary; font-size: 12px; }
+                if root.signature-details-message != "": Text { text: root.signature-details-message; wrap: word-wrap; color: root.signature-details-error ? Theme.warning : Theme.text-secondary; font-size: 12px; accessible-live-region: AccessibleLiveness.polite; }
                 HorizontalLayout { alignment: end; spacing: 8px;
                     details-export := ToolButton { outlined: true; text: root.form-text.details_export; accessible-label: root.form-text.details_export; visible: root.signature-details-can-export; clicked => {root.action("form-signature-cert-export");} }
                     details-close := ToolButton { tone: 1; text: root.form-text.details_close; clicked => {root.action("form-signature-details-close");} }

@@ -256,6 +256,9 @@ pub fn status(locale: Locale, message: &str) -> String {
         "Could not verify the output destination." => {
             "No se pudo verificar el destino de salida.".into()
         }
+        "This file was changed after it was signed, so the signature no longer covers all of it." => {
+            "Este archivo se modificó después de firmarse, por lo que la firma ya no lo cubre por completo.".into()
+        }
         "Choose a valid output filename." => {
             "Elija un nombre de archivo de salida válido.".into()
         }
@@ -568,10 +571,11 @@ pub fn text(locale: Locale) -> FormText {
             count_reason: "Motivo".into(),
             count_location: "Ubicación".into(),
             count_contact: "Contacto".into(),
-            limit_over_mid: " supera el límite de 200 caracteres en ".into(),
+            limit_over_mid: ": supera el límite de 200 caracteres en ".into(),
             limit_over_end: ".".into(),
             details_open: "Detalles de la firma…".into(),
             details_title: "Detalles de la firma".into(),
+            details_note: "PDFree confirmó que la firma coincide con este archivo. No se comprobó si el certificado es de confianza o está revocado; el motivo, la ubicación, el contacto y la hora son declaraciones del firmante.".into(),
             details_export: "Exportar certificado…".into(),
             details_close: "Cerrar".into(),
             page_prefix: "Página ".into(),
@@ -725,6 +729,7 @@ pub fn text(locale: Locale) -> FormText {
             limit_over_end: ".".into(),
             details_open: "Signature details…".into(),
             details_title: "Signature details".into(),
+            details_note: "PDFree confirmed the signature matches this file. It did not check whether the certificate is trusted or revoked, and the reason, location, contact and time are the signer's own statements.".into(),
             details_export: "Export certificate…".into(),
             details_close: "Close".into(),
             page_prefix: "Page ".into(),
@@ -815,6 +820,10 @@ mod tests {
                 "No se pudo verificar el destino de salida.",
             ),
             (
+                "This file was changed after it was signed, so the signature no longer covers all of it.",
+                "Este archivo se modificó después de firmarse, por lo que la firma ya no lo cubre por completo.",
+            ),
+            (
                 "Choose a valid output filename.",
                 "Elija un nombre de archivo de salida válido.",
             ),
@@ -830,7 +839,7 @@ mod tests {
             (Locale::EnUs, "Reason exceeds the 200-character limit by 1."),
             (
                 Locale::EsEs,
-                "Motivo supera el límite de 200 caracteres en 1.",
+                "Motivo: supera el límite de 200 caracteres en 1.",
             ),
         ] {
             let copy = text(locale);
@@ -849,6 +858,12 @@ mod tests {
         let spanish = text(Locale::EsEs);
         assert_eq!(spanish.sign_apply, "Firmar PDF");
         assert_eq!(spanish.details_title, "Detalles de la firma");
+        assert!(spanish.details_note.starts_with("PDFree confirmó"));
+        assert!(
+            text(Locale::EnUs)
+                .details_note
+                .starts_with("PDFree confirmed")
+        );
         assert_eq!(text(Locale::EnUs).sign_apply, "Sign PDF");
         assert_eq!(detail_label(Locale::EsEs, "Issued by"), "Emitido por");
         assert_eq!(detail_label(Locale::EnUs, "Issued by"), "Issued by");
