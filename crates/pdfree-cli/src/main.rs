@@ -26,6 +26,13 @@ fn main_exit() -> i32 {
     let command = cli::command_name(&arguments);
     let outcome = std::panic::catch_unwind(|| run::run_arguments(&arguments))
         .unwrap_or_else(|_| reporting::internal_error(&command));
+    // A silent outcome writes nothing, so it must not touch the stdout lock:
+    // the MCP server's last protocol write can still hold it behind a client
+    // that stopped reading, and waiting for it here would hang the exit
+    // beyond every grace period the server already spent.
+    if matches!(outcome.body, reporting::Body::Silent) {
+        return outcome.exit_code;
+    }
     match reporting::write_outcome(&outcome, &mut std::io::stdout().lock()) {
         Ok(()) => outcome.exit_code,
         // Nobody is reading the report, so the exit code is all that is left.
