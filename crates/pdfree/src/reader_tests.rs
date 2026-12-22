@@ -197,12 +197,14 @@ fn highlight_options_are_available_and_keyboard_usable_at_narrow_width() {
     ui.set_highlight_opacity(1);
     ui.invoke_toggle_highlight_options();
     press_key(&ui, Key::DownArrow.into());
-    press_key(&ui, Key::Return.into());
+    press_key(&ui, Key::LeftArrow.into());
     assert_eq!(
         ui.get_highlight_opacity(),
         0,
-        "Down on yellow must move to the opacity choice below it"
+        "Left on the strength slider must step opacity down while keeping options open"
     );
+    assert!(ui.get_highlight_options_visible());
+    press_key(&ui, Key::Return.into());
     assert_eq!(ui.get_highlight_color(), 0);
     assert!(!ui.get_highlight_options_visible());
 
@@ -212,54 +214,94 @@ fn highlight_options_are_available_and_keyboard_usable_at_narrow_width() {
     assert_eq!(
         ui.get_highlight_color(),
         0,
-        "Up from 25% must return to yellow in the same column"
+        "Up from the strength slider must return to the selected color swatch"
     );
     assert_eq!(ui.get_highlight_opacity(), 0);
     assert!(!ui.get_highlight_options_visible());
 
     ui.set_highlight_color(2);
-    ui.set_highlight_opacity(1);
+    ui.set_highlight_opacity(0);
     ui.invoke_toggle_highlight_options();
     press_key(&ui, Key::DownArrow.into());
+    press_key(&ui, Key::RightArrow.into());
+    press_key(&ui, Key::RightArrow.into());
+    assert_eq!(ui.get_highlight_opacity(), 2);
+    let slider = ElementHandle::find_by_accessible_label(&ui, "Highlight strength")
+        .next()
+        .expect("the strength slider must be accessible");
+    assert_eq!(slider.accessible_value().as_deref(), Some("2"));
+    let thumb = ElementHandle::find_by_element_id(&ui, "StrengthSlider::thumb")
+        .next()
+        .expect("strength slider thumb");
+    let mut centers = Vec::new();
+    for (step, label) in [
+        (0, "Highlight color: yellow"),
+        (1, "Highlight color: green"),
+        (2, "Highlight color: blue"),
+        (3, "Highlight color: pink"),
+    ] {
+        ui.set_highlight_opacity(step);
+        let thumb_center = thumb.absolute_position().x + thumb.size().width / 2.0;
+        let swatch = ElementHandle::find_by_accessible_label(&ui, label)
+            .next()
+            .expect("highlight swatch");
+        let swatch_center = swatch.absolute_position().x + swatch.size().width / 2.0;
+        assert!(
+            (thumb_center - swatch_center).abs() <= 1.0,
+            "strength stop {step} ({thumb_center}) must align with {label} ({swatch_center})"
+        );
+        centers.push(thumb_center);
+    }
+    assert!(
+        centers.windows(2).all(|w| w[0] + 5.0 < w[1]),
+        "strength thumb must occupy four distinct increasing positions: {centers:?}"
+    );
+    let slider_y = slider.absolute_position().y + slider.size().height / 2.0;
+    ui.set_highlight_opacity(2);
+    slider.invoke_accessible_increment_action();
+    assert_eq!(ui.get_highlight_opacity(), 3);
+    assert_eq!(slider.accessible_value().as_deref(), Some("3"));
+    press_key(&ui, Key::RightArrow.into());
+    assert_eq!(
+        ui.get_highlight_opacity(),
+        3,
+        "Right at maximum strength must clamp at 100%"
+    );
+    press_key(&ui, Key::Return.into());
+    assert_eq!(ui.get_highlight_color(), 2);
+    assert!(!ui.get_highlight_options_visible());
+
+    for step in [0, 2, 1, 3] {
+        ui.invoke_toggle_highlight_options();
+        assert!(ui.get_highlight_options_visible());
+        let pos = slint::LogicalPosition::new(centers[step as usize], slider_y);
+        ui.window().dispatch_event(WindowEvent::PointerPressed {
+            position: pos,
+            button: PointerEventButton::Left,
+        });
+        ui.window().dispatch_event(WindowEvent::PointerReleased {
+            position: pos,
+            button: PointerEventButton::Left,
+        });
+        assert_eq!(
+            ui.get_highlight_opacity(),
+            step,
+            "clicking strength stop {step} must select it via step-for-x"
+        );
+        assert!(
+            !ui.get_highlight_options_visible(),
+            "a non-drag click on the strength slider must commit and close options"
+        );
+    }
+
+    ui.set_highlight_color(3);
+    ui.invoke_toggle_highlight_options();
+    press_key(&ui, Key::LeftArrow.into());
     press_key(&ui, Key::Return.into());
     assert_eq!(
         ui.get_highlight_opacity(),
         2,
-        "Down on blue must preserve its column and land on 60% opacity"
-    );
-    assert_eq!(ui.get_highlight_color(), 2);
-    assert!(!ui.get_highlight_options_visible());
-
-    ui.set_highlight_color(3);
-    ui.set_highlight_opacity(3);
-    ui.invoke_toggle_highlight_options();
-    press_key(&ui, Key::UpArrow.into());
-    press_key(&ui, Key::RightArrow.into());
-    press_key(&ui, Key::Return.into());
-    assert_eq!(
-        ui.get_highlight_color(),
-        0,
-        "Right on pink must wrap within the color row"
-    );
-    assert_eq!(ui.get_highlight_opacity(), 3);
-    assert!(!ui.get_highlight_options_visible());
-
-    ui.invoke_toggle_highlight_options();
-    ElementHandle::find_by_accessible_label(&ui, "Highlight strength 60%")
-        .next()
-        .expect("the opacity choices must be accessible")
-        .invoke_accessible_default_action();
-    assert_eq!(ui.get_highlight_opacity(), 2);
-    assert!(!ui.get_highlight_options_visible());
-
-    ui.set_highlight_color(3);
-    ui.invoke_toggle_highlight_options();
-    press_key(&ui, Key::RightArrow.into());
-    press_key(&ui, Key::Return.into());
-    assert_eq!(
-        ui.get_highlight_opacity(),
-        3,
-        "reopening after an opacity choice must restore focus to the opacity row"
+        "reopening after a strength change must restore focus to the strength slider"
     );
     assert_eq!(
         ui.get_highlight_color(),
