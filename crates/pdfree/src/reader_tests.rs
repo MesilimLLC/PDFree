@@ -5686,7 +5686,7 @@ fn sign_gate_holds_for_other_fields_and_cancel_releases_it() {
     assert_eq!(ui.get_digital_status(), "");
     assert_eq!(ui.get_form_status(), panel_status);
     assert!(ui.get_digital_over_limit());
-    ui.set_digital_reason("first\nsecond".into());
+    ui.set_digital_reason("first\u{7}second".into());
     state.action(&ui, "form-digital-apply");
     assert!(ui.get_digital_visible());
     assert_eq!(
@@ -5790,7 +5790,12 @@ fn signing_dialog_limit_disables_submit_and_matches_validation() {
     slint::platform::update_timers_and_animations();
     let _ = ui.window().take_snapshot().unwrap();
     // From Cancel, wrap through the enabled submit button and into the editors.
-    for _ in 0..5 {
+    actions.borrow_mut().clear();
+    press_key(&ui, Key::Tab.into());
+    press_key(&ui, " ".into());
+    assert_eq!(actions.borrow().as_slice(), ["form-digital-apply"]);
+    assert_eq!(ui.get_digital_password(), "pq", "focus was on Sign PDF");
+    for _ in 0..4 {
         press_key(&ui, Key::Tab.into());
     }
     let contact = ElementHandle::find_by_accessible_label(&ui, "Contacto (opcional)")
@@ -5801,15 +5806,13 @@ fn signing_dialog_limit_disables_submit_and_matches_validation() {
         .unwrap();
     assert!(contact.absolute_position().y + contact.size().height <= trust.absolute_position().y);
     crate::capture::snapshot(&ui, "signing-dialog-es-small").unwrap();
+    actions.borrow_mut().clear();
     press_key(&ui, Key::Escape.into());
-    assert_eq!(
-        actions.borrow().last().map(String::as_str),
-        Some("form-digital-cancel")
-    );
+    assert_eq!(actions.borrow().as_slice(), ["form-digital-cancel"]);
 }
 
 #[test]
-fn signing_dialog_note_fields_stay_on_one_line() {
+fn signing_dialog_note_fields_sign_as_one_line_without_rewriting_them() {
     let clipboard = Rc::new(RefCell::new(String::new()));
     slint::platform::set_platform(Box::new(TestPlatform {
         window: MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer),
@@ -5834,35 +5837,50 @@ fn signing_dialog_note_fields_stay_on_one_line() {
             text: Key::Control.into(),
         });
     };
-    let values: [fn(&AppWindow) -> slint::SharedString; 3] = [
-        AppWindow::get_digital_reason,
-        AppWindow::get_digital_location,
-        AppWindow::get_digital_contact,
-    ];
-    for value in values {
-        // Tab moves from the password through each note field in turn.
-        press_key(&ui, Key::Tab.into());
-        paste("Madrid\r\nEspaña\tUE\n");
-        assert_eq!(value(&ui), "Madrid España UE ");
-        press_key(&ui, Key::Return.into());
-        assert_eq!(value(&ui), "Madrid España UE ", "Enter adds no line break");
-        press_key(&ui, "!".into());
-        assert_eq!(
-            value(&ui),
-            "Madrid España UE !",
-            "typing carries on at the end"
-        );
+    let shortcut = |key: &str| {
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Control.into(),
+        });
+        press_key(&ui, key.into());
+        ui.window().dispatch_event(WindowEvent::KeyReleased {
+            text: Key::Control.into(),
+        });
+    };
+    // Tab moves from the password through each note field in turn. The caret
+    // stays right after a paste made in front of existing text.
+    press_key(&ui, Key::Tab.into());
+    paste("Approved");
+    press_key(&ui, Key::Home.into());
+    paste("QA\r\nreview ");
+    for key in "team ".chars() {
+        press_key(&ui, key.into());
     }
+    press_key(&ui, Key::Return.into());
+    assert_eq!(ui.get_digital_reason(), "QA\r\nreview team Approved");
+    // A paste can still be undone.
+    press_key(&ui, Key::Tab.into());
+    paste("Madrid\tES");
+    shortcut("z");
+    assert_eq!(ui.get_digital_location(), "");
+    press_key(&ui, Key::Tab.into());
+    paste("qa@example.com\n");
+    press_key(&ui, Key::Return.into());
+    assert_eq!(
+        ui.get_digital_contact(),
+        "qa@example.com\n",
+        "Enter adds nothing"
+    );
     assert!(
         actions.borrow().is_empty(),
         "Enter in a note field does not sign"
     );
-    let details = pdf_engine::SigningDetails {
-        reason: ui.get_digital_reason().to_string(),
-        location: ui.get_digital_location().to_string(),
-        contact: ui.get_digital_contact().to_string(),
-    };
+    // What is counted and signed is the same text on one line.
+    ui.set_digital_location("Madrid\tES".into());
+    let details = signing_details(&ui);
+    assert_eq!(details.reason, "QA review team Approved");
+    assert_eq!(details.location, "Madrid ES");
     assert_eq!(details.validate(), Ok(()));
+    assert_eq!(ui.invoke_digital_field_count("a\r\nb".into()), 3);
 }
 
 #[test]
