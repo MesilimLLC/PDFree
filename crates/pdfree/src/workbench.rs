@@ -43,6 +43,7 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     ("Facing pages", "view-facing", ""),
     ("Toggle light or dark mode", "toggle-theme", ""),
     ("Animation settings…", "motion-settings", ""),
+    ("Agent control…", "agent-settings", ""),
     ("Keyboard shortcuts", "keyboard-help", ""),
     ("About PDFree", "about", ""),
     ("Toggle recent files", "toggle-recents", ""),
@@ -95,7 +96,7 @@ impl State {
         }
         match command {
             "open" | "toggle-theme" | "keyboard-help" | "about" | "toggle-recents"
-            | "motion-settings" => "",
+            | "motion-settings" | "agent-settings" => "",
             "clear-recents" => {
                 if ui.get_recent_paths().row_count() == 0 {
                     "No recent files"
@@ -173,11 +174,23 @@ impl State {
                 }
             }
             "toggle-theme" => ui.set_dark_mode(!ui.get_dark_mode()),
-            "motion-settings" => {
+            // Both panels share one surface, so they block and close alike.
+            // "agent-settings" is left out of the agent's action catalog: an
+            // agent cannot open the panel that sets its own access.
+            "motion-settings" | "agent-settings" => {
                 if !self.workbench_blocked(ui) && ui.get_help_title().is_empty() {
                     ui.set_more_menu_visible(false);
+                    let agent = action == "agent-settings";
+                    ui.set_settings_page(i32::from(agent));
                     ui.set_motion_settings_visible(true);
-                    ui.set_help_title("Animation settings".into());
+                    ui.set_help_title(
+                        if agent {
+                            "Agent control"
+                        } else {
+                            "Animation settings"
+                        }
+                        .into(),
+                    );
                     ui.invoke_focus_motion_settings();
                 } else {
                     ui.set_motion_return_more(false);
@@ -421,7 +434,7 @@ impl State {
         }
         match self.deck.get(index)? {
             Command::Action(action) if self.command_reason(ui, action).is_empty() => {
-                if *action == "motion-settings" {
+                if matches!(*action, "motion-settings" | "agent-settings") {
                     ui.invoke_remember_motion_focus();
                 }
                 ui.invoke_dismiss_deck();

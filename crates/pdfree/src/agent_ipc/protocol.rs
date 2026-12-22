@@ -55,6 +55,28 @@ pub fn parse_mode(value: &str) -> Result<IpcMode, String> {
     }
 }
 
+/// The window's choice list uses this order, with "off" first.
+const CHOICES: [Option<IpcMode>; 4] = [
+    None,
+    Some(IpcMode::Read),
+    Some(IpcMode::Control),
+    Some(IpcMode::Full),
+];
+
+pub fn mode_from_choice(index: i32) -> Option<IpcMode> {
+    usize::try_from(index)
+        .ok()
+        .and_then(|index| CHOICES.get(index).copied())
+        .flatten()
+}
+
+pub fn mode_choice(mode: Option<IpcMode>) -> i32 {
+    CHOICES
+        .iter()
+        .position(|choice| *choice == mode)
+        .map_or(0, |index| index as i32)
+}
+
 /// An accepted call with its checked parameters.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum IpcMethod {

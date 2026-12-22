@@ -206,12 +206,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             path = Some(PathBuf::from(arg));
         }
     }
+    let loaded_settings = settings::load();
     // A wrong mode stops the program before any window appears.
     let ipc_mode = agent_ipc::requested_mode(
         ipc_argument.as_deref(),
         std::env::var_os("PDFREE_AGENT_IPC")
             .map(|mode| mode.to_string_lossy().into_owned())
             .as_deref(),
+        loaded_settings.agent_control,
     )?;
     let trace = trace::Trace::new(started, trace_path)?;
     trace.event(
@@ -225,7 +227,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ui = app::new_window()?;
     trace.event("window_created", serde_json::json!({}));
     // Restore remembered sidebar layout and colour scheme before first show.
-    let saved_settings = std::rc::Rc::new(std::cell::RefCell::new(settings::load()));
+    let saved_settings = std::rc::Rc::new(std::cell::RefCell::new(loaded_settings));
     settings::apply(&ui, &saved_settings.borrow());
     let settings_saved_at = std::rc::Rc::new(std::cell::RefCell::new(std::time::Instant::now()));
     let notifier_trace = trace.clone();
@@ -667,7 +669,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         < timer_settings.borrow().recent_paths.len()
                     || timer_settings_at.borrow().elapsed() >= Duration::from_millis(400))
             {
-                settings::save(&current_settings);
+                settings::save_changes(&current_settings, &timer_settings.borrow());
                 *timer_settings.borrow_mut() = current_settings;
                 *timer_settings_at.borrow_mut() = std::time::Instant::now();
             }
@@ -921,7 +923,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     timer.stop();
     let current_settings = settings::snapshot(&ui);
     if current_settings != *saved_settings.borrow() {
-        settings::save(&current_settings);
+        settings::save_changes(&current_settings, &saved_settings.borrow());
     }
     trace.event("event_loop_finished", serde_json::json!({}));
     Ok(())

@@ -591,6 +591,36 @@ fn motion_settings_route_from_deck_and_obey_windows() {
 }
 
 #[test]
+fn agent_control_setting_is_chosen_from_the_deck() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window,
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(680., 480.));
+    ui.show().unwrap();
+    crate::settings::apply(&ui, &crate::settings::UiSettings::default());
+    assert_eq!(ui.get_agent_control_mode(), 0);
+    let mut state = State::new(Trace::new(Instant::now(), None).unwrap(), false);
+    state.action(&ui, "command-deck");
+    state.update_deck(&ui, "agent control");
+    let action = state.accept_deck(&ui, 0).unwrap();
+    assert_eq!(action, "agent-settings");
+    state.action(&ui, action);
+    assert!(ui.get_motion_settings_visible());
+    assert_eq!(ui.get_settings_page(), 1);
+    ui.set_agent_control_mode(3);
+    assert_eq!(
+        crate::settings::snapshot(&ui).agent_control,
+        Some(crate::agent_ipc::IpcMode::Full)
+    );
+    press_key(&ui, Key::Escape.into());
+    assert!(!ui.get_motion_settings_visible());
+}
+
+#[test]
 fn stepped_zoom_commits_before_preview_and_cancels_without_queueing() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {

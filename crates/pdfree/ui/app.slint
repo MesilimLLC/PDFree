@@ -1424,6 +1424,10 @@ export component AppWindow inherits Window {
     in-out property <bool> authoring-open;
     in-out property <bool> reduced-motion: true;
     in-out property <int> motion-mode: 0;
+    // Off, read, control, full. Takes effect at the next start.
+    in-out property <int> agent-control-mode: 0;
+    // Which settings the shared panel shows: 0 animations, 1 agent control.
+    in-out property <int> settings-page: 0;
     out property <bool> step-motion: !root.reduced-motion && root.motion-mode == 0;
     property <duration> quick-motion: root.reduced-motion || root.motion-mode == 2 ? 0ms : 120ms;
     property <duration> calm-motion: root.reduced-motion || root.motion-mode == 2 ? 0ms : 150ms;
@@ -1537,7 +1541,10 @@ export component AppWindow inherits Window {
     public function focus-page-trigger() { page-count-text.focus-button(); }
     public function focus-deck() { deck-input.focus(); }
     public function focus-help() { help-close.focus-button(); }
-    public function focus-motion-settings() { motion-choice.focus(); }
+    public function focus-motion-settings() {
+        if root.settings-page == 0 { motion-choice.focus(); }
+        else { agent-choice.focus(); }
+    }
     public function remember-motion-focus() {
         root.motion-return-toolbar = root.deck-from-toolbar;
         root.motion-return-more = root.deck-from-more;
@@ -3270,14 +3277,14 @@ export component AppWindow inherits Window {
             y: self.origin-y + (80px - self.origin-y) * self.arrival;
             opacity: self.arrival;
             width: min(560px, parent.width - 40px);
-            height: min(root.motion-settings-visible ? (root.reduced-motion ? 230px : 202px) : root.deck-visible ? min(420px, 113px + max(1, root.deck-rows.length) * 36px) : 365px, parent.height - 106px);
+            height: min(root.motion-settings-visible ? (root.settings-page == 1 ? 260px : root.reduced-motion ? 230px : 202px) : root.deck-visible ? min(420px, 113px + max(1, root.deck-rows.length) * 36px) : 365px, parent.height - 106px);
             background: Theme.surface; border-radius: Theme.radius; border-width: 1px; border-color: Theme.border;
             FocusScope {
                 key-pressed(event) => {
                     if event.text == Key.Escape { root.dismiss-help(); return accept; }
                     if root.motion-settings-visible && event.text == Key.Tab {
-                        if motion-choice.focused { help-close.focus-button(); }
-                        else { motion-choice.focus(); }
+                        if motion-choice.focused || agent-choice.focused { help-close.focus-button(); }
+                        else { root.focus-motion-settings(); }
                         return accept;
                     }
                     return reject;
@@ -3317,22 +3324,38 @@ export component AppWindow inherits Window {
                     }
                     if root.deck-visible: Rectangle { height: 1px; background: Theme.border; }
                     if root.deck-visible: Text { text: "Arrow keys to choose · Enter to run · Esc to close"; color: Theme.text-secondary; font-size: Theme.font-s; }
-                    if root.motion-settings-visible: Text { height: 18px; text: "Animations"; color: Theme.text-primary; }
+                    if root.motion-settings-visible && root.settings-page == 0: Text { height: 18px; text: "Animations"; color: Theme.text-primary; }
                     motion-choice := WorkbenchChoice {input-id: "pdfree.settings.motion";
-                        visible: root.motion-settings-visible;
+                        visible: root.motion-settings-visible && root.settings-page == 0;
                         height: self.visible ? 34px : 0px; border-color: self.focused ? Theme.accent : Theme.action-border;
                         input-label: root.reduced-motion ? "Animations. Your system is set to reduce motion" : "Animations";
                         model: ["Follow system", "Interface only", "Off"];
                         current-index <=> root.motion-mode;
                     }
-                    if root.motion-settings-visible: Text {
+                    if root.motion-settings-visible && root.settings-page == 0: Text {
                         text: root.motion-mode == 0 ? "Animate menus, fade in the first page, and animate zoom from buttons and shortcuts."
                             : root.motion-mode == 1 ? "Animate menus and fade in the first page. Zoom is instant."
                             : "Turn off PDFree animations.";
                         wrap: word-wrap; color: Theme.text-secondary;
                     }
-                    if root.motion-settings-visible: Text { text: "Changes apply immediately."; color: Theme.text-secondary; font-size: Theme.font-s; }
-                    if root.motion-settings-visible && root.reduced-motion: Text { text: "Animations are off because your system is set to reduce motion."; wrap: word-wrap; color: Theme.warning; font-size: Theme.font-s; }
+                    if root.motion-settings-visible && root.settings-page == 0: Text { text: "Changes apply immediately."; color: Theme.text-secondary; font-size: Theme.font-s; }
+                    if root.motion-settings-visible && root.settings-page == 0 && root.reduced-motion: Text { text: "Animations are off because your system is set to reduce motion."; wrap: word-wrap; color: Theme.warning; font-size: Theme.font-s; }
+                    if root.motion-settings-visible && root.settings-page == 1: Text { height: 18px; text: "Local agent access"; color: Theme.text-primary; }
+                    agent-choice := WorkbenchChoice {input-id: "pdfree.settings.agent_control";
+                        visible: root.motion-settings-visible && root.settings-page == 1;
+                        height: self.visible ? 34px : 0px; border-color: self.focused ? Theme.accent : Theme.action-border;
+                        input-label: "Local agent access";
+                        model: ["Off", "Read only", "Control", "Full"];
+                        current-index <=> root.agent-control-mode;
+                    }
+                    if root.motion-settings-visible && root.settings-page == 1: Text {
+                        text: root.agent-control-mode == 0 ? "PDFree does not listen for agents."
+                            : root.agent-control-mode == 1 ? "A local program with your token can see the window's state."
+                            : root.agent-control-mode == 2 ? "Also lets it open files, change pages, search and run safe actions."
+                            : "Lets it run every action, including saving, printing and discarding changes.";
+                        wrap: word-wrap; color: root.agent-control-mode == 3 ? Theme.warning : Theme.text-secondary;
+                    }
+                    if root.motion-settings-visible && root.settings-page == 1: Text { text: "Takes effect the next time PDFree starts."; wrap: word-wrap; color: Theme.text-secondary; font-size: Theme.font-s; }
                     if root.keyboard-help-visible: ScrollView {
                         vertical-stretch: 1;
                         VerticalLayout {

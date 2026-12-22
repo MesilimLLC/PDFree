@@ -227,11 +227,19 @@ fn malformed_frames_get_the_standard_codes() {
 #[test]
 fn mode_socket_name_and_token_settings_are_checked() {
     assert_eq!(
-        requested_mode(Some("read"), Some("full")).unwrap(),
+        requested_mode(Some("read"), Some("full"), None).unwrap(),
         Some(IpcMode::Read)
     );
-    assert_eq!(requested_mode(None, Some("")).unwrap(), None);
-    assert!(requested_mode(Some("bad"), None).is_err());
+    assert_eq!(requested_mode(None, Some(""), None).unwrap(), None);
+    assert!(requested_mode(Some("bad"), None, None).is_err());
+    let saved = Some(IpcMode::Full);
+    assert_eq!(requested_mode(None, Some(""), saved).unwrap(), saved);
+    assert_eq!(
+        requested_mode(None, Some("read"), saved).unwrap(),
+        Some(IpcMode::Read)
+    );
+    assert_eq!(requested_mode(Some("off"), None, saved).unwrap(), None);
+    assert_eq!(requested_mode(None, Some("off"), saved).unwrap(), None);
     assert_eq!(
         socket_name(None, Some("a user/x")).unwrap(),
         "pdfree-agent-auserx"

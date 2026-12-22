@@ -7,9 +7,9 @@ use super::{
 use std::path::Path;
 
 pub const USAGE: &str = "\
-Agent control (off by default):
-  --agent-ipc[=read|control|full]  let a local agent connect; no value means control
-  PDFREE_AGENT_IPC                 the same setting; the option wins
+Agent control (off by default; also \"Agent control\u{2026}\" in the Command Deck):
+  --agent-ipc[=off|read|control|full]  let a local agent connect; no value means control
+  PDFREE_AGENT_IPC                 the same setting; the option wins, and both beat the saved one
   PDFREE_AGENT_SOCKET              socket name to use instead of pdfree-agent-<user>
   PDFREE_AGENT_TOKEN               token to require instead of the stored one";
 
@@ -22,15 +22,21 @@ pub struct AgentIpcConfig {
     pub token: String,
 }
 
-/// The mode asked for, if any. An empty environment value counts as unset.
+/// The mode to start with, if any: the option, else the environment, else the
+/// saved setting. "off" overrides a saved mode. An empty environment value
+/// counts as unset.
 pub fn requested_mode(
     args_mode: Option<&str>,
     env_mode: Option<&str>,
+    saved: Option<IpcMode>,
 ) -> Result<Option<IpcMode>, String> {
-    args_mode
-        .or(env_mode.filter(|mode| !mode.is_empty()))
-        .map(parse_mode)
-        .transpose()
+    match args_mode.or(env_mode.filter(|mode| !mode.is_empty())) {
+        None => Ok(saved),
+        Some("off") => Ok(None),
+        Some(mode) => parse_mode(mode)
+            .map(Some)
+            .map_err(|_| "The agent IPC mode must be off, read, control or full.".into()),
+    }
 }
 
 /// Everything the server needs, once a mode was asked for.

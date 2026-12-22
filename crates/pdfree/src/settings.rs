@@ -3,7 +3,10 @@
 //! cache lives in the platform's user cache directory. Failures to read or
 //! write preferences are ignored so a read-only profile never blocks the viewer.
 
-use crate::{AppWindow, DeckRow};
+use crate::{
+    AppWindow, DeckRow,
+    agent_ipc::{IpcMode, mode_choice, mode_from_choice, parse_mode},
+};
 use slint::{Model, ModelRc, SharedString, VecModel};
 
 const RECENT_LIMIT: usize = 10;
@@ -65,6 +68,8 @@ pub struct UiSettings {
     pub recent_paths: Vec<String>,
     pub high_contrast: bool,
     pub locale: String,
+    /// The agent control mode to start with; `None` is off.
+    pub agent_control: Option<IpcMode>,
 }
 
 impl Default for UiSettings {
@@ -81,6 +86,7 @@ impl Default for UiSettings {
             recent_paths: Vec::new(),
             high_contrast: false,
             locale: "en-US".into(),
+            agent_control: None,
         }
     }
 }
@@ -211,10 +217,33 @@ fn decode_value(value: &serde_json::Value) -> UiSettings {
                     .map(|candidate| candidate.code().to_string())
             })
             .unwrap_or(defaults.locale),
+        // Anything unrecognized stays off.
+        agent_control: value
+            .get("agent_control")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|mode| parse_mode(mode).ok()),
     }
 }
 
-pub fn save(settings: &UiSettings) {
+/// Save what this window shows. Another window may have changed the agent
+/// control setting since this one read it, so an unchanged value here never
+/// overwrites the file's: turning agent control off has to stay off.
+pub fn save_changes(current: &UiSettings, previous: &UiSettings) {
+    if current.agent_control == previous.agent_control {
+        save(&keeping_agent_control(current, load().agent_control));
+    } else {
+        save(current);
+    }
+}
+
+fn keeping_agent_control(current: &UiSettings, on_disk: Option<IpcMode>) -> UiSettings {
+    UiSettings {
+        agent_control: on_disk,
+        ..current.clone()
+    }
+}
+
+fn save(settings: &UiSettings) {
     let Some(path) = settings_path() else {
         return;
     };
@@ -237,6 +266,7 @@ fn encode(settings: &UiSettings) -> serde_json::Value {
         "recent_paths": settings.recent_paths,
         "high_contrast": settings.high_contrast,
         "locale": settings.locale,
+        "agent_control": settings.agent_control.map_or("off", IpcMode::name),
     })
 }
 
@@ -258,6 +288,7 @@ pub fn apply(ui: &AppWindow, settings: &UiSettings) {
             .collect(),
     );
     ui.set_high_contrast(settings.high_contrast);
+    ui.set_agent_control_mode(mode_choice(settings.agent_control));
     let locale = viewer_core::Locale::from_code(&settings.locale);
     ui.set_form_locale(
         crate::i18n::UI_LOCALES
@@ -290,6 +321,7 @@ pub fn snapshot(ui: &AppWindow) -> UiSettings {
         locale: crate::i18n::locale_for_index(ui.get_form_locale())
             .code()
             .into(),
+        agent_control: mode_from_choice(ui.get_agent_control_mode()),
     }
 }
 
@@ -438,6 +470,38 @@ mod tests {
         assert!(!saved.dark_mode);
         assert!(!saved.high_contrast);
         assert_eq!(saved.locale, "en-US");
+    }
+
+    #[test]
+    fn agent_control_round_trips_and_anything_else_is_off() {
+        for index in 0..4 {
+            let settings = UiSettings {
+                agent_control: mode_from_choice(index),
+                ..UiSettings::default()
+            };
+            assert_eq!(decode_value(&encode(&settings)), settings);
+            assert_eq!(mode_choice(settings.agent_control), index);
+        }
+        for text in [
+            "{}",
+            r#"{"agent_control":"FULL"}"#,
+            r#"{"agent_control":true}"#,
+        ] {
+            assert_eq!(decode(text).agent_control, None, "{text}");
+        }
+        assert_eq!(encode(&UiSettings::default())["agent_control"], "off");
+    }
+
+    #[test]
+    fn a_stale_window_keeps_the_newer_agent_control_setting() {
+        let stale = UiSettings {
+            agent_control: Some(IpcMode::Full),
+            dark_mode: true,
+            ..UiSettings::default()
+        };
+        let written = keeping_agent_control(&stale, None);
+        assert_eq!(written.agent_control, None);
+        assert!(written.dark_mode);
     }
 
     #[test]
