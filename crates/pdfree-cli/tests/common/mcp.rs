@@ -154,13 +154,20 @@ impl Mcp {
 
     /// The response to one request, whatever order responses arrive in.
     pub fn response(&mut self, id: u64) -> Value {
+        // An absolute deadline, not per-frame patience: output that never
+        // includes the awaited response would otherwise keep resetting the
+        // window and hang the suite instead of failing it.
+        let deadline = Instant::now() + PATIENCE;
         loop {
             if let Some(response) = self.transcript.iter().find(|frame| frame["id"] == id) {
                 return response.clone();
             }
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .unwrap_or_else(|| panic!("no response to request {id} within {PATIENCE:?}"));
             let line = self
                 .lines
-                .recv_timeout(PATIENCE)
+                .recv_timeout(remaining)
                 .unwrap_or_else(|error| panic!("no response to request {id}: {error}"));
             self.transcript.push(frame(&line));
         }
@@ -253,9 +260,15 @@ impl Mcp {
     /// Disconnect and wait for the server to end by itself.
     pub fn finish(mut self) -> McpExit {
         drop(self.stdin.take());
-        // The reader's channel closes when the process closes stdout.
+        // The reader's channel closes when the process closes stdout. The
+        // deadline is absolute here too — a server that keeps writing without
+        // ever closing must fail the test rather than hang it.
+        let deadline = Instant::now() + PATIENCE;
         loop {
-            match self.lines.recv_timeout(PATIENCE) {
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .unwrap_or_else(|| panic!("the server did not stop within {PATIENCE:?}"));
+            match self.lines.recv_timeout(remaining) {
                 Ok(line) => self.transcript.push(frame(&line)),
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                 Err(error) => panic!("the server did not stop: {error}"),
