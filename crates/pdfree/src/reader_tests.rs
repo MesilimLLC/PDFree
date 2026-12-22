@@ -754,6 +754,80 @@ fn asking_for_settings_again_keeps_the_way_back_to_the_gear() {
 }
 
 #[test]
+fn shift_tab_stays_in_settings_however_it_arrives() {
+    let (ui, _state) = settings_harness(1280., 850.);
+    control(&ui, "Settings").invoke_accessible_default_action();
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Shift.into(),
+    });
+    press_key(&ui, Key::Tab.into());
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Shift.into(),
+    });
+    // Back from the first row is Close.
+    press_key(&ui, Key::Return.into());
+    assert!(!ui.get_settings_visible());
+}
+
+#[test]
+fn the_gear_closes_an_open_deck() {
+    let (ui, _state) = settings_harness(1280., 850.);
+    ui.invoke_action("command-deck".into());
+    assert!(ui.get_deck_visible());
+    control(&ui, "Settings").invoke_accessible_default_action();
+    assert!(ui.get_settings_visible() && !ui.get_deck_visible());
+}
+
+#[test]
+fn the_gear_behind_settings_keeps_the_way_back_to_find() {
+    let (ui, state) = settings_harness(1280., 850.);
+    state
+        .borrow_mut()
+        .open(&ui, fixture("interactive-merge.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |_, u| u.get_ready());
+    ui.invoke_action("find".into());
+    press_key(&ui, "a".into());
+    ui.invoke_action("command-deck".into());
+    state.borrow_mut().update_deck(&ui, "dark");
+    assert!(state.borrow_mut().accept_deck(&ui, 0).is_none());
+    assert!(ui.get_settings_visible());
+    control(&ui, "Settings").invoke_accessible_default_action();
+    press_key(&ui, Key::Escape.into());
+    press_key(&ui, "b".into());
+    assert_eq!(ui.get_search_query(), "ab");
+}
+
+#[test]
+fn a_settings_result_stays_put_while_a_message_is_showing() {
+    let (ui, state) = settings_harness(1280., 850.);
+    ui.invoke_action("command-deck".into());
+    state.borrow_mut().update_deck(&ui, "dark");
+    ui.set_help_title("Keyboard shortcuts".into());
+    assert!(state.borrow_mut().accept_deck(&ui, 0).is_none());
+    assert!(ui.get_deck_visible() && !ui.get_settings_visible());
+}
+
+#[test]
+fn arrows_follow_the_columns_when_only_spaces_are_typed() {
+    let (ui, _state) = settings_harness(1280., 850.);
+    ui.invoke_action("command-deck".into());
+    press_key(&ui, " ".into());
+    let column = || {
+        ui.get_deck_rows()
+            .row_data(ui.get_deck_index() as usize)
+            .unwrap()
+            .column
+    };
+    assert_eq!(column(), 0);
+    press_key(&ui, Key::RightArrow.into());
+    // With no document nothing on the right can run, so the text must not
+    // take the key either.
+    press_key(&ui, Key::LeftArrow.into());
+    press_key(&ui, "x".into());
+    assert_eq!(ui.get_deck_query(), " x");
+}
+
+#[test]
 fn settings_rows_stay_in_view_and_tab_wraps_at_minimum_size() {
     let (ui, _state) = settings_harness(680., 480.);
     ui.set_reduced_motion(false);

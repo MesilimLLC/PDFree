@@ -341,6 +341,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if action == "signature-import" {
             if action_state.borrow().dialog_open
                 || ui.get_file_busy()
+                || ui.get_settings_visible()
                 || !action_state.borrow().signature_can_import()
             {
                 return;
@@ -364,6 +365,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 || ui.get_page_tools_visible()
                 || ui.get_highlight_visible()
                 || ui.get_annotation_list_visible()
+                || ui.get_settings_visible()
             {
                 return;
             }

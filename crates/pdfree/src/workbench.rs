@@ -261,6 +261,10 @@ impl State {
             ui.invoke_clear_settings_return();
             return;
         }
+        // The gear can be reached behind the Deck, which shares the panel.
+        if ui.get_deck_visible() {
+            ui.invoke_dismiss_deck();
+        }
         ui.set_settings_focus(row);
         ui.set_agent_control_unsaved(false);
         ui.set_settings_visible(true);
@@ -341,6 +345,7 @@ impl State {
 
     pub fn update_deck(&mut self, ui: &AppWindow, input: &str) {
         let query = input.trim().to_lowercase();
+        ui.set_deck_searching(!query.is_empty());
         let mut rows = Vec::new();
         let mut add = |score, group: &'static str, label: String, detail: String, on, command| {
             rows.push((
@@ -556,7 +561,8 @@ impl State {
                 ui.invoke_dismiss_deck();
                 Some(*action)
             }
-            Command::Setting(row) => {
+            // A message over the Deck must be closed first, or nothing opens.
+            Command::Setting(row) if ui.get_help_title().is_empty() => {
                 ui.invoke_remember_settings_focus();
                 ui.invoke_dismiss_deck();
                 self.open_settings(ui, *row);
