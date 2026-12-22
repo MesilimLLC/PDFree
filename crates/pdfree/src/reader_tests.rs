@@ -391,6 +391,9 @@ fn page_tools_keep_errors_local_and_clear_armed_note() {
     assert!(!ui.get_page_tools_visible());
     assert!(ui.get_page_tools_message().is_empty());
     assert!(!ui.get_page_tools_error());
+    ui.set_page_tools_error(true);
+    state.action(&ui, "page-tools");
+    assert!(!ui.get_page_tools_error());
 
     for reduced in [false, true] {
         ui.set_reduced_motion(reduced);
@@ -1068,7 +1071,7 @@ fn forms_drawing_filling_and_type_conversion_use_native_history() {
     ui.set_signature_text("東京".into());
     ui.invoke_action("form-sign-apply".into());
     wait(&mut state.borrow_mut(), &ui, |_, u| {
-        !u.get_file_busy() && u.get_form_status().contains("font")
+        !u.get_file_busy() && u.get_signature_status().contains("font")
     });
     assert!(ui.get_signature_visible());
     assert_eq!(ui.get_signature_text(), "東京");

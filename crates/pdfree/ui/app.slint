@@ -753,6 +753,7 @@ component WorkbenchLine inherits InputFrame {
     public function copy() { editor.copy(); }
     focused: editor.has-focus;
     forward-focus: editor;
+    property <length> scroll-x: 0px;
     TouchArea {
         mouse-cursor: root.enabled ? MouseCursor.text : MouseCursor.default;
         clicked => { if root.enabled { editor.focus(); } }
@@ -765,19 +766,31 @@ component WorkbenchLine inherits InputFrame {
         vertical-alignment: center;
         overflow: elide;
     }
-    editor := TextInput {
+    viewport := Rectangle {
         x: 8px; y: 0px; width: parent.width - 16px; height: parent.height;
-        vertical-alignment: center;
-        single-line: true;
-        color: root.enabled ? Theme.text-primary : Theme.text-secondary;
-        font-size: Theme.font-m;
-        selection-background-color: Theme.accent-soft;
-        selection-foreground-color: Theme.text-primary;
-        read-only: root.read-only || !root.enabled;
-        accessible-role: AccessibleRole.text-input;
-        accessible-id: root.input-id;
-        accessible-label: root.input-label;
-        key-pressed(event) => { return root.key-pressed(event); }
+        clip: true;
+        editor := TextInput {
+            x: root.scroll-x; y: 0px;
+            width: max(parent.width, self.preferred-width + 4px);
+            height: parent.height;
+            vertical-alignment: center;
+            single-line: true;
+            color: root.enabled ? Theme.text-primary : Theme.text-secondary;
+            font-size: Theme.font-m;
+            selection-background-color: Theme.accent-soft;
+            selection-foreground-color: Theme.text-primary;
+            read-only: root.read-only || !root.enabled;
+            accessible-role: AccessibleRole.text-input;
+            accessible-enabled: root.enabled;
+            accessible-id: root.input-id;
+            accessible-label: root.input-label;
+            cursor-position-changed(cursor-position) => {
+                let left = min(0px, -cursor-position.x);
+                let right = min(left, viewport.width - (cursor-position.x + 8px));
+                root.scroll-x = clamp(root.scroll-x, right, left);
+            }
+            key-pressed(event) => { return root.key-pressed(event); }
+        }
     }
 }
 
@@ -820,6 +833,7 @@ component WorkbenchText inherits InputFrame {
             selection-foreground-color: Theme.text-primary;
             read-only: root.read-only || !root.enabled;
             accessible-role: AccessibleRole.text-input;
+            accessible-enabled: root.enabled;
             accessible-id: root.input-id;
             accessible-label: root.input-label;
             cursor-position-changed(cursor-position) => {
@@ -1144,7 +1158,8 @@ export component AppWindow inherits Window {
     in-out property <bool> signature-can-undo: false;
     in-out property <bool> signature-can-redo: false;
     in-out property <bool> signature-has-strokes: false;
-    property <bool> signature-can-apply: !root.file-busy && ((root.signature-mode == 0 && root.signature-text != "") || (root.signature-mode == 1 && root.signature-has-strokes) || root.signature-mode == 2);
+    in-out property <bool> signature-has-image: false;
+    property <bool> signature-can-apply: !root.file-busy && ((root.signature-mode == 0 && root.signature-text != "") || (root.signature-mode == 1 && root.signature-has-strokes) || (root.signature-mode == 2 && root.signature-has-image));
     callback signature-pointer(float,float,int);
     in-out property <bool> digital-visible: false;
     in-out property <bool> digital-signing: false;
@@ -1165,7 +1180,7 @@ export component AppWindow inherits Window {
         digital-password-input.has-focus ? 0 : dreason.has-focus ? 1 : dloc.has-focus ? 2 : dcontact.has-focus ? 3 : dcancel.has-focus ? 4 : dsign.has-focus ? 5 : target-keys.has-focus ? 6 : dcert-pick.has-focus ? 7 : dtarget-pick.has-focus ? 8 : -1
     }
     function digital-dialog-key(event: KeyEvent) -> EventResult {
-        if event.text == Key.Escape { root.action("form-digital-cancel"); return accept; }
+        if event.text == Key.Escape { root.action(root.digital-signing ? "form-digital-stop" : "form-digital-cancel"); return accept; }
         if event.text == Key.Tab || event.text == Key.Backtab {
             root.digital-tab(event.modifiers.shift || event.text == Key.Backtab);
             return accept;
@@ -1193,21 +1208,22 @@ export component AppWindow inherits Window {
     }
     function digital-tab(back: bool) {
         let last = root.digital-can-apply ? 5 : 4;
+        let pickers = !root.file-busy && !root.digital-signing;
         let at = root.digital-focus-index();
-        // Order: 7 (cert pick) -> [6 (overflowing target)] -> 8 (target pick)
+        // Order: [7 (cert pick)] -> [6 (overflowing target)] -> [8 (target pick)]
         //        -> 0 (pw) -> 1 (reason) -> 2 (loc) -> 3 (contact) -> 4 (cancel) -> [5 (sign)]
         let next = back ? (
             at == 7 ? last
-            : at == 6 ? 7
-            : at == 8 ? (root.digital-target-overflows ? 6 : 7)
-            : at == 0 ? 8
+            : at == 6 ? (pickers ? 7 : last)
+            : at == 8 ? (root.digital-target-overflows ? 6 : pickers ? 7 : last)
+            : at == 0 ? (pickers ? 8 : root.digital-target-overflows ? 6 : last)
             : at <= 0 || at > last ? last
             : at - 1
         ) : (
-            at == 7 ? (root.digital-target-overflows ? 6 : 8)
-            : at == 6 ? 8
+            at == 7 ? (root.digital-target-overflows ? 6 : pickers ? 8 : 0)
+            : at == 6 ? (pickers ? 8 : 0)
             : at == 8 ? 0
-            : at < 0 || at >= last ? 7
+            : at < 0 || at >= last ? (pickers ? 7 : root.digital-target-overflows ? 6 : 0)
             : at + 1
         );
         if next == 7 { dcert-pick.focus-button(); }
@@ -1882,9 +1898,9 @@ export component AppWindow inherits Window {
                 }
                 return accept;
             }
+            if event.text == Key.Escape && root.note-placement { root.action("cancel-note"); return accept; }
+            if root.form-check-action != "" && event.text == Key.Escape { root.action("form-check-cancel"); return accept; }
             if event.text == Key.Escape && root.page-tools-visible { root.action("close-page-tools"); return accept; }
-                            if event.text == Key.Escape && root.note-placement { root.action("cancel-note"); return accept; }
-                if root.form-check-action != "" && event.text == Key.Escape { root.action("form-check-cancel"); return accept; }
                 // F6 moves between the page and the form panel without trapping Tab.
                 if event.text == Key.F6 {
                     // F6 is a deliberate focus move. A delayed browser row
@@ -2228,6 +2244,7 @@ export component AppWindow inherits Window {
                                 spacing: 4px;
                                 Text { text: root.form-text.fields; font-weight: 700; color: Theme.text-primary; accessible-role: AccessibleRole.text; }
                                 form-search := WorkbenchLine {
+                                    input-id: "pdfree.form.search";
                                     input-label: root.form-text.field_search;
                                     placeholder-text: root.form-text.field_search_placeholder;
                                     text <=> root.form-browser-query;
@@ -2645,7 +2662,7 @@ export component AppWindow inherits Window {
                             Rectangle { height: 1px; background: Theme.border; }
                             Text { text: root.form-text.detect_fields; font-weight: 700; color: Theme.text-primary; accessible-role: AccessibleRole.text; }
                             ComboBox { model: [root.form-text.scope_current, root.form-text.scope_selected, root.form-text.scope_whole]; accessible-label: root.form-text.detect_fields; current-index <=> root.form-scan-scope; enabled: !root.file-busy; }
-                            if root.form-scan-scope==1: WorkbenchLine { input-label: root.form-text.pages; text <=> root.form-scan-pages; placeholder-text: root.form-text.pages; enabled: !root.file-busy; }
+                            if root.form-scan-scope==1: form-scan-pages-input := WorkbenchLine { input-id: "pdfree.form.scan_pages"; input-label: root.form-text.pages; text <=> root.form-scan-pages; placeholder-text: root.form-text.pages; enabled: !root.file-busy; }
                             HorizontalLayout {
                                 spacing: 4px;
                                 ToolButton { text: root.form-text.detect; accessible-label: root.form-text.detect; horizontal-stretch: 1; enabled: root.can-edit-forms && !root.file-busy; clicked => { root.action("form-detect"); } }
@@ -2890,7 +2907,8 @@ export component AppWindow inherits Window {
                         editor-w: root.form-edit-w * 1px;
                         editor-h: max(root.form-edit-h * 1px, 22px);
                     }
-                    if root.form-mode>0 && root.form-selected && root.form-edit-index>=0 && root.form-editable && (root.form-value-kind==0 || root.form-value-kind==2 || root.form-value-kind==3): WorkbenchLine {
+                    if root.form-mode>0 && root.form-selected && root.form-edit-index>=0 && root.form-editable && (root.form-value-kind==0 || root.form-value-kind==2 || root.form-value-kind==3): page-field-input := WorkbenchLine {
+                        input-id: "pdfree.form.page_value";
                         x: root.form-edit-x * 1px;
                         y: root.form-edit-y * 1px;
                         width: root.form-edit-w * 1px;
@@ -3220,7 +3238,12 @@ export component AppWindow inherits Window {
                                     placeholder-text: "e.g. 1-3, 5";
                                     enabled: !root.file-busy;
                                     key-pressed(event) => {
-                                        if event.text == Key.Escape { root.action("close-page-tools"); return accept; }
+                                        if event.text == Key.Escape {
+                                            if root.note-placement { root.action("cancel-note"); }
+                                            else if root.form-check-action != "" { root.action("form-check-cancel"); }
+                                            else { root.action("close-page-tools"); }
+                                            return accept;
+                                        }
                                         return reject;
                                     }
                                 }
@@ -3248,7 +3271,12 @@ export component AppWindow inherits Window {
                                         enabled: root.can-assemble && !root.file-busy;
                                         accepted => { root.action("move-page"); }
                                         key-pressed(event) => {
-                                            if event.text == Key.Escape { root.action("close-page-tools"); return accept; }
+                                            if event.text == Key.Escape {
+                                                if root.note-placement { root.action("cancel-note"); }
+                                                else if root.form-check-action != "" { root.action("form-check-cancel"); }
+                                                else { root.action("close-page-tools"); }
+                                                return accept;
+                                            }
                                             return reject;
                                         }
                                     }
@@ -3786,7 +3814,6 @@ export component AppWindow inherits Window {
                 else if root.note-visible { root.action("cancel-note"); }
                 else if root.page-text-visible { root.action("close-page-text"); }
                 else if root.delete-pages-preview != "" { root.action("cancel-delete-pages"); }
-                else if root.page-tools-visible { root.action("close-page-tools"); }
                 else if root.annotation-list-visible { root.action("close-annotations"); }
                 else { root.action("cancel-highlight"); }
                 return accept;
@@ -4026,6 +4053,7 @@ export component AppWindow inherits Window {
                         }
                     }
                     sig-font := WorkbenchChoice {
+                        input-id: "pdfree.signature.font";
                         width: 170px;
                         horizontal-stretch: 0;
                         input-label: root.form-text.sign_font_label;

@@ -629,11 +629,13 @@ impl State {
             "page-tools" if ui.get_ready() && !ui.get_note_visible() => {
                 ui.set_note_placement(false);
                 ui.set_note_anchor_visible(false);
-                ui.set_page_tools_message("".into());
-                ui.set_page_tools_error(false);
-                ui.set_page_range((self.page_now() + 1).to_string().into());
-                ui.set_move_to((self.page_now() + 1).to_string().into());
-                ui.set_page_tools_visible(true);
+                if !ui.get_page_tools_visible() {
+                    ui.set_page_tools_message("".into());
+                    ui.set_page_tools_error(false);
+                    ui.set_page_range((self.page_now() + 1).to_string().into());
+                    ui.set_move_to((self.page_now() + 1).to_string().into());
+                    ui.set_page_tools_visible(true);
+                }
                 ui.invoke_focus_page_tools();
             }
             "annotation-list" if ui.get_ready() && !ui.get_note_visible() => {
@@ -955,7 +957,11 @@ impl State {
                     self.page_tool_notice(ui, message, false);
                 } else {
                     self.editor.page_tool_summary = None;
-                    ui.set_file_message("Change applied. Ctrl+S to save.".into());
+                    if ui.get_page_tools_visible() {
+                        self.page_tool_notice(ui, "Change applied. Ctrl+S to save.", false);
+                    } else {
+                        ui.set_file_message("Change applied. Ctrl+S to save.".into());
+                    }
                 }
                 self.viewport.generation = self.viewport.generation.max(*generation);
                 let old_anchor = self.viewport.layout.anchor(-ui.get_scroll_y());

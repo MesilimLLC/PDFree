@@ -294,6 +294,12 @@ pub fn status(locale: Locale, message: &str) -> String {
         "The signature matched this file, but its certificate could not be read for display." => {
             "La firma coincide con este archivo, pero no se pudo leer su certificado para mostrarlo.".into()
         }
+        "Choose a signing certificate first." => {
+            "Elija primero un certificado de firma.".into()
+        }
+        "Choose where to save the signed PDF." => {
+            "Elija dónde guardar el PDF firmado.".into()
+        }
         _ if message.starts_with("Choose a .") && message.ends_with(" file for this export.") => {
             let extension = message
                 .trim_start_matches("Choose a ")

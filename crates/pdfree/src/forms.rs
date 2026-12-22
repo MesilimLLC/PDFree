@@ -3403,6 +3403,7 @@ impl State {
             "form-sign-mode-draw" => {
                 ui.set_signature_status("".into());
                 ui.set_signature_mode(1);
+                self.signature_render(ui);
             }
             "form-sign-type" | "form-sign-draw" => {
                 if let Some(f) = self.selected_form()
@@ -3419,6 +3420,7 @@ impl State {
             "form-sign-reset" => {
                 self.forms.signature_pad.clear();
                 self.forms.signature_image = None;
+                ui.set_signature_has_image(false);
                 ui.set_signature_text("".into());
                 self.signature_render(ui);
             }
@@ -4449,6 +4451,7 @@ impl State {
     fn signature_reset(&mut self, ui: &AppWindow) {
         self.forms.signature_pad.reset();
         ui.set_signature_has_strokes(false);
+        ui.set_signature_has_image(false);
         self.forms.signature_image = None;
         ui.set_signature_text("".into());
         ui.set_signature_preview(slint::Image::default());
@@ -4540,19 +4543,23 @@ impl State {
             ui.set_digital_status("".into());
             return;
         }
+        let locale = crate::i18n::locale_for_index(ui.get_form_locale());
         let Some(certificate) = self.forms.certificate.clone() else {
-            ui.set_digital_status("Choose a signing certificate first.".into());
+            ui.set_digital_status(
+                crate::i18n::status(locale, "Choose a signing certificate first.").into(),
+            );
             return;
         };
         let Some(target) = self.forms.signed_target.clone() else {
-            ui.set_digital_status("Choose where to save the signed PDF.".into());
+            ui.set_digital_status(
+                crate::i18n::status(locale, "Choose where to save the signed PDF.").into(),
+            );
             return;
         };
         // Refuse bad text while the dialog still holds the certificate and
         // password, so the reader fixes one field instead of starting over.
         let details = super::signing_details(ui);
         if let Err(message) = details.validate() {
-            let locale = crate::i18n::locale_for_index(ui.get_form_locale());
             ui.set_digital_status(crate::i18n::status(locale, &message).into());
             return;
         }
@@ -4615,6 +4622,7 @@ impl State {
                 Ok(preview) => {
                     self.signature_reset(ui);
                     self.forms.signature_image = Some(bytes);
+                    ui.set_signature_has_image(true);
                     ui.set_signature_preview(preview);
                     ui.set_signature_status("".into());
                     ui.set_signature_mode(2);
