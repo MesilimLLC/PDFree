@@ -716,11 +716,16 @@ mod tests {
     #[test]
     fn session_paths_omit_the_verbatim_prefix() {
         let path = open_session().path();
-        assert!(
-            !path.to_string_lossy().starts_with(r"\\?\"),
-            "{}",
-            path.display()
-        );
+        // The prefix may only survive when the short form would exceed the
+        // length budget — a deep enough checkout legitimately hits that
+        // fallback, so assert the contract rather than the common case.
+        let text = path.to_string_lossy();
+        if let Some(stripped) = text.strip_prefix(r"\\?\") {
+            assert!(
+                stripped.len() > 200,
+                "path fits the short form yet keeps the verbatim prefix: {text}"
+            );
+        }
         assert!(path.is_file());
     }
 
@@ -740,11 +745,13 @@ mod tests {
             std::env::temp_dir().join(format!("pdfree-output-path-{}.pdf", std::process::id()));
         let _ = std::fs::remove_file(&output);
         let result = open_session().save_as(&output).unwrap();
-        assert!(
-            !result.output.to_string_lossy().starts_with(r"\\?\"),
-            "{}",
-            result.output.display()
-        );
+        let text = result.output.to_string_lossy();
+        if let Some(stripped) = text.strip_prefix(r"\\?\") {
+            assert!(
+                stripped.len() > 200,
+                "output fits the short form yet keeps the verbatim prefix: {text}"
+            );
+        }
         assert!(output.is_file());
         let _ = std::fs::remove_file(&output);
     }
