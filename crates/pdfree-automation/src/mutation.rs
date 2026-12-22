@@ -613,7 +613,7 @@ impl AutomationSession {
         // file operation. State updates re-acquire it after completion.
         // Held until the new file's stamp is recorded, so that no other process
         // can write between the check and the save.
-        let _saving = SaveLock::acquire(&self.path(), self.deadline()?, &self.inner.cancelled)?;
+        let saving = SaveLock::acquire(&self.path(), self.deadline()?, &self.inner.cancelled)?;
         let revision = {
             let state = self.lock_state()?;
             state.ensure_unchanged_on_disk()?;
@@ -624,11 +624,22 @@ impl AutomationSession {
         if !self.inner.engine.save(document, operation) {
             return Err(AutoError::busy("PDF engine is busy"));
         }
-        let (path, _) = self.wait_file_done(operation)?;
+        // Once the operation is dispatched the lock must stay held until the
+        // engine reaches a terminal state. On success that is the recorded
+        // stamp below; on failure the outcome is unknown and the lock moves
+        // into the session, which releases it only when the engine is joined.
+        let (path, _) = match self.wait_file_done(operation) {
+            Ok(done) => done,
+            Err(error) => {
+                self.retain_save_lock(saving);
+                return Err(error);
+            }
+        };
         {
             let mut state = self.lock_state()?;
             state.saved_to(path.clone());
         }
+        drop(saving);
         Ok(OutputResult {
             bytes: file_size(&path),
             output: path,

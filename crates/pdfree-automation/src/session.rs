@@ -114,6 +114,10 @@ pub(crate) struct SessionInner {
     pub operation: AtomicU64,
     pub search: AtomicU64,
     pub timeout: Duration,
+    /// A save lock whose operation ended without a known outcome. Fields drop
+    /// in declaration order, so this is released only after the engine above
+    /// has joined its coordinator: no write can still land once it is gone.
+    pub retained_save_lock: Mutex<Option<crate::save_lock::SaveLock>>,
 }
 
 #[derive(Clone)]
@@ -218,6 +222,7 @@ impl AutomationSession {
                 operation: AtomicU64::new(1),
                 search: AtomicU64::new(1),
                 timeout: options.timeout,
+                retained_save_lock: Mutex::new(None),
             }),
         })
     }
@@ -289,6 +294,24 @@ impl AutomationSession {
             error.message
         );
         error
+    }
+
+    /// Whether an operation has ended without a known outcome. Callers use it
+    /// rather than error codes, because timeout, disconnect and recovery
+    /// failures all poison the session but keep their own codes.
+    pub fn is_outcome_unknown(&self) -> bool {
+        self.inner.outcome_unknown.load(Ordering::Acquire)
+    }
+
+    /// Keep a save lock until the session ends. A save whose outcome is
+    /// unknown can still be published by the engine after the wait fails;
+    /// releasing the lock then would let another process pass its file check
+    /// before that write lands and have its own write erased by it. The lock
+    /// outlives the engine because of the field order in `SessionInner`.
+    pub(crate) fn retain_save_lock(&self, lock: crate::save_lock::SaveLock) {
+        if let Ok(mut retained) = self.inner.retained_save_lock.lock() {
+            *retained = Some(lock);
+        }
     }
 
     pub(crate) fn next_operation(&self) -> u64 {
