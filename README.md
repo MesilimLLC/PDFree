@@ -2,7 +2,7 @@
 
 <img src="assets/pdfree-logo.svg" alt="PDFree logo" width="96" height="96">
 
-An offline PDF viewer, form editor, and annotation prototype for Windows 11 x64 and Linux x86-64, built with Rust, Slint, and MuPDF. Linux packages target Ubuntu 24.04 LTS and Debian 13. The app opens real PDFs with a virtualized continuous viewport, asynchronous clipped rendering, page navigation, and zoom/fit controls.
+An offline PDF viewer, form editor, and annotation app for Windows 11 x64 and Linux x86-64, built with Rust, Slint, and MuPDF. Linux packages target Ubuntu 24.04 LTS and Debian 13. The app opens real PDFs with a virtualized continuous viewport, asynchronous clipped rendering, page navigation, and zoom/fit controls.
 
 ## Build and run
 
@@ -37,13 +37,13 @@ Download the matching `PDFree-<version>-linux-ubuntu24.04-x86_64.deb` or `PDFree
 
 ## Releasing
 
-Bump the workspace version in `Cargo.toml`, then push a matching tag (for example `v0.1.0`). The release workflow in [.github/workflows/release.yml](.github/workflows/release.yml) runs the checks, builds the portable Windows x64 zip and Ubuntu/Debian x86-64 `.deb` packages, attests their provenance, and publishes the packages with SHA-256 checksums. A manual run produces downloadable build artifacts without publishing.
+Bump `[workspace.package].version` in `Cargo.toml`, refresh `Cargo.lock` with `cargo update --workspace --offline`, then push a matching tag (for example `v0.2.0`). The release workflow in [.github/workflows/release.yml](.github/workflows/release.yml) runs the checks, builds the Windows x64 installer, portable Windows x64 zip, and Ubuntu 24.04 / Debian 13 x86-64 `.deb` packages, attests their provenance, and publishes the packages with SHA-256 checksums. A manual run produces downloadable build artifacts without publishing.
 
 ## Controls
 
-Open PDF or Ctrl+O opens the native picker; you can also drop one PDF into the window. Ctrl+W closes the document without quitting. Ctrl+K or the **Commands** launcher opens the Command Deck for actions, page numbers, current Find matches, and optional recent files. Use the scrollbars or wheel to browse, or open the status-bar page picker and enter a page number to jump, and use toolbar controls to zoom or fit the page. Ctrl +/− changes zoom, Ctrl+0 fits width, PgUp/PgDn changes page, arrows scroll, and Home/End navigates to the beginning/end. Zoom is limited to 25–400%.
+Open PDF or Ctrl+O opens the native picker; you can also drop one PDF into the window. Ctrl+W closes the document without quitting. Ctrl+K or the **Commands** launcher opens **Commands** for actions, page numbers, current Find matches, and optional recent files. Use the scrollbars or wheel to browse, or open the status-bar page picker and enter a page number to jump, and use toolbar controls to zoom or fit the page. Ctrl +/− changes zoom, Ctrl+0 fits width, PgUp/PgDn changes page, arrows scroll, and Home/End navigates to the beginning/end. Zoom is limited to 25–400%.
 
-Choose **Read page text** from More or the Command Deck to read the current page’s text in a read-only field. It works with the PDF’s existing text layer and respects copy restrictions; it does not OCR image-only pages. In Pages, Bookmarks, and More, use Up/Down or Home/End to move and Enter to activate.
+Choose **Read page text** from More or **Commands** to read the current page’s text in a read-only field. It works with the PDF’s existing text layer and respects copy restrictions; it does not OCR image-only pages. In Pages, Bookmarks, and More, use Up/Down or Home/End to move and Enter to activate.
 
 Encrypted PDFs show a masked password form with retry and cancel. Ctrl+F or Find opens case-insensitive search; Enter/Next and Previous move between highlighted matches. Pages toggles lazy thumbnails; click one to jump. Use Bookmarks to navigate document outlines. Click an internal link to jump to its destination, or a web link to open the default browser. The view picker offers Continuous, Single page, and Facing pages (1–2, 3–4). Drag across text and page boundaries, then press Ctrl+C or Copy selection. Drag near the viewport edge to scroll. Selection is limited to 16 pages, with page boundaries copied as blank lines; highlighting remains single-page. Copy restrictions are respected. Ctrl+P or Print sends the edited PDF to the platform printer. Linux uses a private temporary folder, removes encryption only from the print copy after checking print permission, and deletes that copy after CUPS accepts or rejects the job. Image-only pages have no selectable text; form detection uses OCR without adding a searchable text layer. Passwords, queries, and copied text are not written to traces. Recent files are off by default; More lets you opt in, clear the local list, or turn it off and remove the saved paths.
 
@@ -51,7 +51,7 @@ Encrypted PDFs show a masked password form with retry and cancel. Ctrl+F or Find
 
 Double-click the document filename in the header to rename the actual file in its current folder. Enter also saves the current highlights and notes and clears the Unsaved badge; undo/redo stays available. Confirming the current filename saves edits without moving the file. Escape cancels, and a missing `.pdf` extension is added. A conflict with another file or an invalid platform filename leaves the editor and your edits available.
 
-Select text and choose Highlight, or choose Add note and click a page. The split Options control beside Highlight opens color and opacity choices at every window width. Click a saved note to edit or delete it. Annotations lists notes and highlights on the current page; existing highlights offer yellow, green, blue, or pink and Delete. Locked annotations and truncated note previews are read-only.
+Select text and choose Highlight, or choose Add note and click a page. The split Options control beside Highlight opens color swatches and a 4-step **Strength** slider (25%, 40%, 60%, 100%, with the percentage shown in its tooltip) at every window width. Click a saved note to edit or delete it. **Notes & highlights** lists notes and highlights on the current page; existing highlights offer yellow, green, blue, or pink and Delete. Locked annotations and truncated note previews are read-only.
 
 Ctrl+S or Save commits the current PDF in place. Ctrl+Shift+S or Save As copy creates and opens a new file; existing targets are rejected. Opening another PDF or closing with unsaved changes offers Save, Discard, or Cancel. Filename changes also save current changes.
 
@@ -86,16 +86,6 @@ Native editing, direct save, and page-tool checks: [page tools validation](bench
 
 Bookmarks, links, reading modes, cross-page selection and interactive merging: [navigation validation](benchmarks/results/navigation.md).
 
-## Known limits
-
-The application raster cache is bounded at 128 MiB. MuPDF 0.8.0 fixes its native-store threshold at 256 MiB; the planned 64 MiB target remains unmet. Native allocations, Slint images, GPU resources, and live document/display-list objects are additional memory. Cancellation drops queued/stale work; active native calls finish. Malicious native inputs are not isolated in a separate process.
-
-Search is capped at 10,000 matches and 512 UTF-8 bytes per query. Selectable text is capped at 100,000 characters per page, retained for at most 16 selected/nearby pages. Thumbnails retain at most 32 nearby rows. Existing text/image content editing, redaction, and AI are not implemented. Annotation editing supports Text notes and Highlight annotations; other annotation types are preserved in the current document but have no editor. See the feature matrix for platform-specific status and remaining qualification.
-
-## License
-
-PDFree source: AGPL-3.0-only. MuPDF and mupdf-rs are AGPL licensed; Slint and other dependencies retain their own licenses. See LICENSE and THIRD_PARTY_NOTICES.md. Source is hosted at https://github.com/tonythethompson/PDFree, where CI runs Windows and Linux format, Clippy, and workspace checks on pushes and pull requests.
-
 ## Forms and signatures
 
 Click the **Form** button to open the form panel. If the current page has no fields, detection runs automatically. Click any field on the page and type directly into it; checkboxes toggle with a click, and Tab and Shift+Tab move between fields across pages. Leaving a text field commits one undoable edit. Linked widgets share their field value. Save and Save As retain encryption and verify reopened values, properties, and normal appearances.
@@ -106,6 +96,24 @@ The panel's **Field tools** draw fields, move or resize selected rectangles, dup
 
 Visual signatures support typing in one of six bundled script fonts (Caveat by default), drawing with Clear, Undo and Redo, or importing PNG/JPEG images. Marks are ordinary visible PDF appearances. They do not certify identity. Images and strokes are session-local unless embedded in the saved PDF; PDFree does not retain a reusable signature library.
 
-Certificate signing is separate. Draw an unsigned Digital signature field, save and review edits, then choose a local PKCS#12 certificate and a new output filename. PDFree imports keys without persistence, keeps passwords only for the session, appends a signed revision, verifies integrity, and opens the output read-only. Windows uses its native cryptography provider; Linux uses OpenSSL. Both paths support one signer per output. Certificate trust, revocation, timestamps, and external signing services are not evaluated.
+Certificate signing is separate. Draw an unsigned Digital signature field, save and review edits, then choose a local PKCS#12 certificate and a new output filename. PDFree imports keys without persistence, keeps passwords only for the session, appends a signed revision, verifies integrity, and opens the output read-only. Signed digital signature fields expose **Signature details…** to inspect signature integrity and signer statements, and **Export certificate…** to save the embedded certificate. Windows uses its native cryptography provider; Linux uses OpenSSL. Both paths support one signer per output. Certificate trust, revocation, timestamps, and external signing services are not evaluated.
 
 Read [forms architecture and validation](docs/forms.md) for limits and reproducible qualification commands.
+
+## Workspace
+
+- `crates/viewer-core` — pure-Rust geometry, cache, and text types.
+- `crates/pdf-engine` — native MuPDF coordinator and asynchronous display-list rasterization.
+- `crates/pdfree` — Slint desktop GUI application.
+- `crates/pdfree-protocol` — versioned wire contracts, error codes, and JSON Schema generation.
+- `crates/pdfree-automation` — blocking transactional automation facade over `pdf-engine` (sessions, queries, edits, form detection, signing, and shared print primitives).
+
+## Known limits
+
+The application raster cache is bounded at 128 MiB. MuPDF 0.8.0 fixes its native-store threshold at 256 MiB; the planned 64 MiB target remains unmet. Native allocations, Slint images, GPU resources, and live document/display-list objects are additional memory. Cancellation drops queued/stale work; active native calls finish. Malicious native inputs are not isolated in a separate process.
+
+Search is capped at 10,000 matches and 512 UTF-8 bytes per query. Selectable text is capped at 100,000 characters per page, retained for at most 16 selected/nearby pages. Thumbnails retain at most 32 nearby rows. Existing text/image content editing, redaction, and AI are not implemented. Annotation editing supports Text notes and Highlight annotations; other annotation types are preserved in the current document but have no editor. See the feature matrix for platform-specific status and remaining qualification.
+
+## License
+
+PDFree source: AGPL-3.0-only. MuPDF and mupdf-rs are AGPL licensed; Slint and other dependencies retain their own licenses. See LICENSE and THIRD_PARTY_NOTICES.md. Source is hosted at https://github.com/MesilimLLC/PDFree, where CI runs Windows and Linux format, Clippy, and workspace checks on pushes and pull requests.
