@@ -42,7 +42,7 @@ Statuses describe application behavior, not everything MuPDF could support.
 | Digital signatures | Implemented, experimental | Local PKCS#12, incremental new output, SHA-256 integrity verification and read-only reopen; Windows and Linux, one signer, trust not evaluated |
 | Agent wire protocol | Implemented, experimental | Versioned DTOs, fixed error-code inventory, operation batches, JSON Schema generation; 1-based pages; library only |
 | Automation sessions and queries | Implemented, experimental | Blocking library facade; password-aware open; text, search, outlines, links, annotations, forms, page raster; cancellation and timeout semantics |
-| Automation mutations and outputs | Implemented, experimental | Atomic validated batches with undo/redo; save, save-as, rename, extract, split; staged publication that never overwrites |
+| Automation mutations and outputs | Implemented, experimental | Atomic validated batches with undo/redo; save (in place), rename, save-as, extract, split; staged publication; save-as, extract, and split never overwrite |
 | Automation form detection | Implemented, experimental | OCR language threading, preview/install modes, mid-flight cancellation; same offline qualification limits as GUI detection |
 | Automation signing and verification | Implemented, experimental | Incremental signing of one unsigned field; encrypted-document verification through coordinator inspection; certificate claims reported without secret material |
 | Automation printing | Implemented, experimental | Shared primitives with the GUI; Windows copy retained for spooler, Linux private copy removed after CUPS resolution |
