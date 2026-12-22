@@ -38,12 +38,7 @@ impl AutomationSession {
         language: &str,
         output: &Path,
     ) -> Result<DetectFormsResult, AutoError> {
-        if !PACKAGED_OCR_LANGUAGES.contains(&language) {
-            return Err(AutoError::invalid_input(format!(
-                "OCR language {language:?} is not packaged; use one of: {}",
-                PACKAGED_OCR_LANGUAGES.join(", ")
-            )));
-        }
+        validate_ocr_language(language)?;
         crate::validate_new_output(output, "pdf")?;
         let _request = self.lock_request()?;
         self.ensure_active()?;
@@ -216,6 +211,7 @@ impl AutomationSession {
             review_pages: review_pages_external,
             processed_pages: external_scope.iter().map(|page| *page as u32).collect(),
             cached_pages: cached_pages as u32,
+            language: language.to_owned(),
             cancelled: false,
             output: path,
         })

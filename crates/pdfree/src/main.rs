@@ -200,7 +200,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let state = Rc::new(RefCell::new(app::State::new_with_detection_cache(
         trace.clone(),
         benchmark,
-        settings::detection_cache_dir(),
+        pdfree_automation::detection_cache_dir(),
     )));
     sync_motion(&ui, &trace, true);
     // Winit emits one event per path. Collect the drop batch before opening

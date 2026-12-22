@@ -128,38 +128,6 @@ fn linux_home_dir(
         })
 }
 
-/// Folder for cached detection page results. It is separate from settings so
-/// the app can remove the whole cache without touching preferences. No page
-/// pixels or full-page OCR text are stored; field names, labels, options and
-/// boxes are. The engine creates the folder on the first write, and a missing
-/// folder keeps detection in memory only.
-fn detection_cache_dir_from(
-    local_app_data: Option<PathBuf>,
-    xdg_cache_home: Option<PathBuf>,
-    home: Option<PathBuf>,
-) -> Option<PathBuf> {
-    local_app_data
-        .filter(|path| path.is_absolute())
-        .or_else(|| xdg_cache_home.filter(|path| path.is_absolute()))
-        .or_else(|| {
-            home.map(|path| path.join(".cache"))
-                .filter(|path| path.is_absolute())
-        })
-        .map(detection_cache_path)
-}
-
-pub(crate) fn detection_cache_dir() -> Option<PathBuf> {
-    #[cfg(windows)]
-    let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-    #[cfg(not(windows))]
-    let local_app_data = None;
-    detection_cache_dir_from(
-        local_app_data,
-        std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from),
-        std::env::var_os("HOME").map(PathBuf::from),
-    )
-}
-
 /// Detection results written by builds that used the `PDFree` folder name on
 /// every platform. Off Windows the folder is now lowercase `pdfree`, so the
 /// old files would sit in `~/.cache/PDFree` forever and "clear cache" could
@@ -180,7 +148,9 @@ pub(crate) fn remove_legacy_detection_cache() {
         if let Some(dir) = base.map(|base| base.join("PDFree").join("detection-cache")) {
             // Case-insensitive filesystems resolve both spellings to the
             // active cache, so only a distinct legacy directory may go.
-            if detection_cache_dir().is_some_and(|active| same_directory(&dir, &active)) {
+            if pdfree_automation::detection_cache_dir()
+                .is_some_and(|active| same_directory(&dir, &active))
+            {
                 return;
             }
             let _ = std::fs::remove_dir_all(dir);
@@ -207,10 +177,6 @@ fn same_directory(a: &std::path::Path, b: &std::path::Path) -> bool {
             _ => false,
         }
     }
-}
-
-fn detection_cache_path(base: PathBuf) -> PathBuf {
-    app_dir(base).join("detection-cache")
 }
 
 pub fn load() -> UiSettings {
@@ -478,40 +444,6 @@ mod tests {
             Some(PathBuf::from("/home/test/.config"))
         );
         assert_eq!(linux_home_dir(None, None, ".config"), None);
-    }
-
-    #[test]
-    fn detection_cache_requires_a_private_root() {
-        let root = std::env::current_dir().unwrap();
-        let xdg = root.join("xdg-cache");
-        let home = root.join("home");
-        let folder = if cfg!(windows) { "PDFree" } else { "pdfree" };
-        assert_eq!(detection_cache_dir_from(None, None, None), None);
-        assert_eq!(
-            detection_cache_dir_from(
-                Some(PathBuf::from("relative")),
-                Some(PathBuf::from("relative")),
-                Some(PathBuf::from("relative")),
-            ),
-            None
-        );
-        assert_eq!(
-            detection_cache_dir_from(None, Some(xdg.clone()), Some(home.clone())),
-            Some(xdg.join(folder).join("detection-cache"))
-        );
-        assert_eq!(
-            detection_cache_dir_from(None, None, Some(home.clone())),
-            Some(home.join(".cache").join(folder).join("detection-cache"))
-        );
-        let local = root.join("local");
-        assert_eq!(
-            detection_cache_dir_from(Some(local.clone()), Some(xdg), Some(home.clone())),
-            Some(local.join(folder).join("detection-cache"))
-        );
-        assert_eq!(
-            detection_cache_dir_from(Some(PathBuf::from("relative")), None, Some(home.clone())),
-            Some(home.join(".cache").join(folder).join("detection-cache"))
-        );
     }
 
     #[cfg(windows)]
