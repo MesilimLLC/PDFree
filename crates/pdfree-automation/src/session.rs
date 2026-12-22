@@ -681,13 +681,7 @@ mod tests {
     #[test]
     fn a_missing_baseline_fails_closed_instead_of_retiring_the_stale_check() {
         let session = open_session();
-        session
-            .inner
-            .state
-            .lock()
-            .unwrap()
-            .on_disk
-            .take();
+        session.inner.state.lock().unwrap().on_disk.take();
         let error = session.save().unwrap_err();
         assert_eq!(error.code(), "stale_revision");
         assert!(error.message.contains("cannot be determined"));

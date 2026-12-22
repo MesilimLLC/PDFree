@@ -194,7 +194,10 @@ mod tests {
         let name = path.file_name().unwrap().to_string_lossy();
         assert!(name.len() <= 200, "{name} is {} bytes", name.len());
         assert!(name.starts_with(".pdfree-savelock-h-"));
-        assert_eq!(path, lock_path(std::path::Path::new("/tmp").join(&long).as_path()));
+        assert_eq!(
+            path,
+            lock_path(std::path::Path::new("/tmp").join(&long).as_path())
+        );
         // Short names keep the readable form, and the two forms differ.
         let short = lock_path(std::path::Path::new("/tmp/a.pdf"));
         assert_eq!(
