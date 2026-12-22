@@ -147,11 +147,15 @@ impl TempDir {
         target
     }
 
-    /// Every file name currently in the directory, sorted.
+    /// Every file name currently in the directory, sorted. Save-lock
+    /// sidecars are an automation implementation detail — on Unix they stay
+    /// beside the document by design — so assertions about user-visible
+    /// output never list them.
     pub fn names(&self) -> Vec<String> {
         let mut names: Vec<_> = std::fs::read_dir(&self.0)
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| !name.starts_with(".pdfree-savelock-"))
             .collect();
         names.sort();
         names
