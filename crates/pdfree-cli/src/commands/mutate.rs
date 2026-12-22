@@ -61,17 +61,28 @@ pub fn edit(args: EditArgs) -> Outcome {
                     },
                 })
             }
-            Err(error) => Err(edited_but_not_saved(mutation, error)),
+            Err(error) => Err(edited_but_not_saved(
+                mutation,
+                error,
+                session.is_outcome_unknown(),
+            )),
         }
     })
 }
 
 /// The edit worked in memory and writing it failed. The caller can fix the
-/// output and run the command again, except after a timeout: then the file may
-/// have been written, and a second in-place edit would apply twice.
-fn edited_but_not_saved(mut mutation: MutationResult, error: AutoError) -> Failure {
+/// output and run the command again, except when the write's outcome is
+/// unknown — after a timeout, a disconnect, or a recovery failure — because
+/// then the file may have been written, and a second in-place edit would
+/// apply twice. The session tracks that state itself; keying on the timeout
+/// error code alone would miss the other ways it happens.
+fn edited_but_not_saved(
+    mut mutation: MutationResult,
+    error: AutoError,
+    outcome_unknown: bool,
+) -> Failure {
     let mut diagnostics = std::mem::take(&mut mutation.diagnostics);
-    diagnostics.push(if error.code == pdfree_protocol::ERR_TIMEOUT {
+    diagnostics.push(if outcome_unknown {
         Diagnostic::warning(
             "mutation_applied_output_unknown",
             "The operations were applied in memory, but the result may or may not have been saved. Check the file before running this again.",
@@ -174,6 +185,7 @@ mod tests {
                 diagnostics: vec![Diagnostic::warning("not_secure_redaction", "careful")],
             },
             AutoError::output_exists("output already exists"),
+            false,
         );
         assert_eq!(failure.error.code, "output_exists");
         let codes: Vec<_> = failure
@@ -191,7 +203,7 @@ mod tests {
     }
 
     #[test]
-    fn a_save_that_timed_out_is_not_called_unsaved() {
+    fn a_save_whose_outcome_is_unknown_is_not_called_unsaved() {
         let failure = edited_but_not_saved(
             MutationResult {
                 revision: 1,
@@ -204,10 +216,35 @@ mod tests {
                 diagnostics: Vec::new(),
             },
             AutoError::timeout("timed out"),
+            true,
         );
         assert_eq!(
             failure.diagnostics[0].code,
             "mutation_applied_output_unknown"
+        );
+    }
+
+    #[test]
+    fn a_timeout_with_a_known_outcome_is_called_unsaved() {
+        // The error code alone does not decide: a timeout before anything was
+        // dispatched is a known outcome, so the session reports it clear.
+        let failure = edited_but_not_saved(
+            MutationResult {
+                revision: 1,
+                dirty: true,
+                can_undo: true,
+                can_redo: false,
+                focus_page: None,
+                changed_pages: Vec::new(),
+                operation_count: 1,
+                diagnostics: Vec::new(),
+            },
+            AutoError::timeout("timed out"),
+            false,
+        );
+        assert_eq!(
+            failure.diagnostics[0].code,
+            "mutation_applied_output_failed"
         );
     }
 }

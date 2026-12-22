@@ -197,6 +197,15 @@ If the edit worked but saving failed, `ok` is false, `result.partial` describes
 the edit, and a `mutation_applied_output_failed` warning is included. The edit
 existed only in memory. Fix the problem with the output and run it again.
 
+The exception is a warning named `mutation_applied_output_unknown`. A timeout,
+a disconnect or a recovery failure can end the command without saying whether
+the file was written: the save may still finish after the wait is abandoned.
+Never run the same command again without checking first — an in-place edit
+applied twice is not a no-op, so read the file (for example with `forms` or
+`annotations`) and only retry if the change is absent. The same caution
+applies to `save-as`, `rename`, `sign` and `detect-forms --confirm` when they
+fail with `timeout`: the output may exist and be complete.
+
 ### `pdfree-cli save-as <PDF> --output PDF`
 
 Writes a copy.
