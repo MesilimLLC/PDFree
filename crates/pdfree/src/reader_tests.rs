@@ -5677,13 +5677,253 @@ fn sign_gate_holds_for_other_fields_and_cancel_releases_it() {
         "{}",
         ui.get_digital_target()
     );
+    // A note over the limit is refused in the dialog's own status line, and
+    // the form panel's status is left alone.
+    let panel_status = ui.get_form_status();
+    ui.set_digital_reason("x".repeat(201).into());
+    state.action(&ui, "form-digital-apply");
+    assert!(ui.get_digital_visible());
+    assert_eq!(ui.get_digital_status(), "");
+    assert_eq!(ui.get_form_status(), panel_status);
+    assert!(ui.get_digital_over_limit());
+    ui.set_digital_reason("first\nsecond".into());
+    state.action(&ui, "form-digital-apply");
+    assert!(ui.get_digital_visible());
+    assert_eq!(
+        ui.get_digital_status(),
+        "Reason cannot contain control characters."
+    );
+    assert_eq!(ui.get_form_status(), panel_status);
     state.action(&ui, "form-digital-cancel");
+    assert_eq!(ui.get_digital_status(), "");
     assert!(!ui.get_digital_visible());
     assert!(!ui.get_digital_signing());
 
     drop(state);
     drop(ui);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn signing_dialog_limit_disables_submit_and_matches_validation() {
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window: MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer),
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = new_window().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1440., 900.));
+    ui.show().unwrap();
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let captured = actions.clone();
+    ui.on_action(move |name| captured.borrow_mut().push(name.to_string()));
+    ui.set_digital_target("Output: signed.pdf".into());
+    ui.set_digital_visible(true);
+    slint::platform::update_timers_and_animations();
+    let submit_enabled = || {
+        ElementHandle::find_by_accessible_label(&ui, ui.get_form_text().sign_apply.as_str())
+            .next()
+            .unwrap()
+            .accessible_enabled()
+    };
+    ui.set_digital_reason("x".repeat(200).into());
+    assert_eq!(submit_enabled(), Some(true));
+    ui.set_digital_reason("x".repeat(201).into());
+    assert_eq!(submit_enabled(), Some(false));
+    assert_eq!(
+        ui.get_digital_limit_note(),
+        "Reason exceeds the 200-character limit by 1."
+    );
+    crate::capture::snapshot(&ui, "signing-dialog-en-limit").unwrap();
+    press_key(&ui, "p".into());
+    assert_eq!(ui.get_digital_password(), "p");
+    press_key(&ui, Key::Return.into());
+    assert!(
+        actions.borrow().is_empty(),
+        "Enter in the password must not submit an over-limit form"
+    );
+    for _ in 0..4 {
+        press_key(&ui, Key::Tab.into());
+    }
+    press_key(&ui, Key::Tab.into());
+    press_key(&ui, "q".into());
+    assert_eq!(
+        ui.get_digital_password(),
+        "pq",
+        "Tab from Cancel must skip disabled Sign PDF"
+    );
+    press_key(&ui, Key::Backtab.into());
+    press_key(&ui, Key::Return.into());
+    assert_eq!(actions.borrow().as_slice(), ["form-digital-cancel"]);
+
+    ui.set_digital_reason(format!(" {} ", "x".repeat(200)).into());
+    assert_eq!(
+        submit_enabled(),
+        Some(true),
+        "the validator trims surrounding whitespace"
+    );
+    ui.set_form_locale(1);
+    crate::i18n::apply(&ui, viewer_core::Locale::EsEs);
+    ui.set_digital_reason("".into());
+    ui.set_digital_location("e\u{301}".repeat(101).into());
+    assert_eq!(submit_enabled(), Some(false));
+    assert_eq!(
+        ui.get_digital_limit_note(),
+        "La ubicación supera el límite de 200 caracteres en 2."
+    );
+    ui.set_digital_location("".into());
+    ui.set_digital_contact("x".repeat(203).into());
+    assert_eq!(submit_enabled(), Some(false));
+    assert_eq!(
+        ui.get_digital_limit_note(),
+        "El contacto supera el límite de 200 caracteres en 3."
+    );
+    ui.set_digital_contact("qa@example.com".into());
+    assert_eq!(submit_enabled(), Some(true));
+    ui.set_digital_reason(
+        "Confirmo que he revisado y aprobado el contenido de este documento en la fecha indicada."
+            .into(),
+    );
+    ui.set_digital_location("Madrid, España".into());
+    crate::capture::snapshot(&ui, "signing-dialog-es-filled").unwrap();
+    ui.window().set_size(slint::LogicalSize::new(680., 480.));
+    slint::platform::update_timers_and_animations();
+    let _ = ui.window().take_snapshot().unwrap();
+    // From Cancel, wrap through the enabled submit button and into the editors.
+    for _ in 0..5 {
+        press_key(&ui, Key::Tab.into());
+    }
+    let contact = ElementHandle::find_by_accessible_label(&ui, "Contacto (opcional)")
+        .next()
+        .unwrap();
+    let trust = ElementHandle::find_by_accessible_label(&ui, ui.get_form_text().sign_note.as_str())
+        .next()
+        .unwrap();
+    assert!(contact.absolute_position().y + contact.size().height <= trust.absolute_position().y);
+    crate::capture::snapshot(&ui, "signing-dialog-es-small").unwrap();
+    press_key(&ui, Key::Escape.into());
+    assert_eq!(
+        actions.borrow().last().map(String::as_str),
+        Some("form-digital-cancel")
+    );
+}
+
+#[test]
+fn signing_dialog_note_fields_stay_on_one_line() {
+    let clipboard = Rc::new(RefCell::new(String::new()));
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window: MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer),
+        clipboard: clipboard.clone(),
+    }))
+    .unwrap();
+    let ui = new_window().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1440., 900.));
+    ui.show().unwrap();
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let captured = actions.clone();
+    ui.on_action(move |name| captured.borrow_mut().push(name.to_string()));
+    ui.set_digital_visible(true);
+    slint::platform::update_timers_and_animations();
+    let paste = |text: &str| {
+        *clipboard.borrow_mut() = text.into();
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Control.into(),
+        });
+        press_key(&ui, "v".into());
+        ui.window().dispatch_event(WindowEvent::KeyReleased {
+            text: Key::Control.into(),
+        });
+    };
+    let values: [fn(&AppWindow) -> slint::SharedString; 3] = [
+        AppWindow::get_digital_reason,
+        AppWindow::get_digital_location,
+        AppWindow::get_digital_contact,
+    ];
+    for value in values {
+        // Tab moves from the password through each note field in turn.
+        press_key(&ui, Key::Tab.into());
+        paste("Madrid\r\nEspaña\tUE\n");
+        assert_eq!(value(&ui), "Madrid España UE ");
+        press_key(&ui, Key::Return.into());
+        assert_eq!(value(&ui), "Madrid España UE ", "Enter adds no line break");
+        press_key(&ui, "!".into());
+        assert_eq!(
+            value(&ui),
+            "Madrid España UE !",
+            "typing carries on at the end"
+        );
+    }
+    assert!(
+        actions.borrow().is_empty(),
+        "Enter in a note field does not sign"
+    );
+    let details = pdf_engine::SigningDetails {
+        reason: ui.get_digital_reason().to_string(),
+        location: ui.get_digital_location().to_string(),
+        contact: ui.get_digital_contact().to_string(),
+    };
+    assert_eq!(details.validate(), Ok(()));
+}
+
+#[test]
+fn signing_dialog_details_height_grows_with_rows_and_stays_in_view() {
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window: MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer),
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = new_window().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1440., 900.));
+    ui.show().unwrap();
+    ui.set_signature_details_can_export(true);
+    ui.set_signature_details_visible(true);
+    let set_rows = |count| {
+        let rows = (0..count)
+            .map(|index| crate::SignatureDetailRow {
+                label: if index == 0 {
+                    "Signed (as the signer states)".into()
+                } else {
+                    "Certificate subject".into()
+                },
+                value: "2026-12-18 09:14:52 +00:00".into(),
+            })
+            .collect::<Vec<_>>();
+        ui.set_signature_detail_rows(slint::ModelRc::new(slint::VecModel::from(rows)));
+    };
+    set_rows(1);
+    let title = ElementHandle::find_by_accessible_label(&ui, "Signature details")
+        .next()
+        .unwrap();
+    let export = ElementHandle::find_by_accessible_label(&ui, "Export certificate…")
+        .next()
+        .unwrap();
+    let height =
+        || export.absolute_position().y + export.size().height - title.absolute_position().y;
+    let short = height();
+    crate::capture::snapshot(&ui, "signature-details-en-short").unwrap();
+    set_rows(8);
+    let _ = ui.window().take_snapshot().unwrap();
+    assert!(
+        height() > short + 50.,
+        "more rows should grow the dialog: {} vs {short}",
+        height()
+    );
+    ui.set_form_locale(1);
+    crate::i18n::apply(&ui, viewer_core::Locale::EsEs);
+    let rows = vec![crate::SignatureDetailRow {
+        label: "Firmado (según declara el firmante)".into(),
+        value: "2026-12-18 09:14:52 +00:00".into(),
+    }];
+    ui.set_signature_detail_rows(slint::ModelRc::new(slint::VecModel::from(rows)));
+    ui.set_signature_details_message("No se pudo exportar el certificado: acceso denegado".into());
+    ui.set_signature_details_error(true);
+    crate::capture::snapshot(&ui, "signature-details-es-export-error").unwrap();
+    set_rows(35);
+    ui.window().set_size(slint::LogicalSize::new(680., 480.));
+    slint::platform::update_timers_and_animations();
+    let _ = ui.window().take_snapshot().unwrap();
+    assert!(title.absolute_position().y >= 0.);
+    assert!(export.absolute_position().y + export.size().height < 480.);
 }
 
 #[test]
@@ -10797,13 +11037,20 @@ fn selecting_a_browser_row_cancels_waiting_review_next() {
 #[test]
 fn ordinary_next_field_skips_a_failed_form_page() {
     let (_window, ui, state) = browser_review_form_on_three_pages();
-    state.borrow_mut().form_refresh(&ui, &[0, 2]);
-    wait(&mut state.borrow_mut(), &ui, |s, _| {
-        s.forms.records.contains_key(&0)
-            && !s.forms.records.contains_key(&1)
-            && s.forms.records.contains_key(&2)
+    // Finish every page read before simulating the failure: the app rightly
+    // lets a successful read clear an earlier one, so a read of page 1 still in
+    // progress would undo it. The engine counts review fields one page per
+    // turn, so its answer arrives after the page reads queued ahead of it.
+    load_three_review_pages(&ui, &state);
+    ui.set_form_review_count(0);
+    let (document, revision) = {
+        let state = state.borrow();
+        (state.document.document, state.editor.revision)
+    };
+    state.borrow().engine.review_count(document, revision);
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_form_review_count() == 3
     });
-    let document = state.borrow().document.document;
     assert!(!state.borrow_mut().form_event(
         &ui,
         &Event::ReaderError {
@@ -10813,6 +11060,13 @@ fn ordinary_next_field_skips_a_failed_form_page() {
             message: "Could not read the page.".into(),
         }
     ));
+    // Drop the page's loaded fields; the failed mark keeps it unrequested.
+    state.borrow_mut().form_refresh(&ui, &[0, 2]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        s.forms.records.contains_key(&0)
+            && !s.forms.records.contains_key(&1)
+            && s.forms.records.contains_key(&2)
+    });
     assert!(
         state.borrow().forms.failed_pages.contains(&1),
         "the failed page is still recorded so navigation skips it"
@@ -11847,5 +12101,42 @@ fn late_successful_forms_response_clears_failed_page_state() {
             .get(&page)
             .is_some_and(|fields| !fields.is_empty()),
         "the successful response must populate the page records"
+    );
+}
+
+#[test]
+fn signature_dialogs_localize_the_certificate_note_and_word_the_overage() {
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window: MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer),
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    // new_window wires the count and overage-format callbacks the note depends on.
+    let ui = new_window().unwrap();
+    let mut state = State::new(Trace::new(Instant::now(), None).unwrap(), false);
+
+    // The built-in copy, shown before settings are applied, counts one cleanly.
+    ui.set_digital_reason("x".repeat(201).into());
+    assert_eq!(
+        ui.get_digital_limit_note(),
+        "Reason exceeds the 200-character limit by 1."
+    );
+
+    ui.set_form_locale(1);
+    let event = pdf_engine::Event::SignatureInspected {
+        document: state.document.document,
+        operation: state.editor.operation,
+        integrity: pdf_engine::SignatureIntegrity {
+            signer: "Signer".into(),
+            integrity_verified: true,
+            certificate_trust_evaluated: false,
+            details: pdf_engine::SignatureDetails::default(),
+        },
+    };
+    assert!(state.form_event(&ui, &event));
+    assert!(ui.get_signature_details_visible());
+    assert_eq!(
+        ui.get_signature_details_message(),
+        "La firma coincide con este archivo, pero no se pudo leer su certificado para mostrarlo."
     );
 }
