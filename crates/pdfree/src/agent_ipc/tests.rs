@@ -1,10 +1,10 @@
 use super::{
     actions::{ActionRisk, action_allowed, action_catalog, action_spec},
     auth::{load_or_create_token, token_equals},
-    config::{AgentIpcConfig, prepare, requested_mode, socket_name},
+    config::{AgentIpcConfig, prepare, requested_mode, save_mode, saved_mode, socket_name},
     protocol::{
         FrameDecision, GuiControl, GuiError, IpcMethod, IpcMode, IpcSession, ValidatedRequest,
-        handle_frame, validate_frame,
+        handle_frame, mode_choice, mode_from_choice, validate_frame,
     },
     server::{GuiIpcJob, JobClaim, send_line_within, start},
     state::GuiStateSnapshot,
@@ -240,6 +240,21 @@ fn mode_socket_name_and_token_settings_are_checked() {
     );
     assert_eq!(requested_mode(Some("off"), None, saved).unwrap(), None);
     assert_eq!(requested_mode(None, Some("off"), saved).unwrap(), None);
+
+    let file = std::env::temp_dir().join(format!("pdfree-agent-mode-{}", std::process::id()));
+    for index in 0..4 {
+        let mode = mode_from_choice(index);
+        save_mode(Some(&file), mode).unwrap();
+        assert_eq!(saved_mode(Some(&file)), mode);
+        assert_eq!(mode_choice(mode), index);
+    }
+    for text in ["", "ful", "FULL", "full control"] {
+        std::fs::write(&file, text).unwrap();
+        assert_eq!(saved_mode(Some(&file)), None, "{text}");
+    }
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(saved_mode(Some(&file)), None);
+    assert!(save_mode(None, saved).is_err());
     assert_eq!(
         socket_name(None, Some("a user/x")).unwrap(),
         "pdfree-agent-auserx"

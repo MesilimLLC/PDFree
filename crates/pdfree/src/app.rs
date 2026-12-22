@@ -85,6 +85,8 @@ pub struct State {
     pub(crate) editor: editing::Editor,
     pub(crate) forms: forms::Forms,
     pub(crate) dialog_open: bool,
+    /// Where the agent control choice is saved. Tests leave it out.
+    pub(crate) agent_control_file: Option<PathBuf>,
     deck: Vec<workbench::Command>,
     map_stamp: Option<(i32, i32)>,
 }
@@ -120,6 +122,7 @@ impl State {
             editor: Default::default(),
             forms: Default::default(),
             dialog_open: false,
+            agent_control_file: None,
             deck: Vec::new(),
             map_stamp: None,
         }

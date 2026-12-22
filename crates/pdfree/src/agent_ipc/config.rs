@@ -39,6 +39,21 @@ pub fn requested_mode(
     }
 }
 
+/// The mode the person saved. Anything missing or unrecognized is off.
+pub fn saved_mode(file: Option<&Path>) -> Option<IpcMode> {
+    let text = std::fs::read_to_string(file?).ok()?;
+    parse_mode(text.trim()).ok()
+}
+
+/// Save the mode, or report that it could not be saved.
+pub fn save_mode(file: Option<&Path>, mode: Option<IpcMode>) -> std::io::Result<()> {
+    let file = file.ok_or(std::io::ErrorKind::NotFound)?;
+    if let Some(folder) = file.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    std::fs::write(file, mode.map_or("off", IpcMode::name))
+}
+
 /// Everything the server needs, once a mode was asked for.
 pub fn prepare(
     mode: IpcMode,

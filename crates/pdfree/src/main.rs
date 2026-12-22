@@ -206,14 +206,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             path = Some(PathBuf::from(arg));
         }
     }
-    let loaded_settings = settings::load();
+    // It has a file of its own, so a window saving another setting cannot turn
+    // agent control back on.
+    let agent_control_file = settings::config_dir().map(|folder| folder.join("agent-control"));
     // A wrong mode stops the program before any window appears.
     let ipc_mode = agent_ipc::requested_mode(
         ipc_argument.as_deref(),
         std::env::var_os("PDFREE_AGENT_IPC")
             .map(|mode| mode.to_string_lossy().into_owned())
             .as_deref(),
-        loaded_settings.agent_control,
+        agent_ipc::saved_mode(agent_control_file.as_deref()),
     )?;
     let trace = trace::Trace::new(started, trace_path)?;
     trace.event(
@@ -227,7 +229,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ui = app::new_window()?;
     trace.event("window_created", serde_json::json!({}));
     // Restore remembered sidebar layout and colour scheme before first show.
-    let saved_settings = std::rc::Rc::new(std::cell::RefCell::new(loaded_settings));
+    let saved_settings = std::rc::Rc::new(std::cell::RefCell::new(settings::load()));
     settings::apply(&ui, &saved_settings.borrow());
     let settings_saved_at = std::rc::Rc::new(std::cell::RefCell::new(std::time::Instant::now()));
     let notifier_trace = trace.clone();
@@ -250,6 +252,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         benchmark,
         pdfree_automation::detection_cache_dir(),
     )));
+    state.borrow_mut().agent_control_file = agent_control_file;
+    let agent_ui = ui.as_weak();
+    let agent_state = state.clone();
+    ui.on_agent_control_selected(move |choice| {
+        if let Some(ui) = agent_ui.upgrade() {
+            agent_state.borrow().choose_agent_control(&ui, choice);
+        }
+    });
     sync_motion(&ui, &trace, true);
     // Winit emits one event per path. Collect the drop batch before opening
     // anything so dropping multiple files cannot replace the active document.
@@ -669,13 +679,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         < timer_settings.borrow().recent_paths.len()
                     || timer_settings_at.borrow().elapsed() >= Duration::from_millis(400))
             {
-                settings::save_changes(&current_settings, &timer_settings.borrow());
+                settings::save(&current_settings);
                 *timer_settings.borrow_mut() = current_settings;
                 *timer_settings_at.borrow_mut() = std::time::Instant::now();
             }
             if motion_checked.get().elapsed() >= Duration::from_secs(1) {
                 motion_checked.set(std::time::Instant::now());
                 sync_motion(&ui, &motion_trace, false);
+                timer_state.borrow().show_agent_control(&ui);
             }
             let mut state = timer_state.borrow_mut();
             let batch = std::mem::take(&mut *drops.borrow_mut());
@@ -923,7 +934,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     timer.stop();
     let current_settings = settings::snapshot(&ui);
     if current_settings != *saved_settings.borrow() {
-        settings::save_changes(&current_settings, &saved_settings.borrow());
+        settings::save(&current_settings);
     }
     trace.event("event_loop_finished", serde_json::json!({}));
     Ok(())

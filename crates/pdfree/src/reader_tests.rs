@@ -601,9 +601,14 @@ fn agent_control_setting_is_chosen_from_the_deck() {
     let ui = AppWindow::new().unwrap();
     ui.window().set_size(slint::LogicalSize::new(680., 480.));
     ui.show().unwrap();
-    crate::settings::apply(&ui, &crate::settings::UiSettings::default());
-    assert_eq!(ui.get_agent_control_mode(), 0);
+    let folder = std::env::temp_dir().join(format!("pdfree-agent-choice-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let file = folder.join("agent-control");
+    let saved = || crate::agent_ipc::saved_mode(Some(&file));
+    let full = Some(crate::agent_ipc::IpcMode::Full);
     let mut state = State::new(Trace::new(Instant::now(), None).unwrap(), false);
+    state.agent_control_file = Some(file.clone());
+
     state.action(&ui, "command-deck");
     state.update_deck(&ui, "agent control");
     let action = state.accept_deck(&ui, 0).unwrap();
@@ -611,13 +616,34 @@ fn agent_control_setting_is_chosen_from_the_deck() {
     state.action(&ui, action);
     assert!(ui.get_motion_settings_visible());
     assert_eq!(ui.get_settings_page(), 1);
-    ui.set_agent_control_mode(3);
-    assert_eq!(
-        crate::settings::snapshot(&ui).agent_control,
-        Some(crate::agent_ipc::IpcMode::Full)
-    );
+    assert_eq!(ui.get_agent_control_mode(), 0);
+    state.choose_agent_control(&ui, 3);
+    assert_eq!((saved(), ui.get_agent_control_mode()), (full, 3));
+
+    // Another window turns it off, then on, while this panel is open.
+    crate::agent_ipc::save_mode(Some(&file), None).unwrap();
+    state.show_agent_control(&ui);
+    assert_eq!(ui.get_agent_control_mode(), 0);
+    crate::agent_ipc::save_mode(Some(&file), full).unwrap();
+    state.show_agent_control(&ui);
+    assert_eq!(ui.get_agent_control_mode(), 3);
+    assert!(!ui.get_agent_control_unsaved());
+
+    // A choice that cannot be saved is not shown as if it were.
+    let blocked = file.join("not-a-folder");
+    state.agent_control_file = Some(blocked);
+    state.choose_agent_control(&ui, 2);
+    assert!(ui.get_agent_control_unsaved());
+    assert_eq!(ui.get_agent_control_mode(), 0);
+    assert_eq!(saved(), full);
+    state.agent_control_file = Some(file.clone());
+    state.choose_agent_control(&ui, 0);
+    assert!(!ui.get_agent_control_unsaved());
+    assert_eq!(saved(), None);
+
     press_key(&ui, Key::Escape.into());
     assert!(!ui.get_motion_settings_visible());
+    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 #[test]

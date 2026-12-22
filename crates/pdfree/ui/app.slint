@@ -1426,6 +1426,8 @@ export component AppWindow inherits Window {
     in-out property <int> motion-mode: 0;
     // Off, read, control, full. Takes effect at the next start.
     in-out property <int> agent-control-mode: 0;
+    in-out property <bool> agent-control-unsaved;
+    callback agent-control-selected(int);
     // Which settings the shared panel shows: 0 animations, 1 agent control.
     in-out property <int> settings-page: 0;
     out property <bool> step-motion: !root.reduced-motion && root.motion-mode == 0;
@@ -3277,7 +3279,7 @@ export component AppWindow inherits Window {
             y: self.origin-y + (80px - self.origin-y) * self.arrival;
             opacity: self.arrival;
             width: min(560px, parent.width - 40px);
-            height: min(root.motion-settings-visible ? (root.settings-page == 1 ? 260px : root.reduced-motion ? 230px : 202px) : root.deck-visible ? min(420px, 113px + max(1, root.deck-rows.length) * 36px) : 365px, parent.height - 106px);
+            height: min(root.motion-settings-visible ? (root.settings-page == 1 ? (root.agent-control-unsaved ? 300px : 260px) : root.reduced-motion ? 230px : 202px) : root.deck-visible ? min(420px, 113px + max(1, root.deck-rows.length) * 36px) : 365px, parent.height - 106px);
             background: Theme.surface; border-radius: Theme.radius; border-width: 1px; border-color: Theme.border;
             FocusScope {
                 key-pressed(event) => {
@@ -3347,6 +3349,7 @@ export component AppWindow inherits Window {
                         input-label: "Local agent access";
                         model: ["Off", "Read only", "Control", "Full"];
                         current-index <=> root.agent-control-mode;
+                        selected => { root.agent-control-selected(self.current-index); }
                     }
                     if root.motion-settings-visible && root.settings-page == 1: Text {
                         text: root.agent-control-mode == 0 ? "PDFree does not listen for agents."
@@ -3356,6 +3359,7 @@ export component AppWindow inherits Window {
                         wrap: word-wrap; color: root.agent-control-mode == 3 ? Theme.warning : Theme.text-secondary;
                     }
                     if root.motion-settings-visible && root.settings-page == 1: Text { text: "Takes effect the next time PDFree starts."; wrap: word-wrap; color: Theme.text-secondary; font-size: Theme.font-s; }
+                    if root.motion-settings-visible && root.settings-page == 1 && root.agent-control-unsaved: Text { text: "Your choice could not be saved. The setting shown still applies."; wrap: word-wrap; color: Theme.warning; font-size: Theme.font-s; accessible-role: text; }
                     if root.keyboard-help-visible: ScrollView {
                         vertical-stretch: 1;
                         VerticalLayout {

@@ -3,14 +3,11 @@
 //! cache lives in the platform's user cache directory. Failures to read or
 //! write preferences are ignored so a read-only profile never blocks the viewer.
 
-use crate::{
-    AppWindow, DeckRow,
-    agent_ipc::{IpcMode, mode_choice, mode_from_choice, parse_mode},
-};
+use crate::{AppWindow, DeckRow};
 use slint::{Model, ModelRc, SharedString, VecModel};
 
 const RECENT_LIMIT: usize = 10;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum MotionMode {
@@ -68,8 +65,6 @@ pub struct UiSettings {
     pub recent_paths: Vec<String>,
     pub high_contrast: bool,
     pub locale: String,
-    /// The agent control mode to start with; `None` is off.
-    pub agent_control: Option<IpcMode>,
 }
 
 impl Default for UiSettings {
@@ -86,7 +81,6 @@ impl Default for UiSettings {
             recent_paths: Vec::new(),
             high_contrast: false,
             locale: "en-US".into(),
-            agent_control: None,
         }
     }
 }
@@ -151,23 +145,14 @@ fn linux_home_dir(
 }
 
 pub fn load() -> UiSettings {
-    load_from(settings_path().as_deref(), agent_control_path().as_deref())
-}
-
-fn load_from(path: Option<&Path>, agent_path: Option<&Path>) -> UiSettings {
-    let read = |path: Option<&Path>| path.and_then(|path| std::fs::read_to_string(path).ok());
-    UiSettings {
-        // Anything missing or unrecognized is off.
-        agent_control: read(agent_path).and_then(|mode| parse_mode(mode.trim()).ok()),
-        ..read(path).map_or_else(UiSettings::default, |text| decode(&text))
-    }
-}
-
-/// The agent control mode has a file of its own, written only when the person
-/// changes it. Every window rewrites the other settings from what it last
-/// read, which could otherwise turn agent control back on.
-fn agent_control_path() -> Option<PathBuf> {
-    Some(config_dir()?.join("agent-control"))
+    let defaults = UiSettings::default();
+    let Some(path) = settings_path() else {
+        return defaults;
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return defaults;
+    };
+    decode(&text)
 }
 
 fn decode(text: &str) -> UiSettings {
@@ -226,42 +211,17 @@ fn decode_value(value: &serde_json::Value) -> UiSettings {
                     .map(|candidate| candidate.code().to_string())
             })
             .unwrap_or(defaults.locale),
-        agent_control: None,
     }
 }
 
-/// Save what changed in this window.
-pub fn save_changes(current: &UiSettings, previous: &UiSettings) {
-    save_to(
-        settings_path().as_deref(),
-        agent_control_path().as_deref(),
-        current,
-        previous,
-    );
-}
-
-fn save_to(
-    path: Option<&Path>,
-    agent_path: Option<&Path>,
-    current: &UiSettings,
-    previous: &UiSettings,
-) {
-    let write = |path: Option<&Path>, text: &str| {
-        let Some(path) = path else {
-            return;
-        };
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let _ = std::fs::write(path, text);
+pub fn save(settings: &UiSettings) {
+    let Some(path) = settings_path() else {
+        return;
     };
-    if current.agent_control != previous.agent_control {
-        write(
-            agent_path,
-            current.agent_control.map_or("off", IpcMode::name),
-        );
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
     }
-    write(path, &encode(current).to_string());
+    let _ = std::fs::write(&path, encode(settings).to_string());
 }
 
 fn encode(settings: &UiSettings) -> serde_json::Value {
@@ -298,7 +258,6 @@ pub fn apply(ui: &AppWindow, settings: &UiSettings) {
             .collect(),
     );
     ui.set_high_contrast(settings.high_contrast);
-    ui.set_agent_control_mode(mode_choice(settings.agent_control));
     let locale = viewer_core::Locale::from_code(&settings.locale);
     ui.set_form_locale(
         crate::i18n::UI_LOCALES
@@ -331,7 +290,6 @@ pub fn snapshot(ui: &AppWindow) -> UiSettings {
         locale: crate::i18n::locale_for_index(ui.get_form_locale())
             .code()
             .into(),
-        agent_control: mode_from_choice(ui.get_agent_control_mode()),
     }
 }
 
@@ -480,71 +438,6 @@ mod tests {
         assert!(!saved.dark_mode);
         assert!(!saved.high_contrast);
         assert_eq!(saved.locale, "en-US");
-    }
-
-    /// Two setting files in a folder that is removed afterwards.
-    fn with_files(name: &str, test: impl FnOnce(&Path, &Path)) {
-        let folder =
-            std::env::temp_dir().join(format!("pdfree-settings-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        test(
-            &folder.join("ui-settings.json"),
-            &folder.join("agent-control"),
-        );
-        std::fs::remove_dir_all(&folder).unwrap();
-    }
-
-    #[test]
-    fn agent_control_round_trips_and_anything_else_is_off() {
-        with_files("round-trip", |path, agent| {
-            let mut previous = UiSettings::default();
-            for index in [1, 2, 3, 0] {
-                let current = UiSettings {
-                    agent_control: mode_from_choice(index),
-                    ..UiSettings::default()
-                };
-                assert_eq!(mode_choice(current.agent_control), index);
-                save_to(Some(path), Some(agent), &current, &previous);
-                assert_eq!(load_from(Some(path), Some(agent)), current);
-                previous = current;
-            }
-            for text in ["", "ful", "FULL", "full control"] {
-                std::fs::write(agent, text).unwrap();
-                let loaded = load_from(Some(path), Some(agent));
-                assert_eq!(loaded.agent_control, None, "{text}");
-            }
-            std::fs::remove_file(agent).unwrap();
-            assert_eq!(load_from(Some(path), Some(agent)).agent_control, None);
-        });
-        assert_eq!(decode(r#"{"agent_control":"full"}"#).agent_control, None);
-    }
-
-    /// The save of an unrelated setting must not read or write the mode at
-    /// all. With no access to it, no order of two windows' saves can lose "off".
-    #[test]
-    fn saving_another_setting_never_touches_agent_control() {
-        with_files("stale", |path, agent| {
-            let stale = UiSettings {
-                agent_control: Some(IpcMode::Full),
-                ..UiSettings::default()
-            };
-            save_to(Some(path), Some(agent), &stale, &UiSettings::default());
-            let off = UiSettings::default();
-            save_to(Some(path), Some(agent), &off, &stale);
-
-            let themed = UiSettings {
-                dark_mode: true,
-                ..stale.clone()
-            };
-            save_to(Some(path), Some(agent), &themed, &stale);
-            let loaded = load_from(Some(path), Some(agent));
-            assert!(loaded.dark_mode);
-            assert_eq!(loaded.agent_control, None);
-
-            std::fs::remove_file(agent).unwrap();
-            save_to(Some(path), Some(agent), &stale, &themed);
-            assert!(!agent.exists());
-        });
     }
 
     #[test]

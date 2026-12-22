@@ -69,7 +69,7 @@ A small JSON-RPC interface that reads the window's state and drives it without s
 | `PDFREE_AGENT_SOCKET` | Socket name; letters, digits, `.`, `-` and `_`, at most 100 |
 | `PDFREE_AGENT_TOKEN` | Token to require, 16 to 1024 characters |
 
-To have PDFree listen without an option, choose **Agent control…** in the Command Deck and pick Off, Read only, Control or Full. The choice is off until you change it, is saved in the file `agent-control` beside the settings, and takes effect the next time PDFree starts, including turning it off. The option and the environment variable override it. Agent control over IPC cannot open this panel; Slint MCP, which can click anything, can.
+To have PDFree listen without an option, choose **Agent control…** in the Command Deck and pick Off, Read only, Control or Full. The choice is off until you change it, is saved in the file `agent-control` beside the settings as soon as you choose it, and takes effect the next time PDFree starts, including turning it off. The option and the environment variable override it. Agent control over IPC cannot open this panel; Slint MCP, which can click anything, can.
 
 An unknown mode stops PDFree before a window appears. If the socket or token cannot be set up, PDFree says why on standard error and starts without IPC.
 
