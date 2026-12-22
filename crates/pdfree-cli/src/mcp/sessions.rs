@@ -5,6 +5,11 @@ use pdfree_protocol::{ERR_CANCELLED, ERR_LIMIT_EXCEEDED};
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+/// Cancelled-document handles kept per open-document slot. They are small —
+/// a string and no engine — but they are the only entries that can outlive
+/// their document, so they are what the second reserve check bounds.
+const TOMBSTONE_SLOTS: usize = 4;
+
 pub struct McpSessions {
     limit: usize,
     documents: Mutex<Documents>,
@@ -85,13 +90,25 @@ impl McpSessions {
 
     fn reserve(&self) -> Result<Reservation<'_>, AutoError> {
         let mut documents = self.lock();
-        if documents.open.values().flatten().count() + documents.opening >= self.limit {
+        let live = documents.open.values().flatten().count() + documents.opening;
+        if live >= self.limit {
             return Err(AutoError::new(
                 ERR_LIMIT_EXCEEDED,
                 format!(
                     "this server's limit of {} open documents is reached; close one first",
                     self.limit
                 ),
+                true,
+            ));
+        }
+        // A cancelled document frees its place with its engine, but its
+        // handle stays in the map so that using it says why. A client that
+        // never closes would still grow that map without bound, so all
+        // handles together — live, opening and dead — are capped too.
+        if documents.open.len() + documents.opening >= self.limit * TOMBSTONE_SLOTS {
+            return Err(AutoError::new(
+                ERR_LIMIT_EXCEEDED,
+                "too many documents are open or were never closed after cancellation; close the handles you no longer need",
                 true,
             ));
         }
