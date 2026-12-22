@@ -2,18 +2,12 @@ use super::State;
 use crate::{AnnotationItem, AnnotationSurface, AppWindow};
 use pdf_engine::{EditCommand, Event, FileAction, NativeAnnotation};
 use slint::{ComponentHandle, ModelRc, VecModel};
-use std::{
-    collections::BTreeMap,
-    path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
-};
+use std::{collections::BTreeMap, path::PathBuf};
 use viewer_core::{
     Annotation, HIGHLIGHT_DEFAULT_OPACITY, HIGHLIGHT_DEFAULT_RGB, Layout, parse_pages,
     validate_pdf_name,
 };
 
-#[cfg(not(target_os = "linux"))]
-static PRINT_COPY_ID: AtomicU64 = AtomicU64::new(0);
 #[derive(Clone, Copy)]
 pub enum ToolDialog {
     Insert,
@@ -64,7 +58,7 @@ pub(crate) struct Editor {
     #[cfg(test)]
     pub(super) printed: Vec<PathBuf>,
     #[cfg(target_os = "linux")]
-    pub(crate) print_directory: Option<PathBuf>,
+    pub(crate) print_target: Option<pdfree_automation::PrintCopyTarget>,
 }
 impl State {
     pub(super) fn reset_editor(&mut self, ui: &AppWindow) {
@@ -299,54 +293,42 @@ impl State {
             return;
         }
         self.editor.operation += 1;
-        #[cfg(target_os = "linux")]
-        let target = match create_print_target() {
-            Ok(path) => {
-                self.editor.print_directory = path.parent().map(PathBuf::from);
-                path
-            }
+        let stem = self
+            .document
+            .path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "document".into());
+        // Target construction, platform handoff, and cleanup are shared with
+        // automation through pdfree-automation's print primitives so behavior
+        // stays single-sourced.
+        let target = match pdfree_automation::create_print_target(&stem, self.editor.operation) {
+            Ok(target) => target,
             Err(error) => {
-                ui.set_file_message(error.into());
+                ui.set_file_message(error.message.into());
                 return;
-            }
-        };
-        #[cfg(not(target_os = "linux"))]
-        let target = {
-            let stem = self
-                .document
-                .path
-                .as_ref()
-                .and_then(|p| p.file_stem())
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "document".into());
-            let directory = std::env::temp_dir().join("pdfree-print");
-            if std::fs::create_dir_all(&directory).is_err() {
-                ui.set_file_message("Could not prepare a print copy in the temp folder.".into());
-                return;
-            }
-            // Print copies remain on disk for the asynchronous spooler. Use a
-            // process-wide sequence so concurrent documents cannot choose the
-            // same path, even when their operation counters match.
-            loop {
-                let id = PRINT_COPY_ID.fetch_add(1, Ordering::Relaxed);
-                let candidate =
-                    directory.join(format!("{stem}-print-{}-{id}.pdf", std::process::id()));
-                if std::fs::symlink_metadata(&candidate).is_err() {
-                    break candidate;
-                }
             }
         };
         let started = self.engine.print_copy(
             self.document.document,
             self.editor.revision,
             self.editor.operation,
-            target,
+            target.path().to_path_buf(),
         );
-        self.file_started(ui, started, "Preparing to print…");
         #[cfg(target_os = "linux")]
-        if !started {
-            cleanup_print_directory(self.editor.print_directory.take().as_deref());
+        {
+            // The private print directory must be cleaned up exactly once,
+            // after lp resolves or after any failure terminal event.
+            if started {
+                self.editor.print_target = Some(target);
+            } else {
+                pdfree_automation::cleanup_print_target(target);
+            }
         }
+        #[cfg(not(target_os = "linux"))]
+        let _ = target;
+        self.file_started(ui, started, "Preparing to print…");
     }
     #[cfg(any(test, not(target_os = "linux")))]
     fn invoke_print(&mut self, path: &std::path::Path) -> Result<(), String> {
@@ -363,7 +345,9 @@ impl State {
         }
         #[cfg(all(not(test), not(target_os = "linux")))]
         {
-            print_file(path)
+            pdfree_automation::invoke_system_print(path)
+                .map(|_| ())
+                .map_err(|error| error.message)
         }
     }
     pub fn rename(&mut self, ui: &AppWindow, name: String) {
@@ -994,9 +978,8 @@ impl State {
                     #[cfg(all(not(test), target_os = "linux"))]
                     {
                         ui.set_file_message("Submitting PDF to CUPS…".into());
-                        let directory = self.editor.print_directory.take();
-                        if let Err(error) =
-                            submit_print_to_cups(ui.as_weak(), path.clone(), directory)
+                        let target = self.editor.print_target.take();
+                        if let Err(error) = submit_print_to_cups(ui.as_weak(), path.clone(), target)
                         {
                             ui.set_file_message(error.into());
                         }
@@ -1062,7 +1045,9 @@ impl State {
                 }
                 self.editor.pending_rename = None;
                 #[cfg(target_os = "linux")]
-                cleanup_print_directory(self.editor.print_directory.take().as_deref());
+                if let Some(target) = self.editor.print_target.take() {
+                    pdfree_automation::cleanup_print_target(target);
+                }
                 true
             }
             _ => false,
@@ -1115,102 +1100,28 @@ impl State {
     }
 }
 
-/// Ask Windows to print the copy with the default PDF handler. The verb is
-/// asynchronous, so the temp file is left for the spooler to read.
-#[cfg(all(windows, not(test)))]
-fn print_file(path: &std::path::Path) -> Result<(), String> {
-    use std::os::windows::ffi::OsStrExt;
-    unsafe extern "system" {
-        fn ShellExecuteW(
-            hwnd: *mut std::ffi::c_void,
-            operation: *const u16,
-            file: *const u16,
-            parameters: *const u16,
-            directory: *const u16,
-            show: i32,
-        ) -> isize;
-    }
-    let operation: Vec<u16> = "print\0".encode_utf16().collect();
-    let file: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-    let result = unsafe {
-        ShellExecuteW(
-            std::ptr::null_mut(),
-            operation.as_ptr(),
-            file.as_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
-            0,
-        )
-    };
-    if result > 32 {
-        Ok(())
-    } else {
-        Err(format!(
-            "Windows could not start printing (error {result}). The print copy is at {}",
-            path.display()
-        ))
-    }
-}
-
-#[cfg(all(not(any(windows, target_os = "linux")), not(test)))]
-fn print_file(path: &std::path::Path) -> Result<(), String> {
-    Err(format!(
-        "Printing is only supported on Windows. The print copy is at {}",
-        path.display()
-    ))
-}
-
-#[cfg(target_os = "linux")]
-fn create_print_target() -> Result<PathBuf, String> {
-    use std::os::unix::fs::DirBuilderExt;
-
-    static NEXT_PRINT_DIR: AtomicU64 = AtomicU64::new(0);
-    for _ in 0..64 {
-        let id = NEXT_PRINT_DIR.fetch_add(1, Ordering::Relaxed);
-        let directory =
-            std::env::temp_dir().join(format!("pdfree-print-{}-{id}", std::process::id()));
-        let mut builder = std::fs::DirBuilder::new();
-        builder.mode(0o700);
-        match builder.create(&directory) {
-            Ok(()) => return Ok(directory.join("print.pdf")),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => {
-                return Err(format!("Could not prepare a private print folder: {error}"));
-            }
-        }
-    }
-    Err("Could not reserve a private print folder.".into())
-}
-
-#[cfg(target_os = "linux")]
-fn cleanup_print_directory(directory: Option<&std::path::Path>) {
-    if let Some(directory) = directory {
-        let _ = std::fs::remove_file(directory.join("print.pdf"));
-        let _ = std::fs::remove_dir(directory);
-    }
-}
-
 #[cfg(all(target_os = "linux", not(test)))]
 fn submit_print_to_cups(
     ui: slint::Weak<AppWindow>,
     path: PathBuf,
-    directory: Option<PathBuf>,
+    target: Option<pdfree_automation::PrintCopyTarget>,
 ) -> Result<(), String> {
-    let cleanup_dir = directory
-        .or_else(|| path.parent().map(PathBuf::from))
-        .ok_or("Print folder is unavailable")?;
+    let Some(target) = target else {
+        return Err("Print folder is unavailable".into());
+    };
     // Keep normal window close blocked until lp accepts or rejects the job.
     if let Some(ui) = ui.upgrade() {
         ui.set_file_busy(true);
     }
     let worker_path = path.clone();
-    let worker_directory = cleanup_dir.clone();
     let worker_ui = ui.clone();
     let worker = std::thread::Builder::new()
         .name("pdfree-cups-submit".into())
         .spawn(move || {
-            let result = submit_to_cups(std::ffi::OsStr::new("lp"), &worker_path);
-            cleanup_print_directory(Some(&worker_directory));
+            let result = pdfree_automation::invoke_system_print(&worker_path)
+                .map(|_| ())
+                .map_err(|error| error.message);
+            pdfree_automation::cleanup_print_target(target);
             let message = match result {
                 Ok(()) => "Sent to the default printer.".to_owned(),
                 Err(error) => error,
@@ -1225,142 +1136,14 @@ fn submit_print_to_cups(
             });
         });
     if let Err(error) = worker {
-        cleanup_print_directory(Some(&cleanup_dir));
+        // The unspawned closure (and the print target inside it) is dropped
+        // here; PrintCopyTarget's Drop removes the private copy.
         if let Some(ui) = ui.upgrade() {
             ui.set_file_busy(false);
         }
         return Err(format!("Could not start the CUPS submission: {error}"));
     }
     Ok(())
-}
-
-#[cfg(target_os = "linux")]
-fn submit_to_cups(executable: &std::ffi::OsStr, path: &std::path::Path) -> Result<(), String> {
-    use std::io::Read;
-    use std::os::unix::fs::PermissionsExt;
-    use std::time::{Duration, Instant};
-
-    // A hung CUPS client or scheduler must not keep the window unclosable or
-    // block saves forever while `file_busy` is held for this handoff.
-    const TIMEOUT: Duration = Duration::from_secs(30);
-
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-        .map_err(|error| format!("Could not protect the temporary print copy: {error}"))?;
-    let mut child = match std::process::Command::new(executable)
-        .arg(path)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-    {
-        Ok(child) => child,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err(
-                "CUPS printing is unavailable. Install cups-client and configure a printer.".into(),
-            );
-        }
-        Err(error) => return Err(format!("Could not submit the PDF to CUPS: {error}")),
-    };
-    let started = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if started.elapsed() < TIMEOUT => {
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                // Only the local lp process was killed; the job may already be
-                // queued, so do not claim it was cancelled.
-                return Err("CUPS did not respond in time; the print job state is unknown.".into());
-            }
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("Could not submit the PDF to CUPS: {error}"));
-            }
-        }
-    };
-    let mut detail = String::new();
-    if let Some(mut stderr) = child.stderr.take() {
-        let _ = stderr.read_to_string(&mut detail);
-    }
-    if status.success() {
-        Ok(())
-    } else if detail.trim().is_empty() {
-        Err(format!("CUPS rejected the print job ({status})."))
-    } else {
-        Err(format!("CUPS rejected the print job: {}", detail.trim()))
-    }
-}
-
-#[cfg(all(test, target_os = "linux"))]
-mod cups_tests {
-    use super::*;
-    use std::os::unix::fs::PermissionsExt;
-
-    fn test_dir() -> PathBuf {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let directory = std::env::temp_dir().join(format!(
-            "pdfree-cups-test-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&directory).unwrap();
-        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
-        directory
-    }
-
-    fn fake_lp(directory: &std::path::Path, name: &str, script: &str) -> PathBuf {
-        let path = directory.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-        path
-    }
-
-    #[test]
-    fn cups_submission_protects_the_copy_and_reports_acceptance() {
-        let directory = test_dir();
-        let path = directory.join("print.pdf");
-        let command = fake_lp(
-            &directory,
-            "lp-success",
-            "test \"$#\" -eq 1 && test -f \"$1\" && test \"$(stat -c %a \"$1\")\" = 600",
-        );
-        std::fs::write(&path, b"print data").unwrap();
-
-        submit_to_cups(command.as_os_str(), &path).unwrap();
-
-        assert_eq!(
-            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-        cleanup_print_directory(Some(&directory));
-    }
-
-    #[test]
-    fn cups_submission_reports_missing_clients_and_queue_errors() {
-        let directory = test_dir();
-        let path = directory.join("print.pdf");
-        let rejected = fake_lp(
-            &directory,
-            "lp-reject",
-            "echo 'queue unavailable' >&2; exit 1",
-        );
-        std::fs::write(&path, b"print data").unwrap();
-
-        assert!(
-            submit_to_cups(directory.join("missing-lp").as_os_str(), &path)
-                .unwrap_err()
-                .contains("cups-client")
-        );
-        assert!(
-            submit_to_cups(rejected.as_os_str(), &path)
-                .unwrap_err()
-                .contains("queue unavailable")
-        );
-        cleanup_print_directory(Some(&directory));
-    }
 }
 
 /// Highlight palette shared by the toolbar swatches and the recolor dialog:
