@@ -118,7 +118,10 @@ fn file_stamp(path: &std::path::Path) -> Option<FileStamp> {
 }
 
 pub(crate) struct SessionInner {
-    pub engine: Engine,
+    /// Shared ownership, so a detached close can move the engine's drop —
+    /// which shuts the coordinator down and joins it — onto a cleanup thread.
+    /// Nothing else clones it, so that thread is always where the join lands.
+    pub engine: Arc<Engine>,
     pub events: Receiver<Event>,
     pub state: Mutex<SessionState>,
     pub request: Mutex<()>,
@@ -129,10 +132,46 @@ pub(crate) struct SessionInner {
     pub operation: AtomicU64,
     pub search: AtomicU64,
     pub timeout: Duration,
-    /// A save lock whose operation ended without a known outcome. Fields drop
-    /// in declaration order, so this is released only after the engine above
-    /// has joined its coordinator: no write can still land once it is gone.
+    /// Set for sessions whose caller reports and exits rather than waiting:
+    /// the close must not synchronously join work that outlived its deadline.
+    pub detached: AtomicBool,
+    /// A save lock whose operation ended without a known outcome. Its release
+    /// must happen only after the engine is joined, whether that happens here
+    /// or on the cleanup thread of a detached close: no write can still land
+    /// once it is gone.
     pub retained_save_lock: Mutex<Option<crate::save_lock::SaveLock>>,
+}
+
+impl Drop for SessionInner {
+    fn drop(&mut self) {
+        if !self.detached.load(Ordering::Acquire) {
+            return;
+        }
+        // Move the last engine reference onto a cleanup thread. The engine's
+        // own drop still requests shutdown and joins the coordinator — a
+        // detached close abandons nothing — but the caller, typically a
+        // process that reports and exits, is not held up by work that already
+        // outlived the deadline it was given.
+        let engine = Arc::clone(&self.engine);
+        let lock = self
+            .retained_save_lock
+            .lock()
+            .ok()
+            .and_then(|mut retained| retained.take());
+        if std::thread::Builder::new()
+            .name("pdfree-session-close".into())
+            .spawn(move || {
+                drop(engine);
+                // Released only after the join above, exactly as the field
+                // order guarantees for a close that is not detached.
+                drop(lock);
+            })
+            .is_err()
+        {
+            // No cleanup thread: the engine reference drops with the session
+            // and the close joins synchronously, which is always correct.
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -218,7 +257,7 @@ impl AutomationSession {
         };
         Ok(Self {
             inner: Arc::new(SessionInner {
-                engine,
+                engine: Arc::new(engine),
                 events,
                 state: Mutex::new(SessionState {
                     info,
@@ -237,6 +276,7 @@ impl AutomationSession {
                 operation: AtomicU64::new(1),
                 search: AtomicU64::new(1),
                 timeout: options.timeout,
+                detached: AtomicBool::new(false),
                 retained_save_lock: Mutex::new(None),
             }),
         })
@@ -316,6 +356,16 @@ impl AutomationSession {
     /// failures all poison the session but keep their own codes.
     pub fn is_outcome_unknown(&self) -> bool {
         self.inner.outcome_unknown.load(Ordering::Acquire)
+    }
+
+    /// Close without synchronously joining the engine when the last reference
+    /// ends. Callers that report a result and exit — instead of waiting on
+    /// the session — use this so a timeout is not nullified by a close that
+    /// blocks on the very work that outlived its deadline. Shutdown is still
+    /// requested and the engine still finishes on a cleanup thread; only the
+    /// waiting moves.
+    pub fn detach_on_close(&self) {
+        self.inner.detached.store(true, Ordering::Release);
     }
 
     /// Keep a save lock until the session ends. A save whose outcome is

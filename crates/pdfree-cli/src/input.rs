@@ -42,12 +42,19 @@ impl Source {
     }
 
     pub fn open(self) -> Result<AutomationSession, AutoError> {
-        AutomationSession::open(OpenOptions {
+        let session = AutomationSession::open(OpenOptions {
             path: self.path,
             password: self.password,
             timeout: self.timeout,
             open_timeout: None,
-        })
+        })?;
+        // Every command reports and then ends the process. A close that
+        // synchronously joined the engine would nullify a timeout by waiting
+        // for the very work that outlived it, so the join always moves onto
+        // the session's cleanup thread. Shutdown is still requested; nothing
+        // is abandoned.
+        session.detach_on_close();
+        Ok(session)
     }
 }
 

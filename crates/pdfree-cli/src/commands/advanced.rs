@@ -1,7 +1,7 @@
 //! Detection, signing, verification, printing and cache maintenance.
 
 use super::mutate::new_output;
-use super::read::{query, query_effect};
+use super::read::query;
 use crate::cli::{DetectFormsArgs, InputArgs, SignArgs};
 use crate::input::{Source, absolute, has_extension, load_secret_env, select_pages};
 use crate::reporting::{Done, Failure, Outcome, respond};
@@ -67,7 +67,7 @@ pub fn verify(args: InputArgs) -> Outcome {
 }
 
 pub fn print(args: InputArgs) -> Outcome {
-    query_effect("print", &args, AutomationSession::print)
+    query("print", &args, AutomationSession::print)
 }
 
 pub fn clear_cache() -> Outcome {

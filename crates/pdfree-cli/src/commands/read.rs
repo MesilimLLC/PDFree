@@ -75,42 +75,9 @@ pub fn query<T: Serialize>(
     args: &InputArgs,
     read: impl FnOnce(&AutomationSession) -> Result<T, AutoError>,
 ) -> Outcome {
-    query_inner(command, args, read, true)
-}
-
-/// `query` for operations that have effects outside the document, such as
-/// printing. After a timeout the session is never leaked: it stages copies
-/// whose cleanup is driven by the engine reaching a terminal state, and
-/// forgetting the session would abandon them. Closing requests shutdown and
-/// the print cancels at its next checkpoint instead, so the exit is still
-/// bounded — just by cancellation responsiveness rather than nothing.
-pub fn query_effect<T: Serialize>(
-    command: &str,
-    args: &InputArgs,
-    read: impl FnOnce(&AutomationSession) -> Result<T, AutoError>,
-) -> Outcome {
-    query_inner(command, args, read, false)
-}
-
-fn query_inner<T: Serialize>(
-    command: &str,
-    args: &InputArgs,
-    read: impl FnOnce(&AutomationSession) -> Result<T, AutoError>,
-    leak_on_timeout: bool,
-) -> Outcome {
     respond(command, Some(&args.source.input), || {
         let session = Source::try_from(args)?.open()?;
         let result = read(&session);
-        if leak_on_timeout
-            && result
-                .as_ref()
-                .is_err_and(|error| error.code == pdfree_protocol::ERR_TIMEOUT)
-        {
-            // Closing the session would wait for the work that timed out. The
-            // process ends right after the report, and a read leaves nothing
-            // to clean up.
-            std::mem::forget(session);
-        }
         Ok(Done::read(result?))
     })
 }
