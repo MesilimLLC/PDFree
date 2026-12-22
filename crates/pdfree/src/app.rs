@@ -50,10 +50,7 @@ pub fn new_window() -> Result<AppWindow, slint::PlatformError> {
         .unwrap_or(i32::MAX)
     });
     ui.on_digital_format_overage(move |template, excess| {
-        template
-            .replace("{n}", &excess.to_string())
-            .replace("{limit}", &limit.to_string())
-            .into()
+        crate::i18n::interpolate_overage(template.as_str(), excess, limit).into()
     });
     crate::i18n::apply_defaults(&ui, viewer_core::Locale::EnUs);
     Ok(ui)

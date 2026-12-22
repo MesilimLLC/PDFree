@@ -171,8 +171,6 @@ fn spanish_detection_scope(scope: &str) -> String {
     }
 }
 
-/// Translate status and validation messages that the form worker or validator
-/// produces. Unknown text passes through unchanged, so an error is never lost.
 /// Spanish label for a signing-detail field; English is the key itself.
 pub fn detail_label(locale: Locale, label: &str) -> String {
     if locale != Locale::EsEs {
@@ -220,14 +218,6 @@ fn signing_status(message: &str) -> Option<String> {
             return Some(format!("{} contiene un texto reservado.", label(l)));
         }
     }
-    if message
-        == "The signature matched this file, but its certificate could not be read for display."
-    {
-        return Some(
-            "La firma coincidió con este archivo, pero no se pudo leer su certificado para mostrarlo."
-                .into(),
-        );
-    }
     if let Some(rest) = message.strip_prefix("Exported the signer's public certificate to ") {
         let path = rest.strip_suffix(". It contains no private key.")?;
         return Some(format!(
@@ -239,6 +229,17 @@ fn signing_status(message: &str) -> Option<String> {
         .map(|e| format!("No se pudo exportar el certificado: {e}"))
 }
 
+/// Fill the `{n}` and `{limit}` placeholders of an over-limit template, so the
+/// whole sentence comes from the locale instead of being pieced together
+/// around the number.
+pub fn interpolate_overage(template: &str, excess: i32, limit: i32) -> String {
+    template
+        .replace("{n}", &excess.to_string())
+        .replace("{limit}", &limit.to_string())
+}
+
+/// Translate status and validation messages that the form worker or validator
+/// produces. Unknown text passes through unchanged, so an error is never lost.
 pub fn status(locale: Locale, message: &str) -> String {
     if locale != Locale::EsEs {
         return message.to_string();
@@ -255,6 +256,30 @@ pub fn status(locale: Locale, message: &str) -> String {
         }
         "Checking after the field edit…" => "Comprobando después de editar el campo…".into(),
         "Some pages could not be read." => "No se pudieron leer algunas páginas.".into(),
+        "The export destination cannot be the open PDF." => {
+            "El destino de la exportación no puede ser el PDF abierto.".into()
+        }
+        "Could not verify the open PDF path." => {
+            "No se pudo verificar la ruta del PDF abierto.".into()
+        }
+        "Could not verify the output destination." => {
+            "No se pudo verificar el destino de salida.".into()
+        }
+        "This file was changed after it was signed, so the signature no longer covers all of it." => {
+            "Este archivo se modificó después de firmarse, por lo que la firma ya no lo cubre por completo.".into()
+        }
+        "Choose a valid output filename." => {
+            "Elija un nombre de archivo de salida válido.".into()
+        }
+        "The signature matched this file, but its certificate could not be read for display." => {
+            "La firma coincide con este archivo, pero no se pudo leer su certificado para mostrarlo.".into()
+        }
+        _ if message.starts_with("Choose a .") && message.ends_with(" file for this export.") => {
+            let extension = message
+                .trim_start_matches("Choose a ")
+                .trim_end_matches(" file for this export.");
+            format!("Elija un archivo {extension} para esta exportación.")
+        }
         "The check could not read every page. The action is on hold. Continue only if you are sure." => {
             "La comprobación no pudo leer todas las páginas. La acción está en espera. Continúe solo si está seguro.".into()
         }
@@ -555,14 +580,14 @@ pub fn text(locale: Locale) -> FormText {
             count_reason: "Motivo".into(),
             count_location: "Ubicación".into(),
             count_contact: "Contacto".into(),
-            limit_over_reason: "El motivo supera en {n} el límite de {limit} caracteres.".into(),
-            limit_over_location: "La ubicación supera en {n} el límite de {limit} caracteres.".into(),
-            limit_over_contact: "El contacto supera en {n} el límite de {limit} caracteres.".into(),
+            limit_over_reason: "El motivo supera el límite de {limit} caracteres en {n}.".into(),
+            limit_over_location: "La ubicación supera el límite de {limit} caracteres en {n}.".into(),
+            limit_over_contact: "El contacto supera el límite de {limit} caracteres en {n}.".into(),
             details_open: "Detalles de la firma…".into(),
             details_title: "Detalles de la firma".into(),
+            details_note: "PDFree confirmó que la firma coincide con este archivo. No se comprobó si el certificado es de confianza o está revocado; el motivo, la ubicación, el contacto y la hora son declaraciones del firmante.".into(),
             details_export: "Exportar certificado…".into(),
             details_close: "Cerrar".into(),
-            details_trust_note: "PDFree confirmó que la firma coincide con este archivo. No comprobó si el certificado es de confianza o está revocado. El motivo, la ubicación, el contacto y la hora son declaraciones del firmante.".into(),
             page_prefix: "Página ".into(),
             loading_field: "Cargando el campo seleccionado…".into(),
             field_fallback: "Campo sin etiqueta".into(),
@@ -715,9 +740,9 @@ pub fn text(locale: Locale) -> FormText {
             limit_over_contact: "Contact exceeds the {limit}-character limit by {n}.".into(),
             details_open: "Signature details…".into(),
             details_title: "Signature details".into(),
+            details_note: "PDFree confirmed the signature matches this file. It did not check whether the certificate is trusted or revoked, and the reason, location, contact and time are the signer's own statements.".into(),
             details_export: "Export certificate…".into(),
             details_close: "Close".into(),
-            details_trust_note: "PDFree confirmed the signature matches this file. It did not check whether the certificate is trusted or revoked, and the reason, location, contact and time are the signer's own statements.".into(),
             page_prefix: "Page ".into(),
             loading_field: "Loading the selected field…".into(),
             field_fallback: "Unlabelled field".into(),
@@ -783,10 +808,79 @@ mod tests {
     }
 
     #[test]
+    fn export_destination_errors_are_translated() {
+        for (english, spanish) in [
+            (
+                "Choose a .cer file for this export.",
+                "Elija un archivo .cer para esta exportación.",
+            ),
+            (
+                "Choose a .json file for this export.",
+                "Elija un archivo .json para esta exportación.",
+            ),
+            (
+                "The export destination cannot be the open PDF.",
+                "El destino de la exportación no puede ser el PDF abierto.",
+            ),
+            (
+                "Could not verify the open PDF path.",
+                "No se pudo verificar la ruta del PDF abierto.",
+            ),
+            (
+                "Could not verify the output destination.",
+                "No se pudo verificar el destino de salida.",
+            ),
+            (
+                "This file was changed after it was signed, so the signature no longer covers all of it.",
+                "Este archivo se modificó después de firmarse, por lo que la firma ya no lo cubre por completo.",
+            ),
+            (
+                "Choose a valid output filename.",
+                "Elija un nombre de archivo de salida válido.",
+            ),
+        ] {
+            assert_eq!(status(Locale::EsEs, english), spanish);
+            assert_eq!(status(Locale::EnUs, english), english);
+        }
+    }
+
+    #[test]
+    fn over_limit_note_reads_correctly_for_one_character() {
+        for (locale, expected_reason, expected_location) in [
+            (
+                Locale::EnUs,
+                "Reason exceeds the 200-character limit by 1.",
+                "Location exceeds the 200-character limit by 1.",
+            ),
+            (
+                Locale::EsEs,
+                "El motivo supera el límite de 200 caracteres en 1.",
+                "La ubicación supera el límite de 200 caracteres en 1.",
+            ),
+        ] {
+            let copy = text(locale);
+            assert_eq!(
+                interpolate_overage(copy.limit_over_reason.as_str(), 1, 200),
+                expected_reason
+            );
+            assert_eq!(
+                interpolate_overage(copy.limit_over_location.as_str(), 1, 200),
+                expected_location
+            );
+        }
+    }
+
+    #[test]
     fn signing_copy_is_translated() {
         let spanish = text(Locale::EsEs);
         assert_eq!(spanish.sign_apply, "Firmar PDF");
         assert_eq!(spanish.details_title, "Detalles de la firma");
+        assert!(spanish.details_note.starts_with("PDFree confirmó"));
+        assert!(
+            text(Locale::EnUs)
+                .details_note
+                .starts_with("PDFree confirmed")
+        );
         assert_eq!(text(Locale::EnUs).sign_apply, "Sign PDF");
         assert_eq!(detail_label(Locale::EsEs, "Issued by"), "Emitido por");
         assert_eq!(detail_label(Locale::EnUs, "Issued by"), "Issued by");
@@ -799,7 +893,7 @@ mod tests {
                 Locale::EsEs,
                 "The signature matched this file, but its certificate could not be read for display."
             ),
-            "La firma coincidió con este archivo, pero no se pudo leer su certificado para mostrarlo."
+            "La firma coincide con este archivo, pero no se pudo leer su certificado para mostrarlo."
         );
         assert_eq!(
             status(Locale::EsEs, "Could not export the certificate: denied"),

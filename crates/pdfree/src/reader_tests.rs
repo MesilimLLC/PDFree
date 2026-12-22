@@ -5769,14 +5769,14 @@ fn signing_dialog_limit_disables_submit_and_matches_validation() {
     assert_eq!(submit_enabled(), Some(false));
     assert_eq!(
         ui.get_digital_limit_note(),
-        "La ubicación supera en 2 el límite de 200 caracteres."
+        "La ubicación supera el límite de 200 caracteres en 2."
     );
     ui.set_digital_location("".into());
     ui.set_digital_contact("x".repeat(203).into());
     assert_eq!(submit_enabled(), Some(false));
     assert_eq!(
         ui.get_digital_limit_note(),
-        "El contacto supera en 3 el límite de 200 caracteres."
+        "El contacto supera el límite de 200 caracteres en 3."
     );
     ui.set_digital_contact("qa@example.com".into());
     assert_eq!(submit_enabled(), Some(true));
@@ -10980,13 +10980,20 @@ fn selecting_a_browser_row_cancels_waiting_review_next() {
 #[test]
 fn ordinary_next_field_skips_a_failed_form_page() {
     let (_window, ui, state) = browser_review_form_on_three_pages();
-    state.borrow_mut().form_refresh(&ui, &[0, 2]);
-    wait(&mut state.borrow_mut(), &ui, |s, _| {
-        s.forms.records.contains_key(&0)
-            && !s.forms.records.contains_key(&1)
-            && s.forms.records.contains_key(&2)
+    // Finish every page read before simulating the failure: the app rightly
+    // lets a successful read clear an earlier one, so a read of page 1 still in
+    // progress would undo it. The engine counts review fields one page per
+    // turn, so its answer arrives after the page reads queued ahead of it.
+    load_three_review_pages(&ui, &state);
+    ui.set_form_review_count(0);
+    let (document, revision) = {
+        let state = state.borrow();
+        (state.document.document, state.editor.revision)
+    };
+    state.borrow().engine.review_count(document, revision);
+    wait(&mut state.borrow_mut(), &ui, |_, u| {
+        u.get_form_review_count() == 3
     });
-    let document = state.borrow().document.document;
     assert!(!state.borrow_mut().form_event(
         &ui,
         &Event::ReaderError {
@@ -10996,6 +11003,13 @@ fn ordinary_next_field_skips_a_failed_form_page() {
             message: "Could not read the page.".into(),
         }
     ));
+    // Drop the page's loaded fields; the failed mark keeps it unrequested.
+    state.borrow_mut().form_refresh(&ui, &[0, 2]);
+    wait(&mut state.borrow_mut(), &ui, |s, _| {
+        s.forms.records.contains_key(&0)
+            && !s.forms.records.contains_key(&1)
+            && s.forms.records.contains_key(&2)
+    });
     assert!(
         state.borrow().forms.failed_pages.contains(&1),
         "the failed page is still recorded so navigation skips it"
@@ -12030,5 +12044,42 @@ fn late_successful_forms_response_clears_failed_page_state() {
             .get(&page)
             .is_some_and(|fields| !fields.is_empty()),
         "the successful response must populate the page records"
+    );
+}
+
+#[test]
+fn signature_dialogs_localize_the_certificate_note_and_word_the_overage() {
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window: MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer),
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    // new_window wires the count and overage-format callbacks the note depends on.
+    let ui = new_window().unwrap();
+    let mut state = State::new(Trace::new(Instant::now(), None).unwrap(), false);
+
+    // The built-in copy, shown before settings are applied, counts one cleanly.
+    ui.set_digital_reason("x".repeat(201).into());
+    assert_eq!(
+        ui.get_digital_limit_note(),
+        "Reason exceeds the 200-character limit by 1."
+    );
+
+    ui.set_form_locale(1);
+    let event = pdf_engine::Event::SignatureInspected {
+        document: state.document.document,
+        operation: state.editor.operation,
+        integrity: pdf_engine::SignatureIntegrity {
+            signer: "Signer".into(),
+            integrity_verified: true,
+            certificate_trust_evaluated: false,
+            details: pdf_engine::SignatureDetails::default(),
+        },
+    };
+    assert!(state.form_event(&ui, &event));
+    assert!(ui.get_signature_details_visible());
+    assert_eq!(
+        ui.get_signature_details_message(),
+        "La firma coincide con este archivo, pero no se pudo leer su certificado para mostrarlo."
     );
 }

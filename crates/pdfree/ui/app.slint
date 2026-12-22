@@ -151,9 +151,9 @@ export struct FormText {
     limit_over_contact: string,
     details_open: string,
     details_title: string,
+    details_note: string,
     details_export: string,
     details_close: string,
-    details_trust_note: string,
     page_prefix: string,
     loading_field: string,
     field_fallback: string,
@@ -949,7 +949,7 @@ export component AppWindow inherits Window {
         let last = root.digital-can-apply ? 5 : 4;
         let at = root.digital-focus-index();
         let next = back ? (at <= 0 || at > last ? last : at - 1) : (at < 0 || at >= last ? 0 : at + 1);
-        if next == 0 { dpw.focus(); root.reveal-digital-field(dpw.y, dpw.height); }
+        if next == 0 { dpw.focus(); root.reveal-digital-field(pw-row.y, pw-row.height); }
         else if next == 1 { dreason.focus(); root.reveal-digital-field(reason-row.y, reason-row.height); }
         else if next == 2 { dloc.focus(); root.reveal-digital-field(location-row.y, location-row.height); }
         else if next == 3 { dcontact.focus(); root.reveal-digital-field(contact-row.y, contact-row.height); }
@@ -1154,9 +1154,9 @@ export component AppWindow inherits Window {
         limit_over_contact: "Contact exceeds the {limit}-character limit by {n}.",
         details_open: "Signature details…",
         details_title: "Signature details",
+        details_note: "PDFree confirmed the signature matches this file. It did not check whether the certificate is trusted or revoked, and the reason, location, contact and time are the signer's own statements.",
         details_export: "Export certificate…",
         details_close: "Close",
-        details_trust_note: "PDFree confirmed the signature matches this file. It did not check whether the certificate is trusted or revoked, and the reason, location, contact and time are the signer's own statements.",
         page_prefix: "Page ",
         field_fallback: "Field",
         fields: "Fields",
@@ -3613,13 +3613,17 @@ export component AppWindow inherits Window {
                     signing-fields := VerticalLayout {
                         spacing: 12px;
                         alignment: start;
-                        dpw := WorkbenchLine {
-                            input-label: root.form-text.sign_password;
-                            text <=> root.digital-password;
-                            input-type: InputType.password;
-                            placeholder-text: root.form-text.sign_password_hint;
-                            key-pressed(event) => { return root.digital-dialog-key(event); }
-                            accepted => { if root.digital-can-apply { root.action("form-digital-apply"); } }
+                        pw-row := VerticalLayout {
+                            spacing: 4px;
+                            Text { text: root.form-text.sign_password; color: Theme.text-secondary; font-size: Theme.font-s; accessible-role: AccessibleRole.none; }
+                            dpw := WorkbenchLine {
+                                input-label: root.form-text.sign_password;
+                                text <=> root.digital-password;
+                                input-type: InputType.password;
+                                placeholder-text: root.form-text.sign_password_hint;
+                                key-pressed(event) => { return root.digital-dialog-key(event); }
+                                accepted => { if root.digital-can-apply { root.action("form-digital-apply"); } }
+                            }
                         }
                         reason-row := VerticalLayout {
                             spacing: 4px;
@@ -3722,7 +3726,7 @@ export component AppWindow inherits Window {
                             Text { text: row.label; width: 190px; wrap: word-wrap; vertical-alignment: top; color: Theme.text-secondary; }
                             Text { text: row.value; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: top; overflow: elide; color: Theme.text-primary; }
                         }
-                        Text { text: root.form-text.details_trust_note; wrap: word-wrap; color: Theme.text-secondary; }
+                        Text { text: root.form-text.details_note; wrap: word-wrap; color: Theme.text-secondary; }
                     }
                 }
                 if root.signature-details-message != "": Text { text: root.signature-details-message; wrap: word-wrap; color: root.signature-details-error ? Theme.warning : Theme.text-secondary; font-size: Theme.font-s; accessible-live-region: AccessibleLiveness.polite; }
