@@ -267,24 +267,42 @@ export global Icons {
     out property <string> help: "M12 3.5 A8.5 8.5 0 1 0 12 20.5 A8.5 8.5 0 1 0 12 3.5 Z M9.6 9.3 Q9.6 6.9 12 6.9 Q14.4 6.9 14.4 9.2 Q14.4 11.1 12.8 12 L12.1 12.5 V14.2 M12 16.6 V17.4";
 }
 
-// Custom lettering: squared PDF capitals, with a folded D and softer
-// lowercase letterforms. Paths share a baseline and do not depend on fonts.
+// Clean typographic wordmark: bold PD, accent shared F, regular ree.
 component Wordmark inherits Rectangle {
-    width: 88px;
-    height: 20px;
+    width: 70px;
+    height: 22px;
     accessible-role: text;
     accessible-label: "PDFree";
-    Path {
-        width: 100%; height: 100%;
-        viewbox-width: 88; viewbox-height: 20;
-        fill: Theme.accent;
-        commands: "M1 3 H9.2 Q13.8 3 13.8 7.8 Q13.8 12.6 9.2 12.6 H4.1 V17 H1 Z M4.1 5.7 V9.9 H8.8 Q10.7 9.9 10.7 7.8 Q10.7 5.7 8.8 5.7 Z M16.5 3 H25 L30.6 8.6 V12.2 Q30.6 17 25.9 17 H16.5 Z M19.6 5.7 V14.3 H25.3 Q27.5 14.3 27.5 12 V9.7 L23.6 5.7 Z M33.6 3 H46 V5.8 H36.7 V9.4 H44.4 V12.1 H36.7 V17 H33.6 Z";
-    }
-    Path {
-        width: 100%; height: 100%;
-        viewbox-width: 88; viewbox-height: 20;
-        fill: Theme.text-primary;
-        commands: "M50 6.5 H52.6 V8 Q53.7 6.2 56.8 6.3 V8.9 H55.4 Q52.8 8.9 52.8 11.7 V17 H50 Z M60.5 11.8 Q60.5 6.2 66 6.2 Q71.3 6.2 71.3 12.5 H63.3 Q63.6 15 66.4 15 Q68.5 15 69.8 13.8 L71 15.6 Q69.2 17.3 66.2 17.3 Q60.5 17.3 60.5 11.8 Z M63.4 10.5 H68.5 Q68.3 8.4 66 8.4 Q63.9 8.4 63.4 10.5 Z M74 11.8 Q74 6.2 79.5 6.2 Q84.8 6.2 84.8 12.5 H76.8 Q77.1 15 79.9 15 Q82 15 83.3 13.8 L84.5 15.6 Q82.7 17.3 79.7 17.3 Q74 17.3 74 11.8 Z M76.9 10.5 H82 Q81.8 8.4 79.5 8.4 Q77.4 8.4 76.9 10.5 Z";
+    HorizontalLayout {
+        spacing: 0px;
+        alignment: start;
+        Text {
+            text: "PD";
+            font-size: 16px;
+            font-weight: 700;
+            letter-spacing: -0.3px;
+            color: Theme.text-primary;
+            vertical-alignment: center;
+            accessible-role: AccessibleRole.none;
+        }
+        Text {
+            text: "F";
+            font-size: 16px;
+            font-weight: 700;
+            letter-spacing: -0.3px;
+            color: Theme.accent;
+            vertical-alignment: center;
+            accessible-role: AccessibleRole.none;
+        }
+        Text {
+            text: "ree";
+            font-size: 16px;
+            font-weight: 400;
+            letter-spacing: -0.3px;
+            color: Theme.text-primary;
+            vertical-alignment: center;
+            accessible-role: AccessibleRole.none;
+        }
     }
 }
 
@@ -485,6 +503,108 @@ component HighlightSwatch inherits Rectangle {
         clicked => { root.clicked(); }
     }
     Tooltip { text: @markdown("\{root.hint}"); }
+}
+
+// Discrete 4-step highlight strength slider (25%, 40%, 60%, 100%).
+// Exposes the percentage only via tooltip and assistive technology.
+component StrengthSlider inherits Rectangle {
+    in-out property <int> value: 1;
+    in property <bool> enabled: true;
+    out property <int> percent: [25, 40, 60, 100][max(0, min(3, root.value))];
+    out property <bool> has-focus: fs.has-focus;
+    callback changed(int);
+    callback commit();
+    public function focus-slider() { fs.focus(); }
+
+    function step-for-x(px: length) -> int {
+        return max(0, min(3, round(((px - 7px) / max(1px, root.width - 14px)) * 3)));
+    }
+    function set-step(next: int) {
+        if !root.enabled { return; }
+        if next != root.value {
+            root.value = next;
+            root.changed(next);
+        }
+    }
+
+    height: 24px;
+    accessible-role: AccessibleRole.slider;
+    accessible-label: "Highlight strength";
+    accessible-enabled: root.enabled;
+    accessible-value: root.percent + "%";
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 3;
+    accessible-value-step: 1;
+    accessible-action-increment => { root.set-step(min(3, root.value + 1)); }
+    accessible-action-decrement => { root.set-step(max(0, root.value - 1)); }
+
+    // Track background
+    Rectangle {
+        x: 7px;
+        y: (parent.height - 4px) / 2;
+        width: max(0px, parent.width - 14px);
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.border;
+    }
+    // Active track fill
+    Rectangle {
+        x: 7px;
+        y: (parent.height - 4px) / 2;
+        width: max(0px, parent.width - 14px) * (max(0, min(3, root.value)) / 3);
+        height: 4px;
+        border-radius: 2px;
+        background: root.enabled ? Theme.accent : Theme.action-border;
+    }
+    // Focus halo around thumb
+    if fs.has-focus: Rectangle {
+        x: max(0px, parent.width - 14px) * (max(0, min(3, root.value)) / 3) - 3px;
+        y: (parent.height - 20px) / 2;
+        width: 20px;
+        height: 20px;
+        border-radius: 10px;
+        border-width: 2px;
+        border-color: Theme.accent;
+    }
+    // Thumb
+    Rectangle {
+        x: max(0px, parent.width - 14px) * (max(0, min(3, root.value)) / 3);
+        y: (parent.height - 14px) / 2;
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        background: Theme.surface;
+        border-width: 2px;
+        border-color: root.enabled ? Theme.accent : Theme.action-border;
+    }
+    fs := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if !root.enabled { return reject; }
+            if event.text == Key.LeftArrow { root.set-step(max(0, root.value - 1)); return accept; }
+            if event.text == Key.RightArrow { root.set-step(min(3, root.value + 1)); return accept; }
+            if event.text == Key.Home { root.set-step(0); return accept; }
+            if event.text == Key.End { root.set-step(3); return accept; }
+            if event.text == " " || event.text == Key.Return { root.commit(); return accept; }
+            return reject;
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        pointer-event(event) => {
+            if root.enabled && event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                root.set-step(root.step-for-x(self.mouse-x));
+            }
+        }
+        moved => {
+            if root.enabled && self.pressed {
+                root.set-step(root.step-for-x(self.mouse-x));
+            }
+        }
+    }
+    Tooltip { text: @markdown("\{root.percent}%"); }
 }
 
 // A row in a popup menu: icon, label and an optional shortcut hint.
@@ -770,7 +890,7 @@ export component AppWindow inherits Window {
     min-width: 680px;
     min-height: 480px;
     background: Theme.window-background;
-    in-out property <string> document-name: "Your documents. Your desktop.";
+    in-out property <string> document-name: "";
     in-out property <string> status: "Open a PDF to get started";
     in-out property <string> detail;
     in-out property <bool> ready: false;
@@ -1429,13 +1549,13 @@ export component AppWindow inherits Window {
         }
     }
     function highlight-option-column() -> int {
-        if highlight-green.has-focus || opacity-40.has-focus { return 1; }
-        if highlight-blue.has-focus || opacity-60.has-focus { return 2; }
-        if highlight-pink.has-focus || opacity-100.has-focus { return 3; }
+        if highlight-green.has-focus { return 1; }
+        if highlight-blue.has-focus { return 2; }
+        if highlight-pink.has-focus { return 3; }
         return 0;
     }
     function highlight-option-row() -> int {
-        if opacity-25.has-focus || opacity-40.has-focus || opacity-60.has-focus || opacity-100.has-focus { return 1; }
+        if strength-slider.has-focus { return 1; }
         return 0;
     }
     function move-highlight-option(row: int, column: int) {
@@ -1446,17 +1566,20 @@ export component AppWindow inherits Window {
             else if column == 3 { highlight-pink.focus-swatch(); }
             else { highlight-yellow.focus-swatch(); }
         } else {
-            if column == 1 { opacity-40.focus-button(); }
-            else if column == 2 { opacity-60.focus-button(); }
-            else if column == 3 { opacity-100.focus-button(); }
-            else { opacity-25.focus-button(); }
+            strength-slider.focus-slider();
         }
     }
     function move-highlight-option-horizontal(delta: int) {
-        root.move-highlight-option(root.highlight-option-row(), Math.mod(root.highlight-option-column() + delta + 4, 4));
+        if root.highlight-option-row() == 0 {
+            root.move-highlight-option(0, Math.mod(root.highlight-option-column() + delta + 4, 4));
+        }
     }
     function move-highlight-option-vertical() {
-        root.move-highlight-option(1 - root.highlight-option-row(), root.highlight-option-column());
+        if root.highlight-option-row() == 0 {
+            root.move-highlight-option(1, 0);
+        } else {
+            root.move-highlight-option(0, root.highlight-color);
+        }
     }
     public function dismiss-highlight-options() {
         root.highlight-options-visible = false;
@@ -1465,7 +1588,7 @@ export component AppWindow inherits Window {
     public function focus-highlight-options() {
         if root.highlight-options-visible {
             if root.highlight-options-last-row == 1 {
-                root.move-highlight-option(1, root.highlight-opacity);
+                root.move-highlight-option(1, 0);
             } else {
                 root.move-highlight-option(0, root.highlight-color);
             }
@@ -1639,11 +1762,11 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     padding-left: Theme.space-m; padding-right: Theme.space-m; padding-top: 5px; padding-bottom: 5px; spacing: 6px;
                     Rectangle {
-                        width: 92px;
+                        width: 74px;
                         Wordmark { x: 2px; y: (parent.height - self.height) / 2; }
                         CaptionDrag { begin-drag => { root.caption-action("drag"); } toggle-maximize => { root.caption-action("maximize"); } }
                     }
-                    Rectangle { width: 1px; Rectangle { y: 7px; width: 100%; height: parent.height - 14px; background: Theme.border; } }
+                    Rectangle { width: 1px; Rectangle { visible: root.document-name != ""; y: 7px; width: 100%; height: parent.height - 14px; background: Theme.border; } }
                     Rectangle {
                         horizontal-stretch: 1; min-width: 0px;
                         if !root.rename-active: Text { width: 100%; height: 100%; text: root.document-name; color: root.ready ? Theme.text-primary : Theme.text-secondary; font-weight: root.ready ? 500 : 400; overflow: elide; vertical-alignment: center; }
@@ -3046,7 +3169,7 @@ export component AppWindow inherits Window {
             }
         }
         Rectangle {
-            width: 248px; height: 132px;
+            width: 172px; height: 122px;
             x: max(8px, min(parent.width - self.width - 8px,
                 highlight-options-trigger.absolute-position.x - parent.absolute-position.x));
             y: max(8px, highlight-options-trigger.absolute-position.y - parent.absolute-position.y + highlight-options-trigger.height + 5px);
@@ -3068,22 +3191,22 @@ export component AppWindow inherits Window {
                     return reject;
                 }
                 VerticalLayout {
-                    padding: 10px; spacing: 6px;
+                    padding: 12px; spacing: 6px;
                     Text { text: "Color"; color: Theme.text-secondary; font-size: Theme.font-s; }
                     HorizontalLayout {
-                        height: 26px; spacing: 8px;
+                        height: 26px; alignment: space-between;
                         highlight-yellow := HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #ffd900; hint: "Highlight color: yellow"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 0; clicked => { root.highlight-options-last-row = 0; root.highlight-color = 0; root.dismiss-highlight-options(); } }
                         highlight-green := HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #4dff4d; hint: "Highlight color: green"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 1; clicked => { root.highlight-options-last-row = 0; root.highlight-color = 1; root.dismiss-highlight-options(); } }
                         highlight-blue := HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #4d99ff; hint: "Highlight color: blue"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 2; clicked => { root.highlight-options-last-row = 0; root.highlight-color = 2; root.dismiss-highlight-options(); } }
                         highlight-pink := HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #ff66b3; hint: "Highlight color: pink"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 3; clicked => { root.highlight-options-last-row = 0; root.highlight-color = 3; root.dismiss-highlight-options(); } }
                     }
-                    Text { text: "Opacity"; color: Theme.text-secondary; font-size: Theme.font-s; }
-                    HorizontalLayout {
-                        height: 26px; spacing: 4px;
-                        opacity-25 := ToolButton { width: 52px; text: "25%"; font-size: Theme.font-s; checkable: true; checked: root.highlight-opacity == 0; hint: "Highlight opacity 25%"; accessible-label: "Highlight opacity 25%"; enabled: root.can-annotate && !root.file-busy; clicked => { root.highlight-options-last-row = 1; root.highlight-opacity = 0; root.dismiss-highlight-options(); } }
-                        opacity-40 := ToolButton { width: 52px; text: "40%"; font-size: Theme.font-s; checkable: true; checked: root.highlight-opacity == 1; hint: "Highlight opacity 40%"; accessible-label: "Highlight opacity 40%"; enabled: root.can-annotate && !root.file-busy; clicked => { root.highlight-options-last-row = 1; root.highlight-opacity = 1; root.dismiss-highlight-options(); } }
-                        opacity-60 := ToolButton { width: 52px; text: "60%"; font-size: Theme.font-s; checkable: true; checked: root.highlight-opacity == 2; hint: "Highlight opacity 60%"; accessible-label: "Highlight opacity 60%"; enabled: root.can-annotate && !root.file-busy; clicked => { root.highlight-options-last-row = 1; root.highlight-opacity = 2; root.dismiss-highlight-options(); } }
-                        opacity-100 := ToolButton { width: 52px; text: "100%"; font-size: Theme.font-s; checkable: true; checked: root.highlight-opacity == 3; hint: "Highlight opacity 100%"; accessible-label: "Highlight opacity 100%"; enabled: root.can-annotate && !root.file-busy; clicked => { root.highlight-options-last-row = 1; root.highlight-opacity = 3; root.dismiss-highlight-options(); } }
+                    Text { text: "Strength"; color: Theme.text-secondary; font-size: Theme.font-s; }
+                    strength-slider := StrengthSlider {
+                        width: 100%;
+                        value <=> root.highlight-opacity;
+                        enabled: root.can-annotate && !root.file-busy;
+                        changed(v) => { root.highlight-options-last-row = 1; root.highlight-opacity = v; }
+                        commit => { root.highlight-options-last-row = 1; root.dismiss-highlight-options(); }
                     }
                 }
             }

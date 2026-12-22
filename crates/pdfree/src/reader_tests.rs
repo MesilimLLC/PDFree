@@ -197,12 +197,14 @@ fn highlight_options_are_available_and_keyboard_usable_at_narrow_width() {
     ui.set_highlight_opacity(1);
     ui.invoke_toggle_highlight_options();
     press_key(&ui, Key::DownArrow.into());
-    press_key(&ui, Key::Return.into());
+    press_key(&ui, Key::LeftArrow.into());
     assert_eq!(
         ui.get_highlight_opacity(),
         0,
-        "Down on yellow must move to the opacity choice below it"
+        "Left on the strength slider must step opacity down while keeping options open"
     );
+    assert!(ui.get_highlight_options_visible());
+    press_key(&ui, Key::Return.into());
     assert_eq!(ui.get_highlight_color(), 0);
     assert!(!ui.get_highlight_options_visible());
 
@@ -212,54 +214,43 @@ fn highlight_options_are_available_and_keyboard_usable_at_narrow_width() {
     assert_eq!(
         ui.get_highlight_color(),
         0,
-        "Up from 25% must return to yellow in the same column"
+        "Up from the strength slider must return to the selected color swatch"
     );
     assert_eq!(ui.get_highlight_opacity(), 0);
     assert!(!ui.get_highlight_options_visible());
 
     ui.set_highlight_color(2);
-    ui.set_highlight_opacity(1);
+    ui.set_highlight_opacity(0);
     ui.invoke_toggle_highlight_options();
     press_key(&ui, Key::DownArrow.into());
-    press_key(&ui, Key::Return.into());
+    press_key(&ui, Key::RightArrow.into());
+    press_key(&ui, Key::RightArrow.into());
+    assert_eq!(ui.get_highlight_opacity(), 2);
+    let slider = ElementHandle::find_by_accessible_label(&ui, "Highlight strength")
+        .next()
+        .expect("the strength slider must be accessible");
+    assert_eq!(slider.accessible_value().as_deref(), Some("60%"));
+    slider.invoke_accessible_increment_action();
+    assert_eq!(ui.get_highlight_opacity(), 3);
+    assert_eq!(slider.accessible_value().as_deref(), Some("100%"));
+    press_key(&ui, Key::RightArrow.into());
     assert_eq!(
         ui.get_highlight_opacity(),
-        2,
-        "Down on blue must preserve its column and land on 60% opacity"
+        3,
+        "Right at maximum strength must clamp at 100%"
     );
+    press_key(&ui, Key::Return.into());
     assert_eq!(ui.get_highlight_color(), 2);
     assert!(!ui.get_highlight_options_visible());
 
     ui.set_highlight_color(3);
-    ui.set_highlight_opacity(3);
     ui.invoke_toggle_highlight_options();
-    press_key(&ui, Key::UpArrow.into());
-    press_key(&ui, Key::RightArrow.into());
-    press_key(&ui, Key::Return.into());
-    assert_eq!(
-        ui.get_highlight_color(),
-        0,
-        "Right on pink must wrap within the color row"
-    );
-    assert_eq!(ui.get_highlight_opacity(), 3);
-    assert!(!ui.get_highlight_options_visible());
-
-    ui.invoke_toggle_highlight_options();
-    ElementHandle::find_by_accessible_label(&ui, "Highlight opacity 60%")
-        .next()
-        .expect("the opacity choices must be accessible")
-        .invoke_accessible_default_action();
-    assert_eq!(ui.get_highlight_opacity(), 2);
-    assert!(!ui.get_highlight_options_visible());
-
-    ui.set_highlight_color(3);
-    ui.invoke_toggle_highlight_options();
-    press_key(&ui, Key::RightArrow.into());
+    press_key(&ui, Key::LeftArrow.into());
     press_key(&ui, Key::Return.into());
     assert_eq!(
         ui.get_highlight_opacity(),
-        3,
-        "reopening after an opacity choice must restore focus to the opacity row"
+        2,
+        "reopening after a strength change must restore focus to the strength slider"
     );
     assert_eq!(
         ui.get_highlight_color(),
