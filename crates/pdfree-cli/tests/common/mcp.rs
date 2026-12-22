@@ -15,7 +15,7 @@ pub const PATIENCE: Duration = Duration::from_secs(120);
 pub struct Mcp {
     child: Child,
     stdin: Option<ChildStdin>,
-    lines: Receiver<String>,
+    lines: Receiver<Result<String, String>>,
     stderr: Option<JoinHandle<String>>,
     /// Everything the server wrote to stdout, in order.
     pub transcript: Vec<Value>,
@@ -92,9 +92,17 @@ impl Mcp {
         let stdout = BufReader::new(child.stdout.take().unwrap());
         let mut stderr = child.stderr.take().unwrap();
         let (sender, lines) = channel();
+        // Decode failures travel through the channel: a panic here would end
+        // the stream silently, and a `finish` waiting for EOF would read the
+        // disconnect as a clean close — invalid stdout would pass as valid.
         std::thread::spawn(move || {
             for line in stdout.lines() {
-                if sender.send(line.unwrap()).is_err() {
+                let broken = line.is_err();
+                if sender
+                    .send(line.map_err(|error| error.to_string()))
+                    .is_err()
+                    || broken
+                {
                     break;
                 }
             }
@@ -168,7 +176,8 @@ impl Mcp {
             let line = self
                 .lines
                 .recv_timeout(remaining)
-                .unwrap_or_else(|error| panic!("no response to request {id}: {error}"));
+                .unwrap_or_else(|error| panic!("no response to request {id}: {error}"))
+                .unwrap_or_else(|error| panic!("the server's stdout is not valid UTF-8: {error}"));
             self.transcript.push(frame(&line));
         }
     }
@@ -269,7 +278,8 @@ impl Mcp {
                 .checked_duration_since(Instant::now())
                 .unwrap_or_else(|| panic!("the server did not stop within {PATIENCE:?}"));
             match self.lines.recv_timeout(remaining) {
-                Ok(line) => self.transcript.push(frame(&line)),
+                Ok(Ok(line)) => self.transcript.push(frame(&line)),
+                Ok(Err(error)) => panic!("the server's stdout is not valid UTF-8: {error}"),
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                 Err(error) => panic!("the server did not stop: {error}"),
             }
