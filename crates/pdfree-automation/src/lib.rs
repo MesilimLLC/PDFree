@@ -13,7 +13,7 @@ mod signing;
 mod types;
 
 pub use error::*;
-pub use forms_detect::{DetectScope, validate_ocr_language};
+pub use forms_detect::{DetectScope, PACKAGED_OCR_LANGUAGES, validate_ocr_language};
 pub use mutation::validate_new_output;
 pub use print::{PrintCopyTarget, cleanup_print_target, create_print_target, invoke_system_print};
 pub use session::{AutomationSession, OpenOptions};

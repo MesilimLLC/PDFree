@@ -14,7 +14,7 @@ use std::path::Path;
 /// OCR languages with models packaged alongside PDFree. Keep in sync with
 /// `language_model` in `crates/pdf-engine/src/detection.rs`, which is the
 /// authoritative validation point inside the engine.
-const PACKAGED_OCR_LANGUAGES: [&str; 2] = ["eng", "spa"];
+pub const PACKAGED_OCR_LANGUAGES: [&str; 2] = ["eng", "spa"];
 
 /// Pages detection scans, in external 1-based numbering.
 #[derive(Clone, Debug, PartialEq, Eq)]
