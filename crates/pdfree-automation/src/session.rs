@@ -1,6 +1,6 @@
 use crate::{AutoError, DocumentCapabilities, DocumentInfoResult, PageSizeResult};
 use crossbeam_channel::Receiver;
-use pdf_engine::{DocumentInfo, Engine, EngineError, Event, FileAction};
+use pdf_engine::{DocumentInfo, Engine, EngineError, Event};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -75,8 +75,14 @@ pub(crate) struct SessionState {
 
 impl SessionState {
     /// Record that the session now works on `path`, which it just wrote.
-    pub fn saved_to(&mut self, path: PathBuf) {
-        self.on_disk = file_stamp(&path);
+    /// Record a completed write. `stamp` is the engine-captured publication
+    /// metadata, which is authoritative: the engine reads it microseconds
+    /// after writing, while re-reading it here would race an external
+    /// modification landing in the event-delivery window and adopt foreign
+    /// bytes as the clean baseline. The fallback exists only for platforms
+    /// whose filesystem cannot report times at all.
+    pub fn saved_to(&mut self, path: PathBuf, stamp: Option<FileStamp>) {
+        self.on_disk = stamp.or_else(|| file_stamp(&path));
         self.path = path;
         self.dirty = false;
     }
@@ -96,6 +102,15 @@ impl SessionState {
 }
 
 type FileStamp = (u64, std::time::SystemTime);
+
+/// The terminal result of an engine file operation. `written` distinguishes a
+/// rename that published bytes from one that resolved to the existing name
+/// and changed nothing; `stamp` is the engine-captured publication metadata.
+pub(crate) struct FileCompletion {
+    pub path: PathBuf,
+    pub written: bool,
+    pub stamp: Option<FileStamp>,
+}
 
 fn file_stamp(path: &std::path::Path) -> Option<FileStamp> {
     let metadata = std::fs::metadata(path).ok()?;
@@ -377,10 +392,7 @@ impl AutomationSession {
         }
     }
 
-    pub(crate) fn wait_file_done(
-        &self,
-        operation: u64,
-    ) -> Result<(PathBuf, FileAction), AutoError> {
+    pub(crate) fn wait_file_done(&self, operation: u64) -> Result<FileCompletion, AutoError> {
         let deadline = self.deadline()?;
         // File operations always resolve at the engine's publication gate:
         // either cancellation wins and the operation errors before anything is
@@ -406,9 +418,15 @@ impl AutomationSession {
                     document,
                     operation: id,
                     path,
-                    kind,
+                    written,
+                    stamp,
+                    ..
                 } if document == self.inner.document && id == operation => {
-                    return Ok((conventional_path(path), kind));
+                    return Ok(FileCompletion {
+                        path: conventional_path(path),
+                        written,
+                        stamp,
+                    });
                 }
                 Event::FileError {
                     document,
@@ -616,6 +634,15 @@ mod tests {
             path.display()
         );
         assert!(path.is_file());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn conventional_path_keeps_the_verbatim_prefix_for_long_paths() {
+        // The short form would exceed the length limit, so the prefix stays:
+        // without it most Windows programs could not address the file at all.
+        let long = PathBuf::from(r"\\?\D:\pdfree\").join("a".repeat(210));
+        assert_eq!(conventional_path(long.clone()), long);
     }
 
     #[cfg(windows)]

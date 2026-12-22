@@ -1086,6 +1086,9 @@ pub(super) fn run(
             // Set when a rename has already settled the source stamp from the bytes
             // it opened, so the completion below must not re-read the path.
             let mut stamp_settled = false;
+            // Set when a rename resolves to the existing name: nothing is
+            // written or moved, so FileDone must report written=false.
+            let mut noop_rename = false;
             let result = if command.document != document_id
                 || !shared.current_document(command.document)
             {
@@ -1298,6 +1301,7 @@ pub(super) fn run(
                                 // Same name: nothing moved, so the loaded stamp still
                                 // describes the bytes on screen.
                                 stamp_settled = true;
+                                noop_rename = true;
                                 Ok((source_path.clone(), FileAction::Rename))
                             }
                             Ok(target) => {
@@ -1417,11 +1421,26 @@ pub(super) fn run(
                         )
                         .ok();
                     }
+                    let written = !noop_rename && !matches!(kind, FileAction::Print);
+                    // Capture publication metadata here, microseconds after the
+                    // write settled inside this thread. A consumer reading
+                    // metadata only after receiving the event would race an
+                    // external modification landing in the event-delivery
+                    // window and adopt foreign bytes as the clean baseline.
+                    let stamp = if written {
+                        std::fs::metadata(&path)
+                            .ok()
+                            .and_then(|m| m.modified().ok().map(|t| (m.len(), t)))
+                    } else {
+                        None
+                    };
                     Event::FileDone {
                         document: command.document,
                         operation: command.operation,
                         path,
                         kind,
+                        written,
+                        stamp,
                     }
                 }
                 Err(message) => Event::FileError {

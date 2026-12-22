@@ -972,6 +972,7 @@ impl State {
                 operation,
                 path,
                 kind,
+                ..
             } if *document == self.document.document && *operation == self.editor.operation => {
                 ui.set_file_busy(false);
                 if *kind == FileAction::Print {

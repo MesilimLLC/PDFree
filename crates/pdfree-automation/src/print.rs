@@ -342,7 +342,7 @@ impl AutomationSession {
             return Err(AutoError::busy("PDF engine is busy"));
         }
         let copy_path = match self.wait_file_done(operation) {
-            Ok((path, _)) => path,
+            Ok(done) => done.path,
             Err(error) => {
                 if self.inner.outcome_unknown.load(Ordering::Acquire) {
                     // The engine may still be staging into the private

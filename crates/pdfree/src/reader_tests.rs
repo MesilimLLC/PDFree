@@ -9670,6 +9670,8 @@ fn browser_applies_deferred_selection_and_focus_when_file_busy_clears() {
         operation,
         path: "out.pdf".into(),
         kind: pdf_engine::FileAction::Save,
+        written: true,
+        stamp: None,
     };
     assert!(!state.borrow_mut().form_event(&ui, &done));
     settle();
@@ -9895,6 +9897,8 @@ fn file_done_does_not_replay_navigation_before_the_page_loads() {
         operation,
         path: "out.pdf".into(),
         kind: pdf_engine::FileAction::Save,
+        written: true,
+        stamp: None,
     };
     assert!(!state.borrow_mut().form_event(&ui, &done));
     let state_now = state.borrow();
@@ -10078,6 +10082,8 @@ fn file_done_does_not_replay_review_next_before_the_page_loads() {
         operation,
         path: "out.pdf".into(),
         kind: pdf_engine::FileAction::Save,
+        written: true,
+        stamp: None,
     };
     assert!(!state.borrow_mut().form_event(&ui, &done));
     assert_eq!(
@@ -10145,6 +10151,8 @@ fn file_done_does_not_replay_review_previous_before_the_page_loads() {
         operation,
         path: "out.pdf".into(),
         kind: pdf_engine::FileAction::Save,
+        written: true,
+        stamp: None,
     };
     assert!(!state.borrow_mut().form_event(&ui, &done));
     assert_eq!(
@@ -10257,6 +10265,8 @@ fn changed_form_requests_the_page_a_review_step_still_needs() {
         operation,
         path: "out.pdf".into(),
         kind: pdf_engine::FileAction::Save,
+        written: true,
+        stamp: None,
     };
     assert!(!state.borrow_mut().form_event(&ui, &done));
     assert_eq!(
@@ -10405,6 +10415,8 @@ fn form_focus_left_cancels_a_delayed_focus_restore() {
         operation,
         path: "out.pdf".into(),
         kind: pdf_engine::FileAction::Save,
+        written: true,
+        stamp: None,
     };
     assert!(!state.borrow_mut().form_event(&ui, &done));
     assert!(!ui.get_form_edit_focus_pending());
@@ -11660,6 +11672,8 @@ fn unrelated_form_response_does_not_resume_save_held_ordinary_next() {
         operation: state.borrow().editor.operation,
         path: "out.pdf".into(),
         kind: pdf_engine::FileAction::Save,
+        written: true,
+        stamp: None,
     };
     assert!(!state.borrow_mut().form_event(&ui, &done));
     assert_eq!(
@@ -11749,6 +11763,8 @@ fn navigation_waits_for_target_forms_and_abandons_failed_targets() {
         operation,
         path: "out.pdf".into(),
         kind: pdf_engine::FileAction::Save,
+        written: true,
+        stamp: None,
     };
     state.borrow_mut().form_event(&ui, &done);
     assert_eq!(
@@ -11854,6 +11870,8 @@ fn non_navigation_continuations_ignore_unrelated_navigation_waits() {
         operation: state.borrow().editor.operation,
         path: "out.pdf".into(),
         kind: pdf_engine::FileAction::Save,
+        written: true,
+        stamp: None,
     };
     state.borrow_mut().form_event(&ui, &file_done);
     assert_ne!(

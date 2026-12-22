@@ -628,7 +628,7 @@ impl AutomationSession {
         // engine reaches a terminal state. On success that is the recorded
         // stamp below; on failure the outcome is unknown and the lock moves
         // into the session, which releases it only when the engine is joined.
-        let (path, _) = match self.wait_file_done(operation) {
+        let done = match self.wait_file_done(operation) {
             Ok(done) => done,
             Err(error) => {
                 self.retain_save_lock(saving);
@@ -637,9 +637,10 @@ impl AutomationSession {
         };
         {
             let mut state = self.lock_state()?;
-            state.saved_to(path.clone());
+            state.saved_to(done.path.clone(), done.stamp);
         }
         drop(saving);
+        let path = done.path;
         Ok(OutputResult {
             bytes: file_size(&path),
             output: path,
@@ -666,11 +667,12 @@ impl AutomationSession {
         {
             return Err(AutoError::busy("PDF engine is busy"));
         }
-        let (path, _) = self.wait_file_done(operation)?;
+        let done = self.wait_file_done(operation)?;
         {
             let mut state = self.lock_state()?;
-            state.saved_to(path.clone());
+            state.saved_to(done.path.clone(), done.stamp);
         }
+        let path = done.path;
         Ok(OutputResult {
             bytes: file_size(&path),
             output: path,
@@ -693,11 +695,16 @@ impl AutomationSession {
         if !self.inner.engine.rename(document, operation, valid_name) {
             return Err(AutoError::busy("PDF engine is busy"));
         }
-        let (path, _) = self.wait_file_done(operation)?;
-        {
+        let done = self.wait_file_done(operation)?;
+        // A rename that resolves to the existing name writes nothing. The
+        // engine reports written=false then, and the previously recorded
+        // stamp is left in place: re-reading metadata here would adopt any
+        // external modification as the clean baseline.
+        if done.written {
             let mut state = self.lock_state()?;
-            state.saved_to(path.clone());
+            state.saved_to(done.path.clone(), done.stamp);
         }
+        let path = done.path;
         Ok(OutputResult {
             bytes: file_size(&path),
             output: path,
@@ -731,7 +738,8 @@ impl AutomationSession {
         ) {
             return Err(AutoError::busy("PDF engine is busy"));
         }
-        let (path, _) = self.wait_file_done(operation)?;
+        let done = self.wait_file_done(operation)?;
+        let path = done.path;
         Ok(OutputResult {
             bytes: file_size(&path),
             output: path,

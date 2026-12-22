@@ -192,12 +192,13 @@ impl AutomationSession {
         {
             return Err(AutoError::busy("PDF engine is busy"));
         }
-        let (path, _) = self.wait_file_done(save_operation)?;
+        let done = self.wait_file_done(save_operation)?;
         let revision = {
             let mut state = self.lock_state()?;
-            state.saved_to(path.clone());
+            state.saved_to(done.path.clone(), done.stamp);
             state.revision
         };
+        let path = done.path;
 
         let mut review_pages_external: Vec<u32> =
             review_pages.iter().map(|page| *page as u32 + 1).collect();

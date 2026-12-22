@@ -281,3 +281,31 @@ fn saving_in_place_refuses_to_erase_another_programs_change() {
     // Nothing is lost: the edit can still go to a new file.
     second.save_as(&unique_output("kept.pdf")).unwrap();
 }
+
+#[test]
+fn a_noop_rename_keeps_the_open_stamp_instead_of_adopting_foreign_bytes() {
+    let (session, path) = open_copy("office.pdf");
+    let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+    // Another program changes the file after it was opened.
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes.extend_from_slice(b"% foreign trailing bytes");
+    std::fs::write(&path, &bytes).unwrap();
+
+    // Renaming to the name the file already has writes nothing. If the
+    // session re-read the file metadata then, it would adopt the foreign
+    // bytes as the clean baseline and a later save would silently erase them.
+    session.rename(&name).unwrap();
+    session.apply_ops(&batch(vec![note()])).unwrap();
+    let error = session.save().unwrap_err();
+    assert_eq!(error.code(), "stale_revision");
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+}
+
+#[test]
+fn a_noop_rename_on_an_unchanged_file_still_allows_saving() {
+    let (session, path) = open_copy("office.pdf");
+    let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+    session.rename(&name).unwrap();
+    session.apply_ops(&batch(vec![note()])).unwrap();
+    session.save().unwrap();
+}
