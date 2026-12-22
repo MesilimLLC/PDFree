@@ -562,15 +562,16 @@ fn text(value: &serde_json::Value, key: &str) -> String {
 /// Read a saved field list and validate every field. An invalid field is an
 /// error, not a silent omission, so applying a damaged file is predictable.
 fn decode_field_map(source: &str) -> Result<Vec<FieldSpec>, String> {
-    let value = serde_json::from_str::<serde_json::Value>(source)
-        .map_err(|e| format!("The field list is not valid JSON: {e}"))?;
+    const UNREADABLE_LIST: &str =
+        "PDFree could not read this field list. Choose a file saved with Save field list.";
+    let value = serde_json::from_str::<serde_json::Value>(source).map_err(|_| UNREADABLE_LIST)?;
     if number(&value, "version") != Some(1.) {
         return Err("This field list uses an unsupported version.".into());
     }
     let fields = value
         .get("fields")
         .and_then(serde_json::Value::as_array)
-        .ok_or("The field list has no fields array.")?;
+        .ok_or(UNREADABLE_LIST)?;
     if fields.len() > 2_000 {
         return Err("A field list can hold at most 2,000 fields.".into());
     }
@@ -2489,7 +2490,7 @@ impl State {
             &pdf_date_text(&d.signing_time),
         );
         if let Some(c) = &d.certificate {
-            add("Certificate subject", &c.subject);
+            add("Issued to", &c.subject);
             add("Issued by", &c.issuer);
             add("Serial number", &c.serial);
             add("Valid from", &c.not_before);
@@ -3935,7 +3936,7 @@ impl State {
                     return true;
                 }
                 self.engine.clear_detection_cache();
-                self.cache_message(ui, "Clearing the detection cache…");
+                self.cache_message(ui, "Clearing saved field scan results…");
             }
             "form-export-values" | "form-import-values" => {
                 // An open inline draft commits first, or the read would miss
@@ -4410,7 +4411,7 @@ impl State {
             return;
         }
         if let (Some(certificate), Some(target)) = (certificate, target) {
-            ui.set_digital_target(format!("Output: {}", target.display()).into());
+            ui.set_digital_target(target.to_string_lossy().as_ref().into());
             self.forms.certificate = Some(certificate);
             self.forms.signed_target = Some(target);
             ui.set_digital_password("".into());
@@ -4846,7 +4847,13 @@ impl State {
                 ui.set_digital_signing(false);
                 ui.set_file_busy(false);
                 self.open(ui, path.clone());
-                ui.set_file_message(format!("Digital signature integrity verified · {} · certificate trust not evaluated",integrity.signer).into());
+                ui.set_file_message(
+                    format!(
+                        "Signature matches this PDF · {} · Certificate trust was not checked",
+                        integrity.signer
+                    )
+                    .into(),
+                );
                 true
             }
             Event::DetectionProgress {
@@ -4889,10 +4896,10 @@ impl State {
                 let scanned = self.forms.detection_pages.len().max(1);
 
                 let cache_note = if *cached_pages >= scanned {
-                    " Reused cached results; no page recognition was needed.".to_string()
+                    " Used saved results for all pages.".to_string()
                 } else if *cached_pages > 0 {
                     format!(
-                        " Reused cached results for {} page{}.",
+                        " Used saved results for {} page{}.",
                         cached_pages,
                         if *cached_pages == 1 { "" } else { "s" }
                     )
@@ -4916,7 +4923,7 @@ impl State {
                         )
                     } else if scanned == 1 {
                         format!(
-                            "No new fields found on {scope}. Draw one manually, or try a broader scope."
+                            "No new fields found on {scope}. Draw one manually, or try scanning more pages."
                         )
                     } else {
                         format!(
@@ -5815,7 +5822,7 @@ impl State {
         let pages = match pages {
             Ok(p) if scan_scope != 1 || p.len() <= 100 => p,
             Ok(_) => {
-                self.detection_error(ui, "Choose a range of at most 100 pages per detection run.");
+                self.detection_error(ui, "Choose up to 100 pages at a time.");
                 return;
             }
             Err(e) => {
