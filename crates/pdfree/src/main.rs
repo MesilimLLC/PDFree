@@ -1,5 +1,7 @@
 #![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
 
+#[cfg(test)]
+mod agent_compat_tests;
 mod app;
 #[cfg(test)]
 mod capture;

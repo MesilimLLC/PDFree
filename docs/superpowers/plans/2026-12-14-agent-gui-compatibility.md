@@ -710,3 +710,5 @@ git commit -m "test: add GUI agent validation workflow"
 - Independent of the document CLI/MCP plans, though final docs should cross-link them.
 - Slint MCP is UI introspection/control; it must not be described as a substitute for transactional document automation.
 - Do not start implementation until the user reviews the design and chooses an execution method.
+- Per the user's standing instruction, test suites are not run locally between tasks; each task is compiled, linted and pushed, and the PR's CI runs the tests.
+- Task 1: `mcp` is unconditional, so the ordinary workspace check already compiles it and neither check script changed. `build.rs` now emits element IDs in every profile, which made `SLINT_EMIT_DEBUG_INFO` meaningless; it was removed from the build script and CI. The feature adds 24 locked packages (protobuf code generation plus `httparse` and `async-net`); no existing package changed version.
