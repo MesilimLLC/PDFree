@@ -46,6 +46,7 @@ Statuses describe application behavior, not everything MuPDF could support.
 | Automation form detection | Implemented, experimental | OCR language threading, preview/install modes, mid-flight cancellation; same offline qualification limits as GUI detection |
 | Automation signing and verification | Implemented, experimental | Incremental signing of one unsigned field; encrypted-document verification through coordinator inspection; certificate claims reported without secret material |
 | Automation printing | Implemented, experimental | Shared primitives with the GUI; Windows copy retained for spooler, Linux private copy removed after CUPS resolution |
+| Live window access for local agents | Implemented, experimental | Off by default; token-protected IPC with read, control and full modes; optional Slint MCP debug server without authentication |
 | Agent CLI | Implemented, experimental | `pdfree-cli`: one JSON report per command, stable exit codes, passwords by environment variable only; Windows and Linux |
 | MCP server | Implemented, experimental | `pdfree-cli mcp`: stdio only; saving in place, renaming, signing and printing each need their own flag; Windows and Linux |
 | Redaction, searchable-text OCR, compression, conversion | Unsupported in prototype | Detection OCR does not add a text layer |

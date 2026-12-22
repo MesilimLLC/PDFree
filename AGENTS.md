@@ -94,6 +94,10 @@ caches, update checkers, or remote endpoints. Network use is limited to
 build-time toolchain/dependency bootstrap, and even that is pinned and
 checksum-verified wherever the scripts control it.
 
+The one exception is local and opt-in: the GUI's agent control socket
+(`--agent-ipc`) and Slint's MCP debug server (`SLINT_MCP_PORT`, loopback only)
+listen only when the person turns them on.
+
 ## Editing safety rules
 
 - **Page numbering**: automation and protocol surfaces are 1-based; pdf-engine

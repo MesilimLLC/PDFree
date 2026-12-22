@@ -74,7 +74,7 @@ fn page_number(input: &str, count: usize) -> Option<usize> {
 }
 
 impl State {
-    fn workbench_blocked(&self, ui: &AppWindow) -> bool {
+    pub fn workbench_blocked(&self, ui: &AppWindow) -> bool {
         self.dialog_open
             || ui.get_file_busy()
             || ui.get_pending_open()

@@ -58,6 +58,10 @@ pdfree-cli extract ./tests/corpus/office.pdf --pages 1 --output ./first-page.pdf
 
 New files never replace existing ones, and passwords are passed by environment variable name only. Read the [command reference](docs/agent/cli.md), or run `pdfree-cli guide` for the short version written for agents. `pdfree-cli mcp` offers the same operations to MCP clients; see the [server reference](docs/agent/mcp.md).
 
+## Local agents
+
+A local agent can work with an open window in two ways, both off by default: a token-protected control socket (`--agent-ipc=read|control|full`) and Slint's MCP debug server (`SLINT_MCP_PORT`, no authentication). See [driving the live window](docs/agent/gui.md).
+
 ## Validation
 
 Double-click the document filename in the header to rename the actual file in its current folder. Enter also saves the current highlights and notes and clears the Unsaved badge; undo/redo stays available. Confirming the current filename saves edits without moving the file. Escape cancels, and a missing `.pdf` extension is added. A conflict with another file or an invalid platform filename leaves the editor and your edits available.

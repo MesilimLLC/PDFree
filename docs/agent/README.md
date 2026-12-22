@@ -32,11 +32,10 @@ the index for that work.
   bounded number of documents open for one client. Reference:
   [mcp.md](mcp.md).
 
-## What arrives in later plans
+**Live window (implemented, experimental):**
 
-- **GUI compatibility**: inspectability and a guarded control bridge for the
-  live application. Plan:
-  `docs/superpowers/plans/2026-12-14-agent-gui-compatibility.md`.
+- An open PDFree window can be read and driven by a local agent, off by
+  default. Reference: [gui.md](gui.md).
 
 The shared design spec for all three is
 `docs/superpowers/specs/2026-12-14-agent-compatibility-design.md`. This index
