@@ -29,7 +29,7 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     ("Bookmarks", "bookmarks", ""),
     ("Form", "form-fill", ""),
     ("Manage pages", "page-tools", ""),
-    ("Annotations on this page", "annotation-list", ""),
+    ("Notes and highlights on this page", "annotation-list", ""),
     ("Highlight selection", "annotate-highlight", ""),
     ("Add note", "annotate-note", ""),
     ("Undo", "undo", "Ctrl+Z"),
@@ -42,7 +42,7 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     ("Single page view", "view-single", ""),
     ("Facing pages", "view-facing", ""),
     ("Toggle light or dark mode", "toggle-theme", ""),
-    ("Motion settings…", "motion-settings", ""),
+    ("Animation settings…", "motion-settings", ""),
     ("Keyboard shortcuts", "keyboard-help", ""),
     ("About PDFree", "about", ""),
     ("Toggle recent files", "toggle-recents", ""),
@@ -177,7 +177,7 @@ impl State {
                 if !self.workbench_blocked(ui) && ui.get_help_title().is_empty() {
                     ui.set_more_menu_visible(false);
                     ui.set_motion_settings_visible(true);
-                    ui.set_help_title("Motion settings".into());
+                    ui.set_help_title("Animation settings".into());
                     ui.invoke_focus_motion_settings();
                 } else {
                     ui.set_motion_return_more(false);
@@ -274,7 +274,8 @@ impl State {
             // Present removal as an explicit action rather than silently losing history.
             ui.set_help_title("Recent file unavailable".into());
             ui.set_help_body(
-                "The file may have moved. Use Remove from recents to forget this path.".into(),
+                "The file may have moved. Use Remove from recent files to take it off the list."
+                    .into(),
             );
             ui.set_missing_recent(path);
             ui.invoke_focus_help();

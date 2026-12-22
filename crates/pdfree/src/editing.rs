@@ -714,7 +714,7 @@ impl State {
                             to: to - 1,
                         },
                     ),
-                    _ => self.page_tool_message(ui, "Enter a valid destination page number."),
+                    _ => self.page_tool_message(ui, "Enter a page number in this PDF."),
                 }
             }
             "blank-page" if ui.get_can_assemble() => self.submit_edit(
