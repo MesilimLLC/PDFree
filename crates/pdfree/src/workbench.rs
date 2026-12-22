@@ -265,6 +265,8 @@ impl State {
         if ui.get_deck_visible() {
             ui.invoke_dismiss_deck();
         }
+        // Left open, its next dismissal would pull focus out from the screen.
+        ui.set_highlight_options_visible(false);
         ui.set_settings_focus(row);
         ui.set_agent_control_unsaved(false);
         ui.set_settings_visible(true);
@@ -400,20 +402,26 @@ impl State {
         }
         // Settings stay out of the list until someone types for one.
         if !query.is_empty() {
-            let blocked = self.workbench_blocked(ui);
+            let reason = if self.workbench_blocked(ui) {
+                "Finish the current task"
+            } else if !ui.get_help_title().is_empty() {
+                "Close the message first"
+            } else {
+                ""
+            };
             for &(label, row) in SETTINGS {
                 if let Some(score) = rank(label, &query) {
                     add(
                         score + 1,
                         "",
                         label.into(),
-                        if blocked {
-                            "Finish the current task"
-                        } else {
+                        if reason.is_empty() {
                             "Settings"
+                        } else {
+                            reason
                         }
                         .into(),
-                        !blocked,
+                        reason.is_empty(),
                         Command::Setting(row),
                     );
                 }

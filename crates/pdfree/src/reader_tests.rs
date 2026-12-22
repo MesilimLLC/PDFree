@@ -808,6 +808,31 @@ fn a_settings_result_stays_put_while_a_message_is_showing() {
 }
 
 #[test]
+fn settings_results_are_off_while_a_message_is_showing() {
+    let (ui, state) = settings_harness(1280., 850.);
+    ui.invoke_action("command-deck".into());
+    ui.set_help_title("Keyboard shortcuts".into());
+    state.borrow_mut().update_deck(&ui, "dark");
+    let row = ui.get_deck_rows().row_data(0).unwrap();
+    assert_eq!(row.label, "Dark or light mode");
+    assert!(!row.available);
+    assert_eq!(row.detail, "Close the message first");
+}
+
+#[test]
+fn opening_settings_closes_the_highlight_options() {
+    let (ui, state) = settings_harness(1280., 850.);
+    state.borrow_mut().open(&ui, fixture("blank.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |_, u| u.get_ready());
+    ui.invoke_toggle_highlight_options();
+    assert!(ui.get_highlight_options_visible());
+    // A screen reader can reach the gear past the popover.
+    control(&ui, "Settings").invoke_accessible_default_action();
+    assert!(ui.get_settings_visible());
+    assert!(!ui.get_highlight_options_visible());
+}
+
+#[test]
 fn arrows_follow_the_columns_when_only_spaces_are_typed() {
     let (ui, _state) = settings_harness(1280., 850.);
     ui.invoke_action("command-deck".into());
