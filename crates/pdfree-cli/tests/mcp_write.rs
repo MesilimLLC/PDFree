@@ -178,10 +178,7 @@ fn a_dirty_rename_needs_the_in_place_save_policy() {
     // in-place save in everything but name — exactly the bypass the policy
     // exists to close. Neither name may be written.
     for name in ["office.pdf", "renamed.pdf"] {
-        let error = client.err(
-            "pdfree_rename",
-            json!({"document": document, "name": name}),
-        );
+        let error = client.err("pdfree_rename", json!({"document": document, "name": name}));
         assert_eq!(error["data"]["code"], "permission_denied", "{name}");
         assert_eq!(std::fs::read(&copy).unwrap(), before, "{name}");
         assert_eq!(directory.names(), ["office.pdf"], "{name}");
