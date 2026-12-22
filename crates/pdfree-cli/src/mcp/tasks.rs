@@ -17,6 +17,11 @@ const POLL_INTERVAL_MS: u64 = 500;
 /// operation comes near the limit in practice — the longest time limit a
 /// client can ask for is half of this.
 const LIFETIME_MS: u64 = 2 * 60 * 60 * 1_000;
+/// How much longer the SDK task may live than the operation inside it. rmcp
+/// counts its TTL from task creation while the timeout starts when the
+/// closure runs, so without a grace the expiry sweep could fire first and
+/// store its generic error instead of the structured timeout.
+const TTL_GRACE_MS: u64 = 60_000;
 
 /// Run a tool as a task. It runs exactly as an ordinary call would; only the
 /// way its result reaches the client differs.
@@ -28,7 +33,7 @@ pub fn spawn(
 ) -> Task {
     let options = TaskOptions::new()
         .with_poll_interval_ms(POLL_INTERVAL_MS)
-        .with_ttl_ms(LIFETIME_MS);
+        .with_ttl_ms(LIFETIME_MS + TTL_GRACE_MS);
     tasks.spawn(options, move |context| {
         Box::pin(async move {
             let work = execute(shared, spec, arguments, context.cancelled());
