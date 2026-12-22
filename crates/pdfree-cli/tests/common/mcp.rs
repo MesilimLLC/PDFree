@@ -29,6 +29,14 @@ pub struct McpExit {
     pub stderr: String,
 }
 
+impl McpExit {
+    pub fn assert_absent(&self, secret: &str) {
+        for stream in [&self.stdout, &self.stderr] {
+            assert!(!stream.contains(secret), "secret leaked: {stream}");
+        }
+    }
+}
+
 /// Start a server and complete the handshake as a client without tasks.
 pub fn mcp(flags: &[&str]) -> Mcp {
     Mcp::start(flags, &[], json!({}))
@@ -166,6 +174,29 @@ impl Mcp {
         };
         assert_eq!(error["code"], expected, "{tool}: {response:#}");
         error.clone()
+    }
+
+    /// Call a tool as a client with tasks and return the task's id.
+    pub fn start_task(&mut self, tool: &str, arguments: Value) -> String {
+        let response = self.call(tool, arguments);
+        response["result"]["taskId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{tool} did not start a task: {response:#}"))
+            .to_owned()
+    }
+
+    /// Poll a task until it ends.
+    pub fn finish_task(&mut self, task: &str) -> Value {
+        loop {
+            let id = self.request("tasks/get", json!({"taskId": task}));
+            let response = self.response(id);
+            let state = &response["result"];
+            assert!(state["status"].is_string(), "{response:#}");
+            if state["status"] != "working" {
+                return state.clone();
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// Open a document and return its handle.

@@ -3,7 +3,7 @@
 use super::mutate::new_output;
 use super::read::query;
 use crate::cli::{DetectFormsArgs, InputArgs, SignArgs};
-use crate::input::{Source, absolute, has_extension, load_secret_env, select_pages};
+use crate::input::{Source, certificate_file, load_secret_env, select_pages};
 use crate::reporting::{Done, Failure, Outcome, respond};
 use pdfree_automation::{
     AutoError, AutomationSession, DetectScope, SecretPassword, clear_detection_cache,
@@ -36,20 +36,7 @@ pub fn sign(args: SignArgs) -> Outcome {
         let source = Source::try_from(&args.common)?;
         pdfree_protocol::parse_field_id(&args.field_id)
             .map_err(|error| AutoError::invalid_input(error.to_string()))?;
-        let certificate = absolute(&args.certificate)?;
-        if !has_extension(&certificate, &["p12", "pfx"]) {
-            return Err(AutoError::invalid_input(
-                "the certificate must be a PKCS#12 file with the .p12 or .pfx extension",
-            )
-            .into());
-        }
-        if !certificate.is_file() {
-            return Err(AutoError::invalid_input(format!(
-                "certificate {} is unavailable",
-                certificate.display()
-            ))
-            .into());
-        }
+        let certificate = certificate_file(&args.certificate)?;
         let output = new_output(&args.output, "pdf")?;
         let result =
             source

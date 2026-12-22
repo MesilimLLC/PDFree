@@ -21,6 +21,8 @@ pub enum Gate {
     Writes,
     InPlaceSave,
     Rename,
+    Signing,
+    Print,
 }
 
 impl McpPolicy {
@@ -30,6 +32,8 @@ impl McpPolicy {
             Gate::Writes => !self.read_only,
             Gate::InPlaceSave => self.allow_in_place_save,
             Gate::Rename => self.allow_rename,
+            Gate::Signing => self.allow_signing,
+            Gate::Print => self.allow_print,
         }
     }
 }

@@ -3,7 +3,7 @@
 
 pub mod mcp;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -177,4 +177,110 @@ pub fn text(path: &Path) -> &str {
 pub fn same_file(reported: &Value, expected: &Path) -> bool {
     std::fs::canonicalize(reported.as_str().unwrap()).unwrap()
         == std::fs::canonicalize(expected).unwrap()
+}
+
+pub const CERTIFICATE_VARIABLE: &str = "PDFREE_CLI_TEST_CERTIFICATE_PASSWORD";
+pub const CERTIFICATE_PASSWORD: &str = "sentinel-cert-password";
+
+pub fn ocr_available() -> bool {
+    std::env::var_os("PDFREE_OCR_DIR").is_some()
+}
+
+fn openssl(args: &[&str]) {
+    let binary = std::env::var_os("PDFREE_OPENSSL").unwrap_or_else(|| {
+        if cfg!(windows) {
+            "C:/Program Files/Git/usr/bin/openssl.exe".into()
+        } else {
+            "openssl".into()
+        }
+    });
+    let output = std::process::Command::new(binary)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "openssl failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// A throwaway self-signed certificate that never leaves the temporary folder.
+pub fn certificate(directory: &TempDir) -> PathBuf {
+    let key = directory.join("key.pem");
+    let certificate = directory.join("cert.pem");
+    let bundle = directory.join("test.pfx");
+    openssl(&[
+        "req",
+        "-x509",
+        "-newkey",
+        "rsa:2048",
+        "-keyout",
+        text(&key),
+        "-out",
+        text(&certificate),
+        "-days",
+        "2",
+        "-nodes",
+        "-subj",
+        "/CN=PDFree CLI Test Signer",
+    ]);
+    openssl(&[
+        "pkcs12",
+        "-export",
+        "-inkey",
+        text(&key),
+        "-in",
+        text(&certificate),
+        "-out",
+        text(&bundle),
+        "-passout",
+        &format!("pass:{CERTIFICATE_PASSWORD}"),
+        "-keypbe",
+        "AES-256-CBC",
+        "-certpbe",
+        "AES-256-CBC",
+        "-macalg",
+        "sha256",
+    ]);
+    bundle
+}
+
+/// A PDF with one unsigned signature field, and the id of that field.
+pub fn signable(directory: &TempDir) -> (PathBuf, String) {
+    let signable = directory.join("signable.pdf");
+    let batch = json!({
+        "schema_version": 1,
+        "operations": [{"type": "create_field", "spec": {
+            "page": 1,
+            "name": "approval",
+            "kind": "digital_signature",
+            "rect": {"left": 40.0, "top": 40.0, "right": 260.0, "bottom": 80.0},
+            "label": null,
+            "required": false,
+            "read_only": false,
+            "options": [],
+            "group": "",
+            "review": false,
+            "date_format": "YYYY-MM-DD",
+            "number_format": "1,234.56",
+            "currency": ""
+        }}]
+    });
+    cli(&[
+        "edit",
+        "tests/corpus/blank.pdf",
+        "--ops",
+        "-",
+        "--output",
+        text(&signable),
+    ])
+    .stdin(batch.to_string())
+    .report(0);
+    let forms = cli(&["forms", text(&signable)]).report(0);
+    let field = forms["result"]["fields"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    (signable, field)
 }

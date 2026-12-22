@@ -113,7 +113,7 @@ pub fn absolute(path: &Path) -> Result<PathBuf, AutoError> {
     Ok(resolved)
 }
 
-pub fn has_extension(path: &Path, allowed: &[&str]) -> bool {
+fn has_extension(path: &Path, allowed: &[&str]) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| {
@@ -121,6 +121,23 @@ pub fn has_extension(path: &Path, allowed: &[&str]) -> bool {
                 .iter()
                 .any(|allowed| extension.eq_ignore_ascii_case(allowed))
         })
+}
+
+/// Check a signing certificate as far as possible without its password.
+pub fn certificate_file(path: &Path) -> Result<PathBuf, AutoError> {
+    let certificate = absolute(path)?;
+    if !has_extension(&certificate, &["p12", "pfx"]) {
+        return Err(AutoError::invalid_input(
+            "the certificate must be a PKCS#12 file with the .p12 or .pfx extension",
+        ));
+    }
+    if !certificate.is_file() {
+        return Err(AutoError::invalid_input(format!(
+            "certificate {} is unavailable",
+            certificate.display()
+        )));
+    }
+    Ok(certificate)
 }
 
 /// Parse a page range against the open document. `parse_pages` returns

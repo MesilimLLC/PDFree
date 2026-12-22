@@ -125,6 +125,44 @@ pub struct RenameInput {
     pub name: String,
 }
 
+#[derive(Deserialize, JsonSchema)]
+pub struct DetectFormsInput {
+    /// Handle returned by pdfree_open.
+    pub document: String,
+    /// Pages, counted from 1, such as "1-3,5". Every page when omitted.
+    pub pages: Option<String>,
+    /// Add the detected fields to the new PDF instead of only listing them.
+    #[serde(default)]
+    pub confirm: bool,
+    /// OCR language: "eng" or "spa".
+    #[serde(default = "default_language")]
+    pub language: String,
+    /// Absolute path of the PDF to create. It must not exist.
+    pub output: PathBuf,
+    /// Time limit for the scan in milliseconds, up to 3600000. At least five
+    /// minutes when omitted.
+    pub timeout_ms: Option<u64>,
+}
+
+fn default_language() -> String {
+    "eng".to_owned()
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct SignInput {
+    /// Handle returned by pdfree_open.
+    pub document: String,
+    /// Id of an unsigned digital signature field, from pdfree_forms.
+    pub field_id: String,
+    /// Absolute path of the PKCS#12 certificate file (.p12 or .pfx).
+    pub certificate: PathBuf,
+    /// Name of the environment variable, set for this server, that holds the
+    /// certificate password. Never the password itself.
+    pub certificate_password_env: String,
+    /// Absolute path of the PDF to create. It must not exist.
+    pub output: PathBuf,
+}
+
 #[derive(JsonSchema, Serialize)]
 pub struct OpenResult {
     /// Handle for the other tools.

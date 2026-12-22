@@ -27,6 +27,8 @@ type Run = Box<dyn Fn(&Call, JsonObject) -> Result<Value, AutoError> + Send + Sy
 pub struct ToolSpec {
     pub tool: Tool,
     pub gate: Gate,
+    /// Whether a client that supports tasks gets one for this tool.
+    pub task: bool,
     run: Run,
 }
 
@@ -48,6 +50,7 @@ impl ToolSpec {
             tool: Tool::new(name, description, input)
                 .with_raw_output_schema(schema_for_output::<O>()),
             gate: Gate::Always,
+            task: false,
             run: Box::new(move |call, arguments| {
                 let result = handler(call, parse(&schema, arguments)?)?;
                 serde_json::to_value(result).map_err(|_| {
@@ -78,6 +81,11 @@ impl ToolSpec {
         });
         self
     }
+
+    pub fn with_task(mut self) -> Self {
+        self.task = true;
+        self
+    }
 }
 
 /// Every tool this server has, whatever the policy.
@@ -85,6 +93,7 @@ pub fn all_tools() -> Vec<ToolSpec> {
     let mut tools = vec![super::discovery::capabilities_tool()];
     tools.extend(super::tools_read::tools());
     tools.extend(super::tools_write::tools());
+    tools.extend(super::tools_advanced::tools());
     tools
 }
 
@@ -247,7 +256,7 @@ pub async fn execute(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mcp::types::OpenInput;
+    use crate::mcp::types::{CloseResult, NoInput, OpenInput};
 
     #[test]
     fn no_tool_accepts_a_password_value() {
@@ -261,6 +270,72 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn task_tools_are_exactly_the_documented_set() {
+        let mut names: Vec<_> = all_tools()
+            .into_iter()
+            .filter(|spec| spec.task)
+            .map(|spec| spec.tool.name)
+            .collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            [
+                "pdfree_annotations",
+                "pdfree_apply_ops",
+                "pdfree_detect_forms",
+                "pdfree_extract",
+                "pdfree_forms",
+                "pdfree_links",
+                "pdfree_print",
+                "pdfree_render_page",
+                "pdfree_save_as",
+                "pdfree_search",
+                "pdfree_sign",
+                "pdfree_split",
+                "pdfree_text",
+            ]
+        );
+    }
+
+    /// A cancel can arrive just after a file was published. The caller must
+    /// still learn that the file exists.
+    #[test]
+    fn a_result_that_beats_cancellation_is_still_reported() {
+        fn publishes_after_cancel(call: &Call, _: NoInput) -> Result<CloseResult, AutoError> {
+            while !call.cancellation.lock().requested {
+                std::thread::yield_now();
+            }
+            Ok(CloseResult {
+                document: "published".to_owned(),
+                closed: true,
+            })
+        }
+        let policy = McpPolicy {
+            read_only: false,
+            allow_in_place_save: false,
+            allow_rename: false,
+            allow_signing: false,
+            allow_print: false,
+            max_docs: 1,
+            timeout_ms: 1_000,
+        };
+        let spec = ToolSpec::new("publish", "test", publishes_after_cancel);
+        let result = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(execute(
+                Arc::new(Shared::new(policy)),
+                Arc::new(spec),
+                JsonObject::new(),
+                std::future::ready(()),
+            ));
+        let Ok(result) = result else {
+            panic!("the published result was lost");
+        };
+        assert_eq!(result["document"], "published");
     }
 
     #[test]

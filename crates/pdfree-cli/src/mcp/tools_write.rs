@@ -17,7 +17,8 @@ pub fn tools() -> Vec<ToolSpec> {
             apply_ops,
         )
         .gate(Gate::Writes)
-        .effect(Effect::Replaces),
+        .effect(Effect::Replaces)
+        .with_task(),
         ToolSpec::new(
             "pdfree_undo",
             "Undo the last batch of operations.",
@@ -34,21 +35,24 @@ pub fn tools() -> Vec<ToolSpec> {
             save_as,
         )
         .gate(Gate::Writes)
-        .effect(Effect::Adds),
+        .effect(Effect::Adds)
+        .with_task(),
         ToolSpec::new(
             "pdfree_extract",
             "Copy pages to a new PDF. This is not secure redaction: removed content can survive in the file.",
             extract,
         )
         .gate(Gate::Writes)
-        .effect(Effect::Adds),
+        .effect(Effect::Adds)
+        .with_task(),
         ToolSpec::new(
             "pdfree_split",
             "Split the document into two new PDFs in an existing folder. This is not secure redaction.",
             split,
         )
         .gate(Gate::Writes)
-        .effect(Effect::Adds),
+        .effect(Effect::Adds)
+        .with_task(),
         ToolSpec::new(
             "pdfree_save",
             "Replace the file the document was opened from, or last saved to, with the edited document. Use it only when the user asked to change that file.",
