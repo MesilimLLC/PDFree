@@ -41,6 +41,20 @@ pub(crate) use forms::{reveal_browser_row, update_browser_window};
 /// replace it before the first show, and tests get the same defaults.
 pub fn new_window() -> Result<AppWindow, slint::PlatformError> {
     let ui = AppWindow::new()?;
+    let limit = pdf_engine::SigningDetails::MAX_FIELD_CHARACTERS as i32;
+    ui.set_digital_field_limit(limit);
+    ui.on_digital_field_count(|value| {
+        i32::try_from(pdf_engine::SigningDetails::field_character_count(
+            value.as_str(),
+        ))
+        .unwrap_or(i32::MAX)
+    });
+    ui.on_digital_format_overage(move |template, excess| {
+        template
+            .replace("{n}", &excess.to_string())
+            .replace("{limit}", &limit.to_string())
+            .into()
+    });
     crate::i18n::apply_defaults(&ui, viewer_core::Locale::EnUs);
     Ok(ui)
 }

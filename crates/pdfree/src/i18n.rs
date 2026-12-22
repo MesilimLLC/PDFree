@@ -220,6 +220,14 @@ fn signing_status(message: &str) -> Option<String> {
             return Some(format!("{} contiene un texto reservado.", label(l)));
         }
     }
+    if message
+        == "The signature matched this file, but its certificate could not be read for display."
+    {
+        return Some(
+            "La firma coincidió con este archivo, pero no se pudo leer su certificado para mostrarlo."
+                .into(),
+        );
+    }
     if let Some(rest) = message.strip_prefix("Exported the signer's public certificate to ") {
         let path = rest.strip_suffix(". It contains no private key.")?;
         return Some(format!(
@@ -547,12 +555,14 @@ pub fn text(locale: Locale) -> FormText {
             count_reason: "Motivo".into(),
             count_location: "Ubicación".into(),
             count_contact: "Contacto".into(),
-            limit_over_mid: " supera en ".into(),
-            limit_over_end: " caracteres el límite de 200.".into(),
+            limit_over_reason: "El motivo supera en {n} el límite de {limit} caracteres.".into(),
+            limit_over_location: "La ubicación supera en {n} el límite de {limit} caracteres.".into(),
+            limit_over_contact: "El contacto supera en {n} el límite de {limit} caracteres.".into(),
             details_open: "Detalles de la firma…".into(),
             details_title: "Detalles de la firma".into(),
             details_export: "Exportar certificado…".into(),
             details_close: "Cerrar".into(),
+            details_trust_note: "PDFree confirmó que la firma coincide con este archivo. No comprobó si el certificado es de confianza o está revocado. El motivo, la ubicación, el contacto y la hora son declaraciones del firmante.".into(),
             page_prefix: "Página ".into(),
             loading_field: "Cargando el campo seleccionado…".into(),
             field_fallback: "Campo sin etiqueta".into(),
@@ -700,12 +710,14 @@ pub fn text(locale: Locale) -> FormText {
             count_reason: "Reason".into(),
             count_location: "Location".into(),
             count_contact: "Contact".into(),
-            limit_over_mid: " is ".into(),
-            limit_over_end: " characters over the 200 limit.".into(),
+            limit_over_reason: "Reason exceeds the {limit}-character limit by {n}.".into(),
+            limit_over_location: "Location exceeds the {limit}-character limit by {n}.".into(),
+            limit_over_contact: "Contact exceeds the {limit}-character limit by {n}.".into(),
             details_open: "Signature details…".into(),
             details_title: "Signature details".into(),
             details_export: "Export certificate…".into(),
             details_close: "Close".into(),
+            details_trust_note: "PDFree confirmed the signature matches this file. It did not check whether the certificate is trusted or revoked, and the reason, location, contact and time are the signer's own statements.".into(),
             page_prefix: "Page ".into(),
             loading_field: "Loading the selected field…".into(),
             field_fallback: "Unlabelled field".into(),
@@ -781,6 +793,13 @@ mod tests {
         assert_eq!(
             status(Locale::EsEs, "Reason must be at most 200 characters."),
             "El motivo debe tener como máximo 200 caracteres."
+        );
+        assert_eq!(
+            status(
+                Locale::EsEs,
+                "The signature matched this file, but its certificate could not be read for display."
+            ),
+            "La firma coincidió con este archivo, pero no se pudo leer su certificado para mostrarlo."
         );
         assert_eq!(
             status(Locale::EsEs, "Could not export the certificate: denied"),

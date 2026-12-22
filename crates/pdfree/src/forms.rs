@@ -2501,8 +2501,11 @@ impl State {
         // Not a label/value pair: say it as a note under the rows.
         ui.set_signature_details_error(false);
         ui.set_signature_details_message(if d.certificate.is_none() {
-            "The signature matched this file, but its certificate could not be read for display."
-                .into()
+            crate::i18n::status(
+                locale,
+                "The signature matched this file, but its certificate could not be read for display.",
+            )
+            .into()
         } else {
             "".into()
         });
@@ -4419,6 +4422,10 @@ impl State {
     }
     fn apply_digital_signature(&mut self, ui: &AppWindow) {
         if !self.certificate_can_import(ui) {
+            return;
+        }
+        if ui.get_digital_over_limit() {
+            ui.set_digital_status("".into());
             return;
         }
         // Refuse bad text while the dialog still holds the certificate and

@@ -82,10 +82,16 @@ pub struct SigningDetails {
     pub location: String,
     pub contact: String,
 }
-const MAX_DETAIL: usize = 200;
 /// Longest signature detail text shown from a file; longer values are cut.
 const MAX_DISPLAY_TEXT: usize = 1000;
 impl SigningDetails {
+    /// Maximum number of Unicode scalar values in each optional field after trimming.
+    pub const MAX_FIELD_CHARACTERS: usize = 200;
+
+    pub fn field_character_count(value: &str) -> usize {
+        value.trim().chars().count()
+    }
+
     /// Check the limits without keeping the trimmed copy, so a dialog can
     /// refuse bad text before it discards the password.
     pub fn validate(&self) -> Result<()> {
@@ -93,10 +99,11 @@ impl SigningDetails {
     }
     fn validated(&self) -> Result<Self> {
         let clean = |label: &str, value: &str| -> Result<String> {
-            let value = value.trim();
-            if value.chars().count() > MAX_DETAIL {
-                return Err(format!("{label} must be at most {MAX_DETAIL} characters."));
+            let limit = Self::MAX_FIELD_CHARACTERS;
+            if Self::field_character_count(value) > limit {
+                return Err(format!("{label} must be at most {limit} characters."));
             }
+            let value = value.trim();
             if value.chars().any(char::is_control) {
                 return Err(format!("{label} cannot contain control characters."));
             }
