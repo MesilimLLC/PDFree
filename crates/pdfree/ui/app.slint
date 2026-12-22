@@ -3595,7 +3595,7 @@ export component AppWindow inherits Window {
         changed visible => {
             // Focus moves to the password on open, and back to the document on
             // close so the shortcuts that depend on focus keep working.
-            if self.visible { signing-scroll.content-y = 0px; dpw.focus(); } else { root.focus-document(); }
+            if self.visible { target-scroll.content-y = 0px; signing-scroll.content-y = 0px; dpw.focus(); } else { root.focus-document(); }
         }
         TouchArea {}
         digital-keys := FocusScope {
@@ -3609,7 +3609,15 @@ export component AppWindow inherits Window {
                 padding: 20px; spacing: 14px;
                 Text { text: root.form-text.kind_digital_signature; font-size: 22px; font-weight: 700; color: Theme.text-primary; }
                 Text { text: root.form-text.sign_explain; wrap: word-wrap; color: Theme.text-secondary; }
-                Text { text: root.digital-target; wrap: word-wrap; color: Theme.text-secondary; }
+                // A long path scrolls on its own, so it never pushes the fields
+                // or buttons out of a small window.
+                target-scroll := ScrollView {
+                    height: min(target-lines.preferred-height, 64px);
+                    target-lines := VerticalLayout {
+                        alignment: start;
+                        Text { text: root.digital-target; wrap: word-wrap; color: Theme.text-secondary; }
+                    }
+                }
                 signing-scroll := ScrollView {
                     min-height: 0px;
                     preferred-height: signing-fields.preferred-height;

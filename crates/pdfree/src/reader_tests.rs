@@ -12158,3 +12158,30 @@ fn signature_dialogs_localize_the_certificate_note_and_word_the_overage() {
         "La firma coincide con este archivo, pero no se pudo leer su certificado para mostrarlo."
     );
 }
+
+#[test]
+fn signing_dialog_long_output_path_keeps_controls_on_screen() {
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window: MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer),
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = new_window().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(680., 480.));
+    ui.show().unwrap();
+    ui.set_digital_target(format!("Output: /{}signed.pdf", "a folder name/".repeat(214)).into());
+    ui.set_digital_password("secret".into());
+    ui.set_digital_visible(true);
+    let _ = ui.window().take_snapshot().unwrap();
+    crate::capture::snapshot(&ui, "signing-dialog-long-path").unwrap();
+
+    // The dialog keeps a 20px margin inside the window.
+    let form = ui.get_form_text();
+    for label in [form.sign_password, form.cancel, form.sign_apply] {
+        let element = ElementHandle::find_by_accessible_label(&ui, &label)
+            .next()
+            .unwrap_or_else(|| panic!("{label} is not on screen"));
+        let bottom = element.absolute_position().y + element.size().height;
+        assert!(bottom <= 460., "{label} ends at {bottom}");
+    }
+}
