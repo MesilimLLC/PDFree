@@ -48,11 +48,25 @@ impl SaveLock {
 /// `Ok(None)` means another process holds the lock.
 #[cfg(not(windows))]
 fn try_lock(document: &Path) -> std::io::Result<Option<File>> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
     // Saving replaces the document, so a lock on the file itself would stay
-    // with the old copy. Its folder stays, and locking it leaves no extra file.
-    let folder = File::open(document.parent().unwrap_or(document))?;
-    match folder.try_lock() {
-        Ok(()) => Ok(Some(folder)),
+    // with the old copy, and locking its folder would also serialize saves of
+    // unrelated documents beside it. A zero-length file in the temporary
+    // directory keyed by the document path contends per document instead.
+    // It is never unlinked: removing it while another process holds it open
+    // would let a third create a replacement and lock that instead, and the
+    // empty artifacts are reclaimed with the temporary directory.
+    let mut hasher = DefaultHasher::new();
+    document.to_string_lossy().hash(&mut hasher);
+    let lock = std::env::temp_dir().join(format!("pdfree-save-{:016x}.lock", hasher.finish()));
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
         Err(std::fs::TryLockError::WouldBlock) => Ok(None),
         Err(std::fs::TryLockError::Error(error)) => Err(error),
     }
