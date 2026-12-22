@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::VecDeque;
 
 const BUDGET: usize = 128 * 1024 * 1024;
 const MAX_STATES: usize = 201;
@@ -100,7 +100,7 @@ pub fn parse_pages(input: &str, total: usize) -> Result<Vec<usize>, String> {
     if input.len() > 8192 || total == 0 || total > MAX_PAGES || input.trim().is_empty() {
         return Err("Enter page numbers or ranges, for example 1-3,5.".into());
     }
-    let mut pages = BTreeSet::new();
+    let mut pages = Vec::new();
     let number = |s: &str| -> Result<usize, String> {
         let value = s
             .trim()
@@ -111,15 +111,33 @@ pub fn parse_pages(input: &str, total: usize) -> Result<Vec<usize>, String> {
         }
         Ok(value)
     };
+    // Validate into intervals first and expand them in sorted order. Ranges
+    // like 1-1000000 repeated hundreds of times fit the input cap yet would
+    // each iterate a million pages; merging skips anything already covered,
+    // so expansion never exceeds the page count no matter how ranges overlap.
+    let mut intervals = Vec::new();
     for item in input.split(',') {
         if let Some((first, last)) = item.split_once('-') {
             let (first, last) = (number(first)?, number(last)?);
             if first > last {
                 return Err("Page ranges must run from smaller to larger numbers.".into());
             }
-            pages.extend((first..=last).map(|p| p - 1));
+            intervals.push((first - 1, last - 1));
         } else {
-            pages.insert(number(item)? - 1);
+            let page = number(item)? - 1;
+            intervals.push((page, page));
+        }
+    }
+    intervals.sort_unstable();
+    let mut covered = None;
+    for (first, last) in intervals {
+        let start = match covered {
+            Some(end) if first <= end => end + 1,
+            _ => first,
+        };
+        if start <= last {
+            pages.extend(start..=last);
+            covered = Some(covered.map_or(last, |end: usize| end.max(last)));
         }
     }
     Ok(pages.into_iter().collect())
@@ -128,6 +146,26 @@ pub fn parse_pages(input: &str, total: usize) -> Result<Vec<usize>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn parse_pages_merges_overlapping_ranges_without_duplicates() {
+        // Sorted, unique, zero-based — and ranges that overlap or repeat
+        // expand each covered page at most once.
+        assert_eq!(parse_pages("1-3,2-4", 5).unwrap(), vec![0, 1, 2, 3]);
+        assert_eq!(parse_pages("3,1,2-3", 5).unwrap(), vec![0, 1, 2]);
+        assert_eq!(parse_pages("1-5,1-5,1-5", 5).unwrap(), vec![0, 1, 2, 3, 4]);
+        assert_eq!(parse_pages("2-4,1-2", 5).unwrap(), vec![0, 1, 2, 3]);
+        assert_eq!(parse_pages("5,1-2,4", 5).unwrap(), vec![0, 1, 3, 4]);
+    }
+
+    #[test]
+    fn parse_pages_repeated_full_ranges_stay_bounded() {
+        // Hundreds of repetitions of a document-spanning range fit the input
+        // cap; the expansion must not iterate the span again for each of them.
+        let input = "1-1000,".repeat(100);
+        let pages = parse_pages(input.trim_end_matches(','), 1000).unwrap();
+        assert_eq!(pages.len(), 1000);
+    }
+
     #[test]
     fn revisions_survive_save_undo_and_branch() {
         let mut h = SnapshotHistory::new(vec![0]).unwrap();
