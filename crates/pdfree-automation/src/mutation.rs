@@ -714,15 +714,21 @@ impl AutomationSession {
         // be erased silently, and no other writer may slip between the check
         // and the publication. The lock discipline matches save() — held
         // across the operation, retained only when the outcome is unknown.
-        let saving = SaveLock::acquire(&self.path(), self.deadline()?, &self.inner.cancelled)?;
-        let revision = {
+        // The dirty check is session-internal state, serialized by the
+        // request lock alone — running it before lock acquisition keeps a
+        // refusal from waiting on (or creating) the interprocess lock at all.
+        if require_clean {
             let state = self.lock_state()?;
-            state.ensure_unchanged_on_disk()?;
-            if require_clean && state.dirty {
+            if state.dirty {
                 return Err(AutoError::invalid_input(
                     "the document has unsaved edits; save or discard them before renaming",
                 ));
             }
+        }
+        let saving = SaveLock::acquire(&self.path(), self.deadline()?, &self.inner.cancelled)?;
+        let revision = {
+            let state = self.lock_state()?;
+            state.ensure_unchanged_on_disk()?;
             state.revision
         };
         let document = self.inner.document;
