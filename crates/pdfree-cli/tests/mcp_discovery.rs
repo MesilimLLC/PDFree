@@ -60,7 +60,7 @@ fn resources_list_and_read_exact_agent_onboarding_content() {
     assert!(ops.contains("add_note"));
     let (_, skill) = read(&mut client, "pdfree://agent-skill");
     assert!(skill.contains("--password-env"));
-    assert!(skill.contains("never overwrite a file"));
+    assert!(skill.to_ascii_lowercase().contains("never overwrite"));
 
     let id = client.request("resources/read", json!({"uri": "file:///etc/passwd"}));
     assert!(client.response(id)["error"].is_object());

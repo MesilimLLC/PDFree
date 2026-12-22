@@ -31,7 +31,7 @@ appear in `tools/list` and cannot be called.
 
 | Arguments | Effect |
 |---|---|
-| none | Read, edit in memory, and write new files. Existing files are never overwritten. |
+| none | Read, edit in memory, and write new files. Document files are never overwritten — but `pdfree_clear_cache` does delete the desktop app's cached detection results. |
 | `--read-only` | Read only. No edits and no output files. Cannot be combined with an `--allow-` flag. |
 | `--allow-in-place-save` | Adds `pdfree_save`, which replaces the opened file. |
 | `--allow-rename` | Adds `pdfree_rename`. |
