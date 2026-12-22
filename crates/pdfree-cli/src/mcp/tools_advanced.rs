@@ -62,9 +62,16 @@ fn verify(call: &Call, input: DocumentInput) -> Result<VerifyResult, AutoError> 
 }
 
 fn detect_forms(call: &Call, input: DetectFormsInput) -> Result<DetectFormsResult, AutoError> {
-    let timeout_ms = input
-        .timeout_ms
-        .unwrap_or_else(|| call.shared.policy.timeout_ms.max(DETECTION_TIMEOUT_MS));
+    // The derived default is the server's operation timeout raised to what a
+    // scan needs, clamped to the validated range: a server started with a
+    // longer --timeout-ms must not make a caller that never asked for a
+    // timeout fail validation as if it had.
+    let timeout_ms = input.timeout_ms.unwrap_or_else(|| {
+        call.shared
+            .policy
+            .timeout_ms
+            .clamp(DETECTION_TIMEOUT_MS, MAX_DETECTION_TIMEOUT_MS)
+    });
     if !(1..=MAX_DETECTION_TIMEOUT_MS).contains(&timeout_ms) {
         return Err(AutoError::invalid_input(format!(
             "timeout_ms must be from 1 to {MAX_DETECTION_TIMEOUT_MS}"
