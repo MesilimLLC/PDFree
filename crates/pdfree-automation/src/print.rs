@@ -412,6 +412,15 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
+    /// Held by every test that launches a client. A launch made while another
+    /// test is still writing its fake `lp` inherits the open file, and running
+    /// that script then fails with "Text file busy".
+    fn launching() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn test_dir() -> PathBuf {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let directory = std::env::temp_dir().join(format!(
@@ -433,6 +442,7 @@ mod tests {
 
     #[test]
     fn cups_submission_protects_the_copy_and_reports_acceptance() {
+        let _launching = launching();
         let directory = test_dir();
         let path = directory.join("print.pdf");
         let command = fake_lp(
@@ -448,6 +458,7 @@ mod tests {
 
     #[test]
     fn cups_rejection_reports_stderr_detail() {
+        let _launching = launching();
         let directory = test_dir();
         let path = directory.join("print.pdf");
         let command = fake_lp(&directory, "lp-fail", "echo nope >&2; exit 1");
@@ -455,6 +466,18 @@ mod tests {
 
         let error = submit_to_cups(command.as_os_str(), &path).unwrap_err();
         assert!(error.contains("nope"), "unexpected error: {error}");
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn cups_submission_reports_a_missing_client() {
+        let _launching = launching();
+        let directory = test_dir();
+        let path = directory.join("print.pdf");
+        std::fs::write(&path, b"print data").unwrap();
+
+        let error = submit_to_cups(directory.join("missing-lp").as_os_str(), &path).unwrap_err();
+        assert!(error.contains("cups-client"), "unexpected error: {error}");
         let _ = std::fs::remove_dir_all(&directory);
     }
 }

@@ -285,6 +285,16 @@ fn run(encrypted: bool) {
     let tampered_path = dir.join("tampered.pdf");
     std::fs::write(&tampered_path, tampered).unwrap();
     assert!(verify_signature(&tampered_path, field.id.field, password).is_err());
+    // A change appended after signing is named as such, not a generic failure.
+    let mut appended = std::fs::read(&signed).unwrap();
+    appended.extend_from_slice(b"\n% appended after signing\n");
+    let appended_path = dir.join("appended.pdf");
+    std::fs::write(&appended_path, appended).unwrap();
+    let appended_error = verify_signature(&appended_path, field.id.field, password).unwrap_err();
+    assert!(
+        appended_error.contains("changed after it was signed"),
+        "{appended_error}"
+    );
     if let Some(evidence) = std::env::var_os("PDFREE_FORM_EVIDENCE_DIR") {
         std::fs::create_dir_all(&evidence).unwrap();
         std::fs::copy(

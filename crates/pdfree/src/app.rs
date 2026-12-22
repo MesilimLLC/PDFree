@@ -37,10 +37,37 @@ pub use editing::ToolDialog;
 pub use forms::{FieldMapDialog, ValuesDialog};
 pub(crate) use forms::{reveal_browser_row, update_browser_window};
 
+/// A signature detail as it is counted and signed. The note fields wrap, so a
+/// paste can carry line breaks or tabs; signing refuses control characters.
+/// The editors keep the pasted text, which preserves their caret and undo.
+fn one_line(value: &str) -> String {
+    value.replace("\r\n", " ").replace(['\r', '\n', '\t'], " ")
+}
+
+/// The optional details the signing dialog currently holds.
+fn signing_details(ui: &AppWindow) -> pdf_engine::SigningDetails {
+    pdf_engine::SigningDetails {
+        reason: one_line(&ui.get_digital_reason()),
+        location: one_line(&ui.get_digital_location()),
+        contact: one_line(&ui.get_digital_contact()),
+    }
+}
+
 /// Create a window with the English panel copy already applied. Settings can
 /// replace it before the first show, and tests get the same defaults.
 pub fn new_window() -> Result<AppWindow, slint::PlatformError> {
     let ui = AppWindow::new()?;
+    let limit = pdf_engine::SigningDetails::MAX_FIELD_CHARACTERS as i32;
+    ui.set_digital_field_limit(limit);
+    ui.on_digital_field_count(|value| {
+        i32::try_from(pdf_engine::SigningDetails::field_character_count(
+            &one_line(&value),
+        ))
+        .unwrap_or(i32::MAX)
+    });
+    ui.on_digital_format_overage(move |template, excess| {
+        crate::i18n::interpolate_overage(template.as_str(), excess, limit).into()
+    });
     crate::i18n::apply_defaults(&ui, viewer_core::Locale::EnUs);
     Ok(ui)
 }

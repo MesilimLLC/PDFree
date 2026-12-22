@@ -82,10 +82,16 @@ pub struct SigningDetails {
     pub location: String,
     pub contact: String,
 }
-const MAX_DETAIL: usize = 200;
 /// Longest signature detail text shown from a file; longer values are cut.
 const MAX_DISPLAY_TEXT: usize = 1000;
 impl SigningDetails {
+    /// Maximum number of Unicode scalar values in each optional field after trimming.
+    pub const MAX_FIELD_CHARACTERS: usize = 200;
+
+    pub fn field_character_count(value: &str) -> usize {
+        value.trim().chars().count()
+    }
+
     /// Check the limits without keeping the trimmed copy, so a dialog can
     /// refuse bad text before it discards the password.
     pub fn validate(&self) -> Result<()> {
@@ -93,10 +99,11 @@ impl SigningDetails {
     }
     fn validated(&self) -> Result<Self> {
         let clean = |label: &str, value: &str| -> Result<String> {
-            let value = value.trim();
-            if value.chars().count() > MAX_DETAIL {
-                return Err(format!("{label} must be at most {MAX_DETAIL} characters."));
+            let limit = Self::MAX_FIELD_CHARACTERS;
+            if Self::field_character_count(value) > limit {
+                return Err(format!("{label} must be at most {limit} characters."));
             }
+            let value = value.trim();
             if value.chars().any(char::is_control) {
                 return Err(format!("{label} cannot contain control characters."));
             }
@@ -539,9 +546,11 @@ pub(crate) fn verify_signature_bytes(
             .map_err(err)?;
         *n = usize::try_from(value).map_err(|_| "Negative byte range")?;
     }
+    let end = r[2].checked_add(r[3]);
     if r[0] != 0
         || r[1] >= r[2]
-        || r[2].checked_add(r[3]) != Some(bytes.len())
+        || r[2] > bytes.len()
+        || end.is_none_or(|end| end > bytes.len())
         || r[1] >= bytes.len()
         || bytes[r[1]] != b'<'
         || bytes[r[2] - 1] != b'>'
@@ -568,6 +577,13 @@ pub(crate) fn verify_signature_bytes(
         })
     {
         return Err("Signature contents do not match the excluded byte range.".into());
+    }
+    // Only a structurally valid signature that stops short of the end of the
+    // file is reported as changed after signing.
+    if end != Some(bytes.len()) {
+        return Err(
+            "This file was changed after it was signed, so the signature no longer covers all of it.".into(),
+        );
     }
     let end = der_length(&cms)?;
     if cms[end..].iter().any(|b| *b != 0) {

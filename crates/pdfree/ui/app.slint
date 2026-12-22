@@ -20,6 +20,7 @@ export struct BookmarkItem { index: int, title: string }
 export struct AnnotationItem { index: int, label: string, editable: bool }
 export struct FormSurface { index: int, x: float, y: float, w: float, h: float, label: string, selected: bool, review: bool, kind: int }
 export struct ShortcutRow { action: string, keys: string }
+export struct SignatureDetailRow { label: string, value: string }
 export struct DeckRow { label: string, detail: string, available: bool }
 export struct MapTick { position: float, search: bool }
 export struct FormOption { label: string, selected: bool }
@@ -131,6 +132,28 @@ export struct FormText {
     kind_list: string,
     kind_visual_signature: string,
     kind_digital_signature: string,
+    sign_explain: string,
+    sign_password: string,
+    sign_password_hint: string,
+    sign_reason: string,
+    sign_reason_hint: string,
+    sign_location: string,
+    sign_location_hint: string,
+    sign_contact: string,
+    sign_contact_hint: string,
+    sign_note: string,
+    sign_apply: string,
+    count_reason: string,
+    count_location: string,
+    count_contact: string,
+    limit_over_reason: string,
+    limit_over_location: string,
+    limit_over_contact: string,
+    details_open: string,
+    details_title: string,
+    details_note: string,
+    details_export: string,
+    details_close: string,
     page_prefix: string,
     loading_field: string,
     field_fallback: string,
@@ -900,10 +923,58 @@ export component AppWindow inherits Window {
     in-out property <string> digital-password;
     in-out property <string> digital-target;
     in-out property <string> digital-reason;
+    in-out property <string> digital-status;
+    in property <int> digital-field-limit: 200;
+    pure callback digital-field-count(string) -> int;
+    pure callback digital-format-overage(string, int) -> string;
+    property <int> digital-reason-count: root.digital-field-count(root.digital-reason);
+    property <int> digital-location-count: root.digital-field-count(root.digital-location);
+    property <int> digital-contact-count: root.digital-field-count(root.digital-contact);
+    property <bool> digital-can-apply: !root.file-busy && !root.digital-over-limit;
+    function digital-focus-index() -> int {
+        dpw.has-focus ? 0 : dreason.has-focus ? 1 : dloc.has-focus ? 2 : dcontact.has-focus ? 3 : dcancel.has-focus ? 4 : dsign.has-focus ? 5 : -1
+    }
+    function digital-dialog-key(event: KeyEvent) -> EventResult {
+        if event.text == Key.Escape { root.action("form-digital-cancel"); return accept; }
+        if event.text == Key.Tab || event.text == Key.Backtab {
+            root.digital-tab(event.modifiers.shift || event.text == Key.Backtab);
+            return accept;
+        }
+        return reject;
+    }
+    function digital-note-key(event: KeyEvent) -> EventResult {
+        if event.text == Key.Return { return accept; }
+        return root.digital-dialog-key(event);
+    }
+    function reveal-digital-field(top: length, height: length) {
+        signing-scroll.content-y = root.reveal_row(signing-scroll.content-y, signing-scroll.visible-height, top, height);
+    }
+    function digital-tab(back: bool) {
+        let last = root.digital-can-apply ? 5 : 4;
+        let at = root.digital-focus-index();
+        let next = back ? (at <= 0 || at > last ? last : at - 1) : (at < 0 || at >= last ? 0 : at + 1);
+        if next == 0 { dpw.focus(); root.reveal-digital-field(pw-row.y, pw-row.height); }
+        else if next == 1 { dreason.focus(); root.reveal-digital-field(reason-row.y, reason-row.height); }
+        else if next == 2 { dloc.focus(); root.reveal-digital-field(location-row.y, location-row.height); }
+        else if next == 3 { dcontact.focus(); root.reveal-digital-field(contact-row.y, contact-row.height); }
+        else if next == 4 { dcancel.focus-button(); }
+        else { dsign.focus-button(); }
+    }
+    out property <string> digital-over-mark: root.digital-over-limit ? " ⚠" : "";
+    out property <bool> digital-over-limit: root.digital-reason-count > root.digital-field-limit
+        || root.digital-location-count > root.digital-field-limit || root.digital-contact-count > root.digital-field-limit;
+    // Report the first over-limit field; the counter shows all three counts.
+    out property <string> digital-limit-note:
+        root.digital-reason-count > root.digital-field-limit ? root.digital-format-overage(root.form-text.limit_over_reason, root.digital-reason-count - root.digital-field-limit)
+        : root.digital-location-count > root.digital-field-limit ? root.digital-format-overage(root.form-text.limit_over_location, root.digital-location-count - root.digital-field-limit)
+        : root.digital-contact-count > root.digital-field-limit ? root.digital-format-overage(root.form-text.limit_over_contact, root.digital-contact-count - root.digital-field-limit)
+        : "";
     in-out property <string> digital-location;
     in-out property <string> digital-contact;
     in-out property <bool> signature-details-visible: false;
-    in-out property <[string]> signature-detail-lines;
+    in-out property <[SignatureDetailRow]> signature-detail-rows;
+    in-out property <string> signature-details-message;
+    in-out property <bool> signature-details-error;
     in-out property <bool> signature-details-can-export: false;
     in-out property <bool> document-signed: false;
     callback form-select(int);
@@ -1068,6 +1139,28 @@ export component AppWindow inherits Window {
         kind_list: "List",
         kind_visual_signature: "Visual signature",
         kind_digital_signature: "Digital signature",
+        sign_explain: "Sign the saved PDF with your local certificate. The new signed output opens read-only.",
+        sign_password: "Certificate password",
+        sign_password_hint: "PKCS#12 certificate password",
+        sign_reason: "Reason (optional)",
+        sign_reason_hint: "Why you are signing",
+        sign_location: "Location (optional)",
+        sign_location_hint: "Where you are signing",
+        sign_contact: "Contact (optional)",
+        sign_contact_hint: "Email or phone for questions",
+        sign_note: "Reason, location and contact are your own statements; the certificate does not prove them. Signature integrity will be checked. Certificate trust and revocation are not checked.",
+        sign_apply: "Sign PDF",
+        count_reason: "Reason",
+        count_location: "Location",
+        count_contact: "Contact",
+        limit_over_reason: "Reason exceeds the {limit}-character limit by {n}.",
+        limit_over_location: "Location exceeds the {limit}-character limit by {n}.",
+        limit_over_contact: "Contact exceeds the {limit}-character limit by {n}.",
+        details_open: "Signature details…",
+        details_title: "Signature details",
+        details_note: "PDFree confirmed the signature matches this file. It did not check whether the certificate is trusted or revoked, and the reason, location, contact and time are the signer's own statements.",
+        details_export: "Export certificate…",
+        details_close: "Close",
         page_prefix: "Page ",
         field_fallback: "Field",
         fields: "Fields",
@@ -2315,7 +2408,7 @@ export component AppWindow inherits Window {
                                 ToolButton { outlined: true; text: root.form-text.sign_import; accessible-label: root.form-text.sign_import; enabled: root.form-editable && !root.file-busy; clicked => {root.action("signature-import");} }
                                 ToolButton { outlined: true; text: root.form-text.sign_clear; accessible-label: root.form-text.sign_clear; enabled: root.form-editable && !root.file-busy; clicked => {root.action("form-sign-clear");} }
                             }
-                            if root.form-value-kind==9 && root.form-signed: ToolButton { outlined: true; text: "Signature details…"; accessible-label: "Signature details"; enabled: !root.file-busy; clicked => {root.action("form-signature-details");} }
+                            if root.form-value-kind==9 && root.form-signed: ToolButton { outlined: true; text: root.form-text.details_open; accessible-label: root.form-text.details_title; enabled: !root.file-busy; clicked => {root.action("form-signature-details");} }
                             if root.form-value-kind==9: ToolButton { outlined: true; text: root.form-text.sign_certificate; accessible-label: root.form-text.sign_certificate; enabled: root.form-signable && !root.file-busy; clicked => {root.action("certificate-select");} }
                                                         if root.digital-signing: ToolButton { outlined: true; text: root.form-text.cancel_signing; accessible-label: root.form-text.cancel_signing; clicked => { root.action("form-digital-stop"); } }
                         }
@@ -3499,33 +3592,97 @@ export component AppWindow inherits Window {
 
     Rectangle {
         visible: root.digital-visible; width: 100%; height: 100%; background: #172b4d70;
+        changed visible => {
+            // Focus moves to the password on open, and back to the document on
+            // close so the shortcuts that depend on focus keep working.
+            if self.visible { signing-scroll.content-y = 0px; dpw.focus(); } else { root.focus-document(); }
+        }
         TouchArea {}
+        digital-keys := FocusScope {
+        width: 100%; height: 100%;
+        key-pressed(event) => { return root.digital-dialog-key(event); }
         Rectangle {
-            width: min(parent.width - 40px, 540px); height: min(parent.height - 40px, 500px);
+            width: min(parent.width - 40px, 540px); height: min(signing-content.preferred-height, min(parent.height - 40px, 620px));
             x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
             background: Theme.surface; border-radius: Theme.radius;
-            VerticalLayout {
+            signing-content := VerticalLayout {
                 padding: 20px; spacing: 14px;
-                ScrollView {
-                    vertical-stretch: 1;
-                    VerticalLayout {
-                spacing: 14px;
-                Text { text: "Digital signature"; font-size: 22px; font-weight: 700; color: Theme.text-primary; }
-                Text { text: "Sign the saved PDF with your local certificate. The new signed output opens read-only."; wrap: word-wrap; color: Theme.text-secondary; }
+                Text { text: root.form-text.kind_digital_signature; font-size: 22px; font-weight: 700; color: Theme.text-primary; }
+                Text { text: root.form-text.sign_explain; wrap: word-wrap; color: Theme.text-secondary; }
                 Text { text: root.digital-target; wrap: word-wrap; color: Theme.text-secondary; }
-                WorkbenchLine { input-label: "Certificate password"; text <=> root.digital-password; input-type: InputType.password; placeholder-text: "PKCS#12 certificate password"; key-pressed(event)=>{if event.text==Key.Escape{root.action("form-digital-cancel");return accept;}return reject;} accepted => {root.action("form-digital-apply");} }
-                WorkbenchLine { input-label: "Reason (optional)"; text <=> root.digital-reason; placeholder-text: "Why you are signing (up to 200 characters)"; key-pressed(event)=>{if event.text==Key.Escape{root.action("form-digital-cancel");return accept;}return reject;} }
-                WorkbenchLine { input-label: "Location (optional)"; text <=> root.digital-location; placeholder-text: "Where you are signing (up to 200 characters)"; key-pressed(event)=>{if event.text==Key.Escape{root.action("form-digital-cancel");return accept;}return reject;} }
-                WorkbenchLine { input-label: "Contact (optional)"; text <=> root.digital-contact; placeholder-text: "Email or phone for questions (up to 200 characters)"; key-pressed(event)=>{if event.text==Key.Escape{root.action("form-digital-cancel");return accept;}return reject;} }
-                Text { text: root.form-status; wrap: word-wrap; color: Theme.warning; font-size: 12px; }
-                Text { text: "Reason, location and contact are your own statements; the certificate does not prove them. Signature integrity will be checked. Certificate trust and revocation are not checked."; wrap: word-wrap; color: Theme.text-secondary; }
+                signing-scroll := ScrollView {
+                    min-height: 0px;
+                    preferred-height: signing-fields.preferred-height;
+                    vertical-stretch: 1;
+                    signing-fields := VerticalLayout {
+                        spacing: 12px;
+                        alignment: start;
+                        pw-row := VerticalLayout {
+                            spacing: 4px;
+                            Text { text: root.form-text.sign_password; color: Theme.text-secondary; font-size: Theme.font-s; accessible-role: AccessibleRole.none; }
+                            dpw := WorkbenchLine {
+                                input-label: root.form-text.sign_password;
+                                text <=> root.digital-password;
+                                input-type: InputType.password;
+                                placeholder-text: root.form-text.sign_password_hint;
+                                key-pressed(event) => { return root.digital-dialog-key(event); }
+                                accepted => { if root.digital-can-apply { root.action("form-digital-apply"); } }
+                            }
+                        }
+                        reason-row := VerticalLayout {
+                            spacing: 4px;
+                            Text { text: root.form-text.sign_reason; color: Theme.text-secondary; font-size: Theme.font-s; accessible-role: AccessibleRole.none; }
+                            dreason := WorkbenchText {
+                                input-label: root.form-text.sign_reason;
+                                text <=> root.digital-reason;
+                                placeholder-text: root.form-text.sign_reason_hint;
+                                wrap: word-wrap; min-height: 64px;
+                                edited => { root.digital-status = ""; }
+                                key-pressed(event) => { return root.digital-note-key(event); }
+                            }
+                        }
+                        location-row := VerticalLayout {
+                            spacing: 4px;
+                            Text { text: root.form-text.sign_location; color: Theme.text-secondary; font-size: Theme.font-s; accessible-role: AccessibleRole.none; }
+                            dloc := WorkbenchText {
+                                input-label: root.form-text.sign_location;
+                                text <=> root.digital-location;
+                                placeholder-text: root.form-text.sign_location_hint;
+                                wrap: word-wrap; min-height: 64px;
+                                edited => { root.digital-status = ""; }
+                                key-pressed(event) => { return root.digital-note-key(event); }
+                            }
+                        }
+                        contact-row := VerticalLayout {
+                            spacing: 4px;
+                            Text { text: root.form-text.sign_contact; color: Theme.text-secondary; font-size: Theme.font-s; accessible-role: AccessibleRole.none; }
+                            dcontact := WorkbenchText {
+                                input-label: root.form-text.sign_contact;
+                                text <=> root.digital-contact;
+                                placeholder-text: root.form-text.sign_contact_hint;
+                                wrap: word-wrap; min-height: 64px;
+                                edited => { root.digital-status = ""; }
+                                key-pressed(event) => { return root.digital-note-key(event); }
+                            }
+                        }
                     }
                 }
-                HorizontalLayout { alignment: end;
-                    ToolButton { text: "Cancel"; clicked => {root.action("form-digital-cancel");} }
-                    ToolButton { tone: 1; text: "Sign PDF"; clicked => {root.action("form-digital-apply");} }
+                if root.digital-reason != "" || root.digital-location != "" || root.digital-contact != "": Text {
+                    text: "\{root.form-text.count_reason} \{root.digital-reason-count}/\{root.digital-field-limit} · \{root.form-text.count_location} \{root.digital-location-count}/\{root.digital-field-limit} · \{root.form-text.count_contact} \{root.digital-contact-count}/\{root.digital-field-limit}\{root.digital-over-mark}";
+                    wrap: word-wrap;
+                    font-size: Theme.font-s;
+                    color: root.digital-over-limit ? Theme.warning : Theme.text-secondary;
+                    accessible-live-region: AccessibleLiveness.polite;
+                }
+                if root.digital-limit-note != "": Text { text: root.digital-limit-note; wrap: word-wrap; color: Theme.warning; font-size: Theme.font-s; accessible-live-region: AccessibleLiveness.polite; }
+                Text { text: root.form-text.sign_note; wrap: word-wrap; color: Theme.text-secondary; }
+                if root.digital-status != "": Text { text: root.digital-status; wrap: word-wrap; color: Theme.warning; font-size: Theme.font-s; accessible-live-region: AccessibleLiveness.polite; }
+                HorizontalLayout { alignment: end; spacing: 8px;
+                    dcancel := ToolButton { text: root.form-text.cancel; clicked => { root.action("form-digital-cancel"); } }
+                    dsign := ToolButton { tone: 1; text: root.form-text.sign_apply; enabled: root.digital-can-apply; clicked => { root.action("form-digital-apply"); } }
                 }
             }
+        }
         }
     }
 
@@ -3534,15 +3691,15 @@ export component AppWindow inherits Window {
         changed visible => {
             // Focus moves into the dialog on open, and back to the document on
             // close so the shortcuts that depend on focus keep working.
-            if self.visible { details-keys.focus(); } else { root.focus-document(); }
+            if self.visible { details-scroll.content-y = 0px; details-keys.focus(); } else { root.focus-document(); }
         }
         TouchArea {}
         details-keys := FocusScope {
         width: 100%; height: 100%;
         key-pressed(event) => {
             if event.text == Key.Escape { root.action("form-signature-details-close"); return accept; }
-            // Tab stays inside the dialog: Export certificate (when shown) and Close.
-            if event.text == Key.Tab {
+            // Tab and Shift+Tab stay inside the dialog: Export certificate (when shown) and Close.
+            if event.text == Key.Tab || event.text == Key.Backtab {
                 if details-export.has-focus {
                     details-close.focus-button();
                 } else if details-close.has-focus && root.signature-details-can-export {
@@ -3555,24 +3712,31 @@ export component AppWindow inherits Window {
             return reject;
         }
         Rectangle {
-            width: min(parent.width - 40px, 580px); height: min(parent.height - 40px, 560px);
+            width: min(parent.width - 40px, 580px); height: min(details-content.preferred-height, min(parent.height - 40px, 560px));
             x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
             background: Theme.surface; border-radius: Theme.radius;
-            VerticalLayout {
+            details-content := VerticalLayout {
                 padding: 20px; spacing: 10px;
-                Text { text: "Signature details"; font-size: 22px; font-weight: 700; color: Theme.text-primary; }
-                ScrollView {
+                Text { text: root.form-text.details_title; font-size: 22px; font-weight: 700; color: Theme.text-primary; }
+                details-scroll := ScrollView {
+                    min-height: 0px;
+                    preferred-height: details-body.preferred-height;
                     vertical-stretch: 1;
-                    VerticalLayout {
+                    details-body := VerticalLayout {
                         spacing: 8px;
-                        for line in root.signature-detail-lines: Text { text: line; wrap: word-wrap; color: Theme.text-primary; }
-                        Text { text: "PDFree confirmed the signature matches this file. It did not check whether the certificate is trusted or revoked, and the reason, location, contact and time are the signer's own statements."; wrap: word-wrap; color: Theme.text-secondary; }
+                        alignment: start;
+                        for row in root.signature-detail-rows: HorizontalLayout {
+                            spacing: 12px;
+                            Text { text: row.label; width: 190px; wrap: word-wrap; vertical-alignment: top; color: Theme.text-secondary; }
+                            Text { text: row.value; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: top; overflow: elide; color: Theme.text-primary; }
+                        }
+                        Text { text: root.form-text.details_note; wrap: word-wrap; color: Theme.text-secondary; }
                     }
                 }
-                Text { text: root.file-message; wrap: word-wrap; color: Theme.text-secondary; font-size: 12px; }
+                if root.signature-details-message != "": Text { text: root.signature-details-message; wrap: word-wrap; color: root.signature-details-error ? Theme.warning : Theme.text-secondary; font-size: Theme.font-s; accessible-live-region: AccessibleLiveness.polite; }
                 HorizontalLayout { alignment: end; spacing: 8px;
-                    details-export := ToolButton { outlined: true; text: "Export certificate…"; accessible-label: "Export signer certificate"; visible: root.signature-details-can-export; clicked => {root.action("form-signature-cert-export");} }
-                    details-close := ToolButton { tone: 1; text: "Close"; clicked => {root.action("form-signature-details-close");} }
+                    details-export := ToolButton { outlined: true; text: root.form-text.details_export; accessible-label: root.form-text.details_export; visible: root.signature-details-can-export; clicked => {root.action("form-signature-cert-export");} }
+                    details-close := ToolButton { tone: 1; text: root.form-text.details_close; clicked => {root.action("form-signature-details-close");} }
                 }
             }
         }
