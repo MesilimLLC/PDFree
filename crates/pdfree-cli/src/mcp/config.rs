@@ -19,6 +19,8 @@ pub enum Gate {
     Always,
     /// Every mode except `--read-only`.
     Writes,
+    InPlaceSave,
+    Rename,
 }
 
 impl McpPolicy {
@@ -26,6 +28,8 @@ impl McpPolicy {
         match gate {
             Gate::Always => true,
             Gate::Writes => !self.read_only,
+            Gate::InPlaceSave => self.allow_in_place_save,
+            Gate::Rename => self.allow_rename,
         }
     }
 }

@@ -18,6 +18,8 @@ pub enum Effect {
     Reads,
     /// Changes what is open, or creates files. Nothing on disk is replaced.
     Adds,
+    /// Replaces document content or a file.
+    Replaces,
 }
 
 type Run = Box<dyn Fn(&Call, JsonObject) -> Result<Value, AutoError> + Send + Sync>;
@@ -69,6 +71,10 @@ impl ToolSpec {
                 .read_only(false)
                 .destructive(false)
                 .idempotent(false),
+            Effect::Replaces => annotations
+                .read_only(false)
+                .destructive(true)
+                .idempotent(false),
         });
         self
     }
@@ -78,6 +84,7 @@ impl ToolSpec {
 pub fn all_tools() -> Vec<ToolSpec> {
     let mut tools = vec![super::discovery::capabilities_tool()];
     tools.extend(super::tools_read::tools());
+    tools.extend(super::tools_write::tools());
     tools
 }
 

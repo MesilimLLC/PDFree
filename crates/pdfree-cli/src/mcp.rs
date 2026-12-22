@@ -11,6 +11,7 @@ mod server;
 mod sessions;
 mod tools;
 mod tools_read;
+mod tools_write;
 mod types;
 
 use crate::cli::McpArgs;

@@ -2,8 +2,10 @@
 //! library. Doc comments become descriptions in the published schemas.
 
 use pdfree_automation::{DocumentInfoResult, PageTextResult};
+use pdfree_protocol::OpBatch;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::path::PathBuf;
 
 #[derive(Deserialize, JsonSchema)]
@@ -73,6 +75,54 @@ pub struct RenderInput {
 
 fn default_scale() -> f32 {
     1.0
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct ApplyOpsInput {
+    /// Handle returned by pdfree_open.
+    pub document: String,
+    /// The operations, applied in order as one undoable step. Paths inside
+    /// them must be absolute.
+    // Kept as JSON so that a bad operation is reported by its position.
+    #[schemars(with = "OpBatch")]
+    pub batch: Value,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct OutputInput {
+    /// Handle returned by pdfree_open.
+    pub document: String,
+    /// Absolute path of the PDF to create. It must not exist.
+    pub output: PathBuf,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct ExtractInput {
+    /// Handle returned by pdfree_open.
+    pub document: String,
+    /// Pages, counted from 1, such as "1-3,5".
+    pub pages: String,
+    /// Absolute path of the PDF to create. It must not exist.
+    pub output: PathBuf,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct SplitInput {
+    /// Handle returned by pdfree_open.
+    pub document: String,
+    /// Last page of the first part, counted from 1.
+    pub after_page: u32,
+    /// Absolute path of an existing folder. The parts are named after the
+    /// document with -part-1 and -part-2, and neither may exist there.
+    pub output_dir: PathBuf,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct RenameInput {
+    /// Handle returned by pdfree_open.
+    pub document: String,
+    /// New filename, without a folder.
+    pub name: String,
 }
 
 #[derive(JsonSchema, Serialize)]
