@@ -3284,7 +3284,8 @@ export component AppWindow inherits Window {
             FocusScope {
                 key-pressed(event) => {
                     if event.text == Key.Escape { root.dismiss-help(); return accept; }
-                    if root.motion-settings-visible && event.text == Key.Tab {
+                    // With two stops, both directions go to the other one.
+                    if root.motion-settings-visible && (event.text == Key.Tab || event.text == Key.Backtab) {
                         if motion-choice.focused || agent-choice.focused { help-close.focus-button(); }
                         else { root.focus-motion-settings(); }
                         return accept;
@@ -3359,7 +3360,7 @@ export component AppWindow inherits Window {
                         wrap: word-wrap; color: root.agent-control-mode == 3 ? Theme.warning : Theme.text-secondary;
                     }
                     if root.motion-settings-visible && root.settings-page == 1: Text { text: "Takes effect the next time PDFree starts."; wrap: word-wrap; color: Theme.text-secondary; font-size: Theme.font-s; }
-                    if root.motion-settings-visible && root.settings-page == 1 && root.agent-control-unsaved: Text { text: "Your choice could not be saved. The setting shown still applies."; wrap: word-wrap; color: Theme.warning; font-size: Theme.font-s; accessible-role: text; }
+                    if root.motion-settings-visible && root.settings-page == 1 && root.agent-control-unsaved: Text { text: "Your choice could not be saved. The setting shown still applies."; wrap: word-wrap; color: Theme.warning; font-size: Theme.font-s; accessible-live-region: AccessibleLiveness.polite; }
                     if root.keyboard-help-visible: ScrollView {
                         vertical-stretch: 1;
                         VerticalLayout {

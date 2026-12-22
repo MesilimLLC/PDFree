@@ -629,19 +629,21 @@ fn agent_control_setting_is_chosen_from_the_deck() {
     assert_eq!(ui.get_agent_control_mode(), 3);
     assert!(!ui.get_agent_control_unsaved());
 
-    // A choice that cannot be saved is not shown as if it were.
-    let blocked = file.join("not-a-folder");
-    state.agent_control_file = Some(blocked);
+    // A choice that cannot be saved leaves the saved one shown. A folder where
+    // the draft goes stops the write while the file stays readable.
+    let draft = file.with_extension(format!("{}.tmp", std::process::id()));
+    std::fs::create_dir(&draft).unwrap();
     state.choose_agent_control(&ui, 2);
     assert!(ui.get_agent_control_unsaved());
-    assert_eq!(ui.get_agent_control_mode(), 0);
-    assert_eq!(saved(), full);
-    state.agent_control_file = Some(file.clone());
+    assert_eq!((saved(), ui.get_agent_control_mode()), (full, 3));
+    std::fs::remove_dir(&draft).unwrap();
     state.choose_agent_control(&ui, 0);
     assert!(!ui.get_agent_control_unsaved());
     assert_eq!(saved(), None);
 
-    press_key(&ui, Key::Escape.into());
+    // Shift+Tab stays in the panel: from the choice it reaches Close.
+    press_key(&ui, Key::Backtab.into());
+    press_key(&ui, Key::Return.into());
     assert!(!ui.get_motion_settings_visible());
     std::fs::remove_dir_all(&folder).unwrap();
 }

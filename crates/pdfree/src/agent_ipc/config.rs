@@ -51,7 +51,14 @@ pub fn save_mode(file: Option<&Path>, mode: Option<IpcMode>) -> std::io::Result<
     if let Some(folder) = file.parent() {
         std::fs::create_dir_all(folder)?;
     }
-    std::fs::write(file, mode.map_or("off", IpcMode::name))
+    // Replaced whole, so two windows saving at once, or a crash, cannot leave
+    // a mix of two values.
+    let draft = file.with_extension(format!("{}.tmp", std::process::id()));
+    std::fs::write(&draft, mode.map_or("off", IpcMode::name))
+        .and_then(|()| std::fs::rename(&draft, file))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&draft);
+        })
 }
 
 /// Everything the server needs, once a mode was asked for.
