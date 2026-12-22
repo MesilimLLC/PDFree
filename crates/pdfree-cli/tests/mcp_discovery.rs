@@ -4,15 +4,8 @@
 mod common;
 
 use common::cli;
-use common::mcp::{Mcp, mcp};
+use common::mcp::{EVERY_PERMISSION, Mcp, mcp};
 use serde_json::{Value, json};
-
-const EVERY_PERMISSION: [&str; 4] = [
-    "--allow-in-place-save",
-    "--allow-rename",
-    "--allow-signing",
-    "--allow-print",
-];
 
 fn read(client: &mut Mcp, uri: &str) -> (String, String) {
     let id = client.request("resources/read", json!({"uri": uri}));

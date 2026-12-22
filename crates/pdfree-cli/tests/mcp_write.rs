@@ -251,7 +251,9 @@ fn replacing_tools_are_marked_destructive_and_outputs_are_not_idempotent() {
     for tool in client.tools() {
         let name = tool["name"].as_str().unwrap();
         let annotations = &tool["annotations"];
-        if ["pdfree_apply_ops", "pdfree_save", "pdfree_rename"].contains(&name) {
+        if ["pdfree_apply_ops", "pdfree_save", "pdfree_rename", "pdfree_clear_cache"]
+            .contains(&name)
+        {
             assert_eq!(annotations["destructiveHint"], true, "{name}");
         } else {
             assert_ne!(annotations["destructiveHint"], true, "{name}");

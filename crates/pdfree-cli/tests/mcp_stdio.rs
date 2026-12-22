@@ -3,7 +3,7 @@
 mod common;
 
 use common::cli;
-use common::mcp::{Mcp, mcp};
+use common::mcp::{EVERY_PERMISSION, Mcp, mcp};
 use serde_json::json;
 
 #[test]
@@ -32,20 +32,58 @@ fn mcp_server_initializes_and_lists_expected_tools_over_stdio() {
 
 #[test]
 fn every_tool_is_described_closed_world_and_returns_an_object() {
-    for tool in mcp(&[]).tools() {
-        let name = tool["name"].as_str().unwrap();
-        assert!(
-            name.bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte == b'_'),
-            "{name}"
-        );
-        assert!(!tool["description"].as_str().unwrap().is_empty(), "{name}");
-        assert_eq!(tool["inputSchema"]["type"], "object", "{name}");
-        assert!(tool["inputSchema"]["properties"].is_object(), "{name}");
-        assert_eq!(tool["outputSchema"]["type"], "object", "{name}");
-        assert_eq!(tool["annotations"]["openWorldHint"], false, "{name}");
-        assert!(tool["annotations"]["readOnlyHint"].is_boolean(), "{name}");
+    // The default policy only advertises ungated tools, so the same checks
+    // run again with every permission: a gated tool that lost its schema or
+    // annotations would otherwise pass this suite unnoticed.
+    for flags in [&[][..], &EVERY_PERMISSION[..]] {
+        for tool in mcp(flags).tools() {
+            let name = tool["name"].as_str().unwrap();
+            assert!(
+                name.bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte == b'_'),
+                "{name}"
+            );
+            assert!(!tool["description"].as_str().unwrap().is_empty(), "{name}");
+            assert_eq!(tool["inputSchema"]["type"], "object", "{name}");
+            assert!(tool["inputSchema"]["properties"].is_object(), "{name}");
+            assert_eq!(tool["outputSchema"]["type"], "object", "{name}");
+            assert_eq!(tool["annotations"]["openWorldHint"], false, "{name}");
+            assert!(tool["annotations"]["readOnlyHint"].is_boolean(), "{name}");
+        }
     }
+}
+
+#[test]
+fn destructive_annotations_match_what_the_tools_actually_do() {
+    // A client uses these hints to decide whether a call needs confirmation,
+    // so they are pinned exactly rather than only checked for presence.
+    let mut client = mcp(&EVERY_PERMISSION);
+    let tools = client.tools();
+    let annotations = |name: &str| {
+        let tool = tools
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .unwrap_or_else(|| panic!("{name} is not advertised"));
+        (
+            tool["annotations"]["readOnlyHint"].as_bool().unwrap(),
+            tool["annotations"]["destructiveHint"].as_bool().unwrap(),
+        )
+    };
+    // (read_only, destructive) — save and rename replace the file itself,
+    // clear_cache deletes cached files; sign, print and save_as only ever
+    // create something new. Read-only tools omit destructiveHint entirely,
+    // so they are covered by the shape assertions above instead.
+    for (tool, expected) in [
+        ("pdfree_save", (false, true)),
+        ("pdfree_rename", (false, true)),
+        ("pdfree_clear_cache", (false, true)),
+        ("pdfree_sign", (false, false)),
+        ("pdfree_print", (false, false)),
+        ("pdfree_save_as", (false, false)),
+    ] {
+        assert_eq!(annotations(tool), expected, "{tool}");
+    }
+    client.finish();
 }
 
 /// The client harness rejects any stdout line that is not a protocol frame, so

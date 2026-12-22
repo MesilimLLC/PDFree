@@ -37,6 +37,15 @@ impl McpExit {
     }
 }
 
+/// Every permission flag the server takes, for tests that exercise the
+/// flag-gated tools: `mcp(&[])` never advertises them.
+pub const EVERY_PERMISSION: [&str; 4] = [
+    "--allow-in-place-save",
+    "--allow-rename",
+    "--allow-signing",
+    "--allow-print",
+];
+
 /// Start a server and complete the handshake as a client without tasks.
 pub fn mcp(flags: &[&str]) -> Mcp {
     Mcp::start(flags, &[], json!({}))

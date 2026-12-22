@@ -37,7 +37,7 @@ pub fn tools() -> Vec<ToolSpec> {
             clear_cache,
         )
         .gate(Gate::Writes)
-        .effect(Effect::Adds),
+        .effect(Effect::Deletes),
         ToolSpec::new(
             "pdfree_sign",
             "Sign an unsigned digital signature field into a new PDF. This makes a legal-looking statement in someone's name, so ask the user first.",

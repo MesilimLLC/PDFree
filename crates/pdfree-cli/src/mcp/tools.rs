@@ -20,6 +20,9 @@ pub enum Effect {
     Adds,
     /// Replaces document content or a file.
     Replaces,
+    /// Deletes files outright. Deleting twice changes nothing the second
+    /// time, so the effect is idempotent.
+    Deletes,
 }
 
 type Run = Box<dyn Fn(&Call, JsonObject) -> Result<Value, AutoError> + Send + Sync>;
@@ -82,6 +85,10 @@ impl ToolSpec {
                 .read_only(false)
                 .destructive(true)
                 .idempotent(false),
+            Effect::Deletes => annotations
+                .read_only(false)
+                .destructive(true)
+                .idempotent(true),
         });
         self
     }
