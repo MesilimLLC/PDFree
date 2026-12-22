@@ -108,9 +108,14 @@ fn a_long_document_can_be_read_in_bounded_parts() {
 #[test]
 fn a_restricted_document_is_reported_as_a_permission_problem() {
     let input = "tests/corpus/restricted-copy.pdf";
-    let info = cli(&["info", input]).report(0);
+    // The synthetic fixture also needs its published password to open.
+    let unlock = ["--password-env", "PDFREE_CLI_TEST_PASSWORD"];
+    let run = |arguments: &[&str]| {
+        cli(&[arguments, &unlock].concat()).env("PDFREE_CLI_TEST_PASSWORD", "pdfree-test")
+    };
+    let info = run(&["info", input]).report(0);
     assert_eq!(info["result"]["capabilities"]["can_copy"], false);
-    let report = cli(&["text", input, "--pages", "1"]).report(1);
+    let report = run(&["text", input, "--pages", "1"]).report(1);
     assert_eq!(report["error"]["code"], "permission_denied");
 }
 
