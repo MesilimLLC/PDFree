@@ -44,7 +44,11 @@ impl ToolSpec {
         I: DeserializeOwned + JsonSchema + 'static,
         O: Serialize + JsonSchema + 'static,
     {
-        let input = schema_for_input::<I>().expect("tool inputs are object structs");
+        let mut input = schema_for_input::<I>().expect("tool inputs are object structs");
+        // Some clients refuse an object schema that leaves this out.
+        Arc::make_mut(&mut input)
+            .entry("properties")
+            .or_insert_with(|| Value::Object(JsonObject::new()));
         let schema = Arc::clone(&input);
         Self {
             tool: Tool::new(name, description, input)

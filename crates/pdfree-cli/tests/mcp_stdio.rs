@@ -41,6 +41,7 @@ fn every_tool_is_described_closed_world_and_returns_an_object() {
         );
         assert!(!tool["description"].as_str().unwrap().is_empty(), "{name}");
         assert_eq!(tool["inputSchema"]["type"], "object", "{name}");
+        assert!(tool["inputSchema"]["properties"].is_object(), "{name}");
         assert_eq!(tool["outputSchema"]["type"], "object", "{name}");
         assert_eq!(tool["annotations"]["openWorldHint"], false, "{name}");
         assert!(tool["annotations"]["readOnlyHint"].is_boolean(), "{name}");

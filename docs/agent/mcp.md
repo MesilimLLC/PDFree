@@ -38,7 +38,7 @@ appear in `tools/list` and cannot be called.
 | `--allow-signing` | Adds `pdfree_sign`. |
 | `--allow-print` | Adds `pdfree_print`, which uses the default printer. |
 | `--max-docs N` | Documents open at once, 1 to 16. The default is 4. |
-| `--timeout-ms N` | Time limit for each step of an operation. The default is 60000. |
+| `--timeout-ms N` | Time limit for each step of an operation. The default is 20000. |
 
 ## Tools
 
@@ -71,6 +71,10 @@ appear in `tools/list` and cannot be called.
 
 - Paths must be absolute, including paths inside an operations batch.
 - Pages count from 1.
+- `pdfree_detect_forms` has its own `timeout_ms`, because OCR is slow. It is at
+  least five minutes unless the call sets it.
+- Typed signatures support Latin characters only. Other text is rejected with
+  `invalid_input`.
 - After `pdfree_save_as`, `pdfree_detect_forms` and `pdfree_rename`, the handle
   refers to the new file.
 - Requests on one document run one at a time. Different documents do not wait
