@@ -22,6 +22,14 @@ enum DialogResult {
         certificate: Option<PathBuf>,
         target: Option<PathBuf>,
     },
+    CertificateFile {
+        document: u64,
+        path: Option<PathBuf>,
+    },
+    SignedTarget {
+        document: u64,
+        path: Option<PathBuf>,
+    },
     SignatureImage {
         document: u64,
         path: Option<PathBuf>,
@@ -303,7 +311,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 || ui.get_rename_active()
                 || ui.get_note_visible()
                 || ui.get_pending_open()
-                || ui.get_page_tools_visible()
+                || (ui.get_page_tools_visible() && !ui.get_delete_pages_preview().is_empty())
                 || ui.get_highlight_visible()
                 || ui.get_annotation_list_visible()
             {
@@ -644,6 +652,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         certificate,
                         target,
                     } => state.certificate_dialog_result(&ui, document, certificate, target),
+                    DialogResult::CertificateFile { document, path } => {
+                        state.certificate_file_result(&ui, document, path)
+                    }
+                    DialogResult::SignedTarget { document, path } => {
+                        state.signed_target_result(&ui, document, path)
+                    }
                     DialogResult::SignatureImage { document, path } => {
                         state.signature_image_result(&ui, document, path)
                     }
@@ -675,6 +689,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             state.tick(&ui);
+            if !state.dialog_open
+                && let Some(document) = state.take_certificate_pick_request()
+            {
+                state.dialog_open = true;
+                let send = timer_dialog_send.clone();
+                std::thread::spawn(move || {
+                    let path = rfd::FileDialog::new()
+                        .set_title("Choose signing certificate")
+                        .add_filter("Signing certificate", &["pfx", "p12"])
+                        .pick_file();
+                    let _ = send.send(DialogResult::CertificateFile { document, path });
+                });
+            }
+            if !state.dialog_open
+                && let Some(document) = state.take_target_pick_request()
+            {
+                state.dialog_open = true;
+                let send = timer_dialog_send.clone();
+                std::thread::spawn(move || {
+                    let path = rfd::FileDialog::new()
+                        .set_title("Save signed PDF as a new file")
+                        .add_filter("PDF document", &["pdf"])
+                        .set_file_name("signed.pdf")
+                        .save_file();
+                    let _ = send.send(DialogResult::SignedTarget { document, path });
+                });
+            }
             // The form completion check runs before the certificate dialog.
             if !state.dialog_open
                 && let Some(document) = state.take_certificate_request()
