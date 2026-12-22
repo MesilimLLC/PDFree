@@ -196,11 +196,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "render_notifier",
         serde_json::json!({"available":notifier.is_ok()}),
     );
-    settings::remove_legacy_detection_cache();
+    // The cache can be rebuilt, so a folder that cannot go now is not an error.
+    let _ = pdfree_automation::remove_legacy_detection_cache();
     let state = Rc::new(RefCell::new(app::State::new_with_detection_cache(
         trace.clone(),
         benchmark,
-        settings::detection_cache_dir(),
+        pdfree_automation::detection_cache_dir(),
     )));
     sync_motion(&ui, &trace, true);
     // Winit emits one event per path. Collect the drop batch before opening

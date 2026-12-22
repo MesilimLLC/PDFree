@@ -133,6 +133,7 @@ jobs:
           desktop-file-validate assets/pdfree.desktop
           sudo apt-get install -y "./$package"
           test -x /usr/bin/pdfree
+          /usr/bin/pdfree-cli capabilities | python3 -c 'import json, sys; assert json.load(sys.stdin)["ok"] is True'
           dpkg-deb --info "$package"
 
   linux-debian:
@@ -182,4 +183,5 @@ jobs:
           desktop-file-validate assets/pdfree.desktop
           apt-get install -y "./$package"
           test -x /usr/bin/pdfree
+          /usr/bin/pdfree-cli capabilities | python3 -c 'import json, sys; assert json.load(sys.stdin)["ok"] is True'
           dpkg-deb --info "$package"

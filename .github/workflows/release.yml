@@ -103,6 +103,11 @@ jobs:
           test -n "$package"
           desktop-file-validate assets/pdfree.desktop
           dpkg-deb --info "$package"
+          # Tags from before the command line existed have nothing to check.
+          if [ -d crates/pdfree-cli ]; then
+            apt-get install -y "./$package"
+            /usr/bin/pdfree-cli capabilities | python3 -c 'import json, sys; assert json.load(sys.stdin)["ok"] is True'
+          fi
           mkdir -p artifacts
           cp "$package" artifacts/
           package_name=$(basename "$package")
@@ -236,6 +241,12 @@ jobs:
           $executable = (Resolve-Path -LiteralPath './dist/PDFree/pdfree.exe').Path
           $process = Start-Process -FilePath $executable -ArgumentList '--help' -Wait -PassThru -NoNewWindow
           if ($process.ExitCode -ne 0) { throw "Packaged pdfree.exe --help exited with $($process.ExitCode)" }
+          # Tags from before the command line existed have nothing to check.
+          if (Test-Path -LiteralPath 'crates/pdfree-cli') {
+            $report = & './dist/PDFree/pdfree-cli.exe' capabilities
+            if ($LASTEXITCODE -ne 0) { throw "Packaged pdfree-cli.exe capabilities exited with $LASTEXITCODE" }
+            if (!($report | ConvertFrom-Json).ok) { throw 'Packaged pdfree-cli.exe capabilities did not report success.' }
+          }
 
       - name: Build and inspect the installer
         if: env.BUILD_INSTALLER == 'true'

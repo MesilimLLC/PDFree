@@ -14,7 +14,7 @@ use std::path::Path;
 /// OCR languages with models packaged alongside PDFree. Keep in sync with
 /// `language_model` in `crates/pdf-engine/src/detection.rs`, which is the
 /// authoritative validation point inside the engine.
-const PACKAGED_OCR_LANGUAGES: [&str; 2] = ["eng", "spa"];
+pub const PACKAGED_OCR_LANGUAGES: [&str; 2] = ["eng", "spa"];
 
 /// Pages detection scans, in external 1-based numbering.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,12 +38,7 @@ impl AutomationSession {
         language: &str,
         output: &Path,
     ) -> Result<DetectFormsResult, AutoError> {
-        if !PACKAGED_OCR_LANGUAGES.contains(&language) {
-            return Err(AutoError::invalid_input(format!(
-                "OCR language {language:?} is not packaged; use one of: {}",
-                PACKAGED_OCR_LANGUAGES.join(", ")
-            )));
-        }
+        validate_ocr_language(language)?;
         crate::validate_new_output(output, "pdf")?;
         let _request = self.lock_request()?;
         self.ensure_active()?;
@@ -62,7 +57,7 @@ impl AutomationSession {
         // otherwise block for its whole duration. The install handler
         // re-acquires the lock to apply its state update.
         drop(state);
-        if !self.inner.engine.detect_fields_with_mode(
+        if !self.inner.engine().detect_fields_with_mode(
             document,
             revision,
             operation,
@@ -81,7 +76,7 @@ impl AutomationSession {
         // closes that window; a cancel landing afterwards sets the engine
         // flag directly and nothing clears it mid-scan.
         if self.is_cancelled() {
-            self.inner.engine.cancel_detection();
+            self.inner.engine().cancel_detection();
         }
 
         let mut candidates = Vec::new();
@@ -192,18 +187,18 @@ impl AutomationSession {
         let save_operation = self.next_operation();
         if !self
             .inner
-            .engine
+            .engine()
             .save_as(document, save_operation, output.to_path_buf(), vec![])
         {
             return Err(AutoError::busy("PDF engine is busy"));
         }
-        let (path, _) = self.wait_file_done(save_operation)?;
+        let done = self.wait_file_done(save_operation)?;
         let revision = {
             let mut state = self.lock_state()?;
-            state.path = path.clone();
-            state.dirty = false;
+            state.saved_to(done.path.clone(), done.stamp);
             state.revision
         };
+        let path = done.path;
 
         let mut review_pages_external: Vec<u32> =
             review_pages.iter().map(|page| *page as u32 + 1).collect();
@@ -216,6 +211,7 @@ impl AutomationSession {
             review_pages: review_pages_external,
             processed_pages: external_scope.iter().map(|page| *page as u32).collect(),
             cached_pages: cached_pages as u32,
+            language: language.to_owned(),
             cancelled: false,
             output: path,
         })
@@ -228,8 +224,9 @@ pub fn validate_ocr_language(language: &str) -> Result<(), AutoError> {
     if PACKAGED_OCR_LANGUAGES.contains(&language) {
         Ok(())
     } else {
+        // Not repeated: a caller may have put something private here by mistake.
         Err(AutoError::invalid_input(format!(
-            "OCR language {language:?} is not packaged; use one of: {}",
+            "that OCR language is not packaged; use one of: {}",
             PACKAGED_OCR_LANGUAGES.join(", ")
         )))
     }

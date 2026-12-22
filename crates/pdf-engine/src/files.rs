@@ -739,8 +739,14 @@ fn publish_with_options(
     if guards.cancel.load(Ordering::Acquire) {
         return Err("File operation cancelled; no output was published.".into());
     }
-    move_no_replace(&temporary.0, &target)
-        .map_err(|e| format!("Could not publish saved copy: {e}"))?;
+    move_no_replace(&temporary.0, &target).map_err(|e| {
+        // Another program took the name after the check above.
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            "That filename already exists. Choose a new name.".into()
+        } else {
+            format!("Could not publish saved copy: {e}")
+        }
+    })?;
     sync_parent(&target);
     Ok(target)
 }
@@ -825,7 +831,7 @@ pub(crate) fn move_no_replace(source: &Path, target: &Path) -> std::io::Result<(
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn move_no_replace_with_links(source: &Path, target: &Path) -> std::io::Result<()> {
     fs::hard_link(source, target)?;
     if let Err(unlink_error) = fs::remove_file(source) {
@@ -842,8 +848,14 @@ fn move_no_replace_with_links(source: &Path, target: &Path) -> std::io::Result<(
 
 #[cfg(all(not(windows), not(target_os = "linux")))]
 pub(crate) fn move_no_replace(source: &Path, target: &Path) -> std::io::Result<()> {
-    fs::hard_link(source, target)?;
-    fs::remove_file(source)
+    // The same partial-failure discipline as the Linux fallback: when the
+    // unlink fails the destination is cleaned up, or the error says exactly
+    // what remains — a bare unlink error would report a clean failure while
+    // the output file exists. The outcome-unknown classification in
+    // pdfree-automation keys on that message; keep them in step.
+    move_no_replace_with_links(source, target)?;
+    sync_parent(target);
+    Ok(())
 }
 
 #[cfg(unix)]

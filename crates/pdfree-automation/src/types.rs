@@ -242,8 +242,20 @@ pub struct DetectFormsResult {
     /// Pages answered from the unchanged-file detection cache instead of a
     /// fresh OCR scan.
     pub cached_pages: u32,
+    /// The OCR language the scan used.
+    pub language: String,
     pub cancelled: bool,
     pub output: PathBuf,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+pub struct ClearCacheResult {
+    pub directory: PathBuf,
+    /// Cached files deleted.
+    pub files: u64,
+    pub bytes: u64,
+    /// Why some cached data could not be removed, if any.
+    pub error: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]

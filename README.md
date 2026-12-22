@@ -47,6 +47,17 @@ Choose **Read page text** from More or **Commands** to read the current page’s
 
 Encrypted PDFs show a masked password form with retry and cancel. Ctrl+F or Find opens case-insensitive search; Enter/Next and Previous move between highlighted matches. Pages toggles lazy thumbnails; click one to jump. Use Bookmarks to navigate document outlines. Click an internal link to jump to its destination, or a web link to open the default browser. The view picker offers Continuous, Single page, and Facing pages (1–2, 3–4). Drag across text and page boundaries, then press Ctrl+C or Copy selection. Drag near the viewport edge to scroll. Selection is limited to 16 pages, with page boundaries copied as blank lines; highlighting remains single-page. Copy restrictions are respected. Ctrl+P or Print sends the edited PDF to the platform printer. Linux uses a private temporary folder, removes encryption only from the print copy after checking print permission, and deletes that copy after CUPS accepts or rejects the job. Image-only pages have no selectable text; form detection uses OCR without adding a searchable text layer. Passwords, queries, and copied text are not written to traces. Recent files are off by default; More lets you opt in, clear the local list, or turn it off and remove the saved paths.
 
+## Command line and agents
+
+`pdfree-cli` runs PDFree's operations from scripts and automation agents: read text and form fields, render pages, edit, extract, split, sign, verify and print. It ships beside the desktop app, works offline, and prints one JSON report per command. It is experimental.
+
+```powershell
+pdfree-cli info ./tests/corpus/office.pdf
+pdfree-cli extract ./tests/corpus/office.pdf --pages 1 --output ./first-page.pdf
+```
+
+New files never replace existing ones, and passwords are passed by environment variable name only. Read the [command reference](docs/agent/cli.md), or run `pdfree-cli guide` for the short version written for agents.
+
 ## Validation
 
 Double-click the document filename in the header to rename the actual file in its current folder. Enter also saves the current highlights and notes and clears the Unsaved badge; undo/redo stays available. Confirming the current filename saves edits without moving the file. Escape cancels, and a missing `.pdf` extension is added. A conflict with another file or an invalid platform filename leaves the editor and your edits available.

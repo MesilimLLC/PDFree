@@ -69,7 +69,7 @@ impl AutomationSession {
         };
         if !self
             .inner
-            .engine
+            .engine()
             .sign(document, revision, operation, request)
         {
             return Err(AutoError::busy("PDF engine is busy"));
@@ -82,7 +82,7 @@ impl AutomationSession {
         // that window; a cancel landing afterwards sets the engine flag
         // directly and nothing clears it mid-operation.
         if self.is_cancelled() {
-            self.inner.engine.cancel_signing();
+            self.inner.engine().cancel_signing();
         }
         let deadline = self.deadline()?;
         // Signing resolves at the engine's publication gate: cancellation
@@ -171,7 +171,7 @@ impl AutomationSession {
         let all_pages: Vec<usize> = (0..pages).collect();
         for chunk in all_pages.chunks(16) {
             self.inner
-                .engine
+                .engine()
                 .form_pages(document, revision, chunk.to_vec());
             let mut pending: HashSet<usize> = chunk.iter().copied().collect();
             let deadline = self.deadline()?;
@@ -221,7 +221,7 @@ impl AutomationSession {
             let operation = self.next_operation();
             if !self
                 .inner
-                .engine
+                .engine()
                 .inspect_signature(document, revision, operation, xref)
             {
                 return Err(AutoError::busy("PDF engine is busy"));
@@ -301,7 +301,7 @@ impl AutomationSession {
         reference: &viewer_core::FieldRef,
     ) -> Result<(), AutoError> {
         self.inner
-            .engine
+            .engine()
             .form_pages(document, revision, vec![reference.page]);
         let deadline = self.deadline()?;
         loop {
