@@ -61,8 +61,5 @@ pub fn schema(name: SchemaName) -> Outcome {
 }
 
 pub fn guide() -> Outcome {
-    Outcome::text(
-        "pdfree-cli prints one JSON report per command. Run `pdfree-cli capabilities` first.\n\
-         The MCP server is not part of this build.\n",
-    )
+    Outcome::text(crate::guide::guide_text())
 }

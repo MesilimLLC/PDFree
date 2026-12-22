@@ -6,6 +6,7 @@
 
 mod cli;
 mod commands;
+mod guide;
 mod input;
 mod reporting;
 mod run;

@@ -40,13 +40,14 @@ Statuses describe application behavior, not everything MuPDF could support.
 | Automatic field detection | Implemented, experimental | Offline native/raster/OCR analysis, three pages at once, per-page reuse for unchanged files, whole document in 100-page chunks, atomic install and review; English and Spanish, measured synthetic qualification |
 | Visual signatures | Implemented, experimental | Typed/drawn/PNG/JPEG marks as Stamp appearances; separate from digital signature fields |
 | Digital signatures | Implemented, experimental | Local PKCS#12, incremental new output, SHA-256 integrity verification and read-only reopen; Windows and Linux, one signer, trust not evaluated |
-| Agent wire protocol | Implemented, experimental | Versioned DTOs, fixed error-code inventory, operation batches, JSON Schema generation; 1-based pages; library only |
+| Agent wire protocol | Implemented, experimental | Versioned DTOs, fixed error-code inventory, operation batches, JSON Schema generation; 1-based pages |
 | Automation sessions and queries | Implemented, experimental | Blocking library facade; password-aware open; text, search, outlines, links, annotations, forms, page raster; cancellation and timeout semantics |
 | Automation mutations and outputs | Implemented, experimental | Atomic validated batches with undo/redo; save (in place), rename, save-as, extract, split; staged publication; save-as, extract, and split never overwrite |
 | Automation form detection | Implemented, experimental | OCR language threading, preview/install modes, mid-flight cancellation; same offline qualification limits as GUI detection |
 | Automation signing and verification | Implemented, experimental | Incremental signing of one unsigned field; encrypted-document verification through coordinator inspection; certificate claims reported without secret material |
 | Automation printing | Implemented, experimental | Shared primitives with the GUI; Windows copy retained for spooler, Linux private copy removed after CUPS resolution |
-| Agent CLI / MCP server | Unsupported in prototype | Separate approved plans; no command-line or socket surface yet |
+| Agent CLI | Implemented, experimental | `pdfree-cli`: one JSON report per command, stable exit codes, passwords by environment variable only; Windows and Linux |
+| MCP server | Unsupported in prototype | Separate approved plan |
 | Redaction, searchable-text OCR, compression, conversion | Unsupported in prototype | Detection OCR does not add a text layer |
 | Existing content editing | Unsupported in prototype | Separate fidelity research |
 | AI, cloud, telemetry | Unsupported in prototype | No startup services or network runtime |
