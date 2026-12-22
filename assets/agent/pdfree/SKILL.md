@@ -130,4 +130,6 @@ Success means the system accepted the job, not that paper came out.
   not look for a way around it.
 - `output_exists`: choose another name.
 - `timeout`: try again with a larger `--timeout-ms`. If the message says the
-  outcome is unknown, check whether the output file exists first.
+  outcome is unknown, wait for the command to exit and then verify what the
+  operations were meant to change before deciding — the edit may already have
+  landed, and applying it twice is not a no-op.

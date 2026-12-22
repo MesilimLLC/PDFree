@@ -201,10 +201,15 @@ The exception is a warning named `mutation_applied_output_unknown`. A timeout,
 a disconnect or a recovery failure can end the command without saying whether
 the file was written: the save may still finish after the wait is abandoned.
 Never run the same command again without checking first — an in-place edit
-applied twice is not a no-op, so read the file (for example with `forms` or
-`annotations`) and only retry if the change is absent. The same caution
-applies to `save-as`, `rename`, `sign` and `detect-forms --confirm` when they
-fail with `timeout`: the output may exist and be complete.
+applied twice is not a no-op. Wait for the command's process to exit; only
+then is the outcome settled, because whatever was going to be published is
+either there or never will be. Then verify against the original document in a
+way the operations themselves decide: a deleted or rotated page is invisible
+to `forms` and `annotations`, so check what actually changed — page count,
+page order, the field or note the batch touched. If you cannot establish
+whether the edit landed, do not retry. The same caution applies to `save-as`,
+`rename`, `sign` and `detect-forms --confirm` whenever the outcome is
+unknown, not only on a timeout: the output may exist and be complete.
 
 ### `pdfree-cli save-as <PDF> --output PDF`
 
