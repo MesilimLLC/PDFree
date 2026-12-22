@@ -40,13 +40,17 @@ impl McpSessions {
         &self,
         open: impl FnOnce() -> Result<AutomationSession, AutoError>,
     ) -> Result<(String, AutomationSession), AutoError> {
-        let _reserved = self.reserve()?;
+        let reserved = self.reserve()?;
         let session = open()?;
         let mut documents = self.lock();
         documents.last += 1;
         let handle = format!("doc-{}", documents.last);
         documents.open.insert(handle.clone(), Some(session.clone()));
-        // The reservation takes the lock when it ends, so release it first.
+        // The insert makes the document count as live, so the reservation is
+        // spent in the same critical section: left for the later drop, the
+        // document would count against the limit twice in between, and a
+        // concurrent open could be refused while capacity remains.
+        reserved.spend(&mut documents);
         drop(documents);
         Ok((handle, session))
     }
@@ -113,7 +117,10 @@ impl McpSessions {
             ));
         }
         documents.opening += 1;
-        Ok(Reservation(self))
+        Ok(Reservation {
+            sessions: self,
+            armed: true,
+        })
     }
 
     /// Held only for map operations, which leave the map valid at every step,
@@ -125,11 +132,26 @@ impl McpSessions {
     }
 }
 
-struct Reservation<'a>(&'a McpSessions);
+struct Reservation<'a> {
+    sessions: &'a McpSessions,
+    armed: bool,
+}
+
+impl Reservation<'_> {
+    /// Count the reservation as consumed by the insert that just happened,
+    /// inside the same critical section. Only the failure paths drop it
+    /// still armed.
+    fn spend(mut self, documents: &mut Documents) {
+        documents.opening -= 1;
+        self.armed = false;
+    }
+}
 
 impl Drop for Reservation<'_> {
     fn drop(&mut self) {
-        self.0.lock().opening -= 1;
+        if self.armed {
+            self.sessions.lock().opening -= 1;
+        }
     }
 }
 
