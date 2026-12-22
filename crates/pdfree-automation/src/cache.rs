@@ -4,10 +4,11 @@
 //! always gets a fresh scan. It is only cleared from here, because it holds
 //! field names and labels from documents the user scanned in the app.
 
+use crate::session::deadline_after;
 use crate::{AutoError, ClearCacheResult};
 use pdf_engine::{Engine, Event};
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Clearing lists and deletes a small, size-capped folder.
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -54,7 +55,7 @@ pub fn clear_detection_cache() -> Result<ClearCacheResult, AutoError> {
     })?;
     let engine = Engine::spawn_with_detection_cache(1, Some(directory.clone()));
     engine.clear_detection_cache();
-    let deadline = Instant::now() + TIMEOUT;
+    let deadline = deadline_after(TIMEOUT)?;
     loop {
         match engine.events.recv_deadline(deadline) {
             Ok(Event::DetectionCacheCleared {

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 static DOCUMENT_IDS: AtomicU64 = AtomicU64::new(1);
 
-fn deadline_after(timeout: Duration) -> Result<Instant, AutoError> {
+pub(crate) fn deadline_after(timeout: Duration) -> Result<Instant, AutoError> {
     Instant::now()
         .checked_add(timeout)
         .ok_or_else(|| AutoError::invalid_input("timeout is too large"))
