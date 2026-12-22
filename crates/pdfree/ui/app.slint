@@ -1131,8 +1131,8 @@ export component AppWindow inherits Window {
         count_reason: "Reason",
         count_location: "Location",
         count_contact: "Contact",
-        limit_over_mid: " is ",
-        limit_over_end: " characters over the 200 limit.",
+        limit_over_mid: " exceeds the 200-character limit by ",
+        limit_over_end: ".",
         details_open: "Signature details…",
         details_title: "Signature details",
         details_export: "Export certificate…",
@@ -3607,7 +3607,7 @@ export component AppWindow inherits Window {
                 }
                 if root.digital-reason.character-count + root.digital-location.character-count + root.digital-contact.character-count > 0: Text { text: "\{root.form-text.count_reason} \{root.digital-reason.character-count}/200 · \{root.form-text.count_location} \{root.digital-location.character-count}/200 · \{root.form-text.count_contact} \{root.digital-contact.character-count}/200\{root.digital-over-mark}"; font-size: 12px; color: root.digital-over-limit ? Theme.warning : Theme.text-secondary; }
                 if root.digital-limit-note != "": Text { text: root.digital-limit-note; wrap: word-wrap; color: Theme.warning; font-size: 12px; }
-                if root.digital-status != "": Text { text: root.digital-status; wrap: word-wrap; color: Theme.warning; font-size: 12px; }
+                if root.digital-status != "": Text { text: root.digital-status; wrap: word-wrap; color: Theme.warning; font-size: 12px; accessible-live-region: AccessibleLiveness.polite; }
                 HorizontalLayout { alignment: end;
                     dcancel := ToolButton { text: root.form-text.cancel; clicked => {root.action("form-digital-cancel");} }
                     dsign := ToolButton { tone: 1; text: root.form-text.sign_apply; enabled: !root.file-busy; clicked => {root.action("form-digital-apply");} }

@@ -171,8 +171,6 @@ fn spanish_detection_scope(scope: &str) -> String {
     }
 }
 
-/// Translate status and validation messages that the form worker or validator
-/// produces. Unknown text passes through unchanged, so an error is never lost.
 /// Spanish label for a signing-detail field; English is the key itself.
 pub fn detail_label(locale: Locale, label: &str) -> String {
     if locale != Locale::EsEs {
@@ -231,6 +229,8 @@ fn signing_status(message: &str) -> Option<String> {
         .map(|e| format!("No se pudo exportar el certificado: {e}"))
 }
 
+/// Translate status and validation messages that the form worker or validator
+/// produces. Unknown text passes through unchanged, so an error is never lost.
 pub fn status(locale: Locale, message: &str) -> String {
     if locale != Locale::EsEs {
         return message.to_string();
@@ -247,6 +247,27 @@ pub fn status(locale: Locale, message: &str) -> String {
         }
         "Checking after the field edit…" => "Comprobando después de editar el campo…".into(),
         "Some pages could not be read." => "No se pudieron leer algunas páginas.".into(),
+        "The export destination cannot be the open PDF." => {
+            "El destino de la exportación no puede ser el PDF abierto.".into()
+        }
+        "Could not verify the open PDF path." => {
+            "No se pudo verificar la ruta del PDF abierto.".into()
+        }
+        "Could not verify the output destination." => {
+            "No se pudo verificar el destino de salida.".into()
+        }
+        "Choose a valid output filename." => {
+            "Elija un nombre de archivo de salida válido.".into()
+        }
+        "The signature matched this file, but its certificate could not be read for display." => {
+            "La firma coincide con este archivo, pero no se pudo leer su certificado para mostrarlo.".into()
+        }
+        _ if message.starts_with("Choose a .") && message.ends_with(" file for this export.") => {
+            let extension = message
+                .trim_start_matches("Choose a ")
+                .trim_end_matches(" file for this export.");
+            format!("Elija un archivo {extension} para esta exportación.")
+        }
         "The check could not read every page. The action is on hold. Continue only if you are sure." => {
             "La comprobación no pudo leer todas las páginas. La acción está en espera. Continúe solo si está seguro.".into()
         }
@@ -547,8 +568,8 @@ pub fn text(locale: Locale) -> FormText {
             count_reason: "Motivo".into(),
             count_location: "Ubicación".into(),
             count_contact: "Contacto".into(),
-            limit_over_mid: " supera en ".into(),
-            limit_over_end: " caracteres el límite de 200.".into(),
+            limit_over_mid: " supera el límite de 200 caracteres en ".into(),
+            limit_over_end: ".".into(),
             details_open: "Detalles de la firma…".into(),
             details_title: "Detalles de la firma".into(),
             details_export: "Exportar certificado…".into(),
@@ -700,8 +721,8 @@ pub fn text(locale: Locale) -> FormText {
             count_reason: "Reason".into(),
             count_location: "Location".into(),
             count_contact: "Contact".into(),
-            limit_over_mid: " is ".into(),
-            limit_over_end: " characters over the 200 limit.".into(),
+            limit_over_mid: " exceeds the 200-character limit by ".into(),
+            limit_over_end: ".".into(),
             details_open: "Signature details…".into(),
             details_title: "Signature details".into(),
             details_export: "Export certificate…".into(),
@@ -766,6 +787,59 @@ mod tests {
             assert_eq!(
                 labels.last().unwrap().as_str(),
                 copy.types_signatures.as_str()
+            );
+        }
+    }
+
+    #[test]
+    fn export_destination_errors_are_translated() {
+        for (english, spanish) in [
+            (
+                "Choose a .cer file for this export.",
+                "Elija un archivo .cer para esta exportación.",
+            ),
+            (
+                "Choose a .json file for this export.",
+                "Elija un archivo .json para esta exportación.",
+            ),
+            (
+                "The export destination cannot be the open PDF.",
+                "El destino de la exportación no puede ser el PDF abierto.",
+            ),
+            (
+                "Could not verify the open PDF path.",
+                "No se pudo verificar la ruta del PDF abierto.",
+            ),
+            (
+                "Could not verify the output destination.",
+                "No se pudo verificar el destino de salida.",
+            ),
+            (
+                "Choose a valid output filename.",
+                "Elija un nombre de archivo de salida válido.",
+            ),
+        ] {
+            assert_eq!(status(Locale::EsEs, english), spanish);
+            assert_eq!(status(Locale::EnUs, english), english);
+        }
+    }
+
+    #[test]
+    fn over_limit_note_reads_correctly_for_one_character() {
+        for (locale, expected) in [
+            (Locale::EnUs, "Reason exceeds the 200-character limit by 1."),
+            (
+                Locale::EsEs,
+                "Motivo supera el límite de 200 caracteres en 1.",
+            ),
+        ] {
+            let copy = text(locale);
+            assert_eq!(
+                format!(
+                    "{}{}1{}",
+                    copy.count_reason, copy.limit_over_mid, copy.limit_over_end
+                ),
+                expected
             );
         }
     }

@@ -11863,3 +11863,39 @@ fn late_successful_forms_response_clears_failed_page_state() {
         "the successful response must populate the page records"
     );
 }
+
+#[test]
+fn signature_dialogs_localize_the_certificate_note_and_word_the_overage() {
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window: MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer),
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    let mut state = State::new(Trace::new(Instant::now(), None).unwrap(), false);
+
+    // The built-in copy, shown before settings are applied, counts one cleanly.
+    ui.set_digital_reason("x".repeat(201).into());
+    assert_eq!(
+        ui.get_digital_limit_note(),
+        "Reason exceeds the 200-character limit by 1."
+    );
+
+    ui.set_form_locale(1);
+    let event = pdf_engine::Event::SignatureInspected {
+        document: state.document.document,
+        operation: state.editor.operation,
+        integrity: pdf_engine::SignatureIntegrity {
+            signer: "Signer".into(),
+            integrity_verified: true,
+            certificate_trust_evaluated: false,
+            details: pdf_engine::SignatureDetails::default(),
+        },
+    };
+    assert!(state.form_event(&ui, &event));
+    assert!(ui.get_signature_details_visible());
+    assert_eq!(
+        ui.get_signature_details_message(),
+        "La firma coincide con este archivo, pero no se pudo leer su certificado para mostrarlo."
+    );
+}

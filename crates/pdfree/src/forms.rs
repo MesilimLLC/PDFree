@@ -2501,8 +2501,11 @@ impl State {
         // Not a label/value pair: say it as a note under the rows.
         ui.set_signature_details_error(false);
         ui.set_signature_details_message(if d.certificate.is_none() {
-            "The signature matched this file, but its certificate could not be read for display."
-                .into()
+            crate::i18n::status(
+                locale,
+                "The signature matched this file, but its certificate could not be read for display.",
+            )
+            .into()
         } else {
             "".into()
         });
