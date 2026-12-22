@@ -626,12 +626,16 @@ impl AutomationSession {
         }
         // Once the operation is dispatched the lock must stay held until the
         // engine reaches a terminal state. On success that is the recorded
-        // stamp below; on failure the outcome is unknown and the lock moves
-        // into the session, which releases it only when the engine is joined.
+        // stamp below. On failure the lock moves into the session — but only
+        // when the outcome is unknown, because then a write can still land.
+        // A known failure has no write left to land, and keeping the lock
+        // would make this session's own retry contend with itself.
         let done = match self.wait_file_done(operation) {
             Ok(done) => done,
             Err(error) => {
-                self.retain_save_lock(saving);
+                if self.is_outcome_unknown() {
+                    self.retain_save_lock(saving);
+                }
                 return Err(error);
             }
         };
