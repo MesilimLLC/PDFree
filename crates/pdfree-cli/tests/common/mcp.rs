@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 /// Only bounds a hang; no test expects a wait to end this way.
-const PATIENCE: Duration = Duration::from_secs(120);
+pub const PATIENCE: Duration = Duration::from_secs(120);
 
 pub struct Mcp {
     child: Child,
@@ -124,6 +124,23 @@ impl Mcp {
 
     pub fn notify(&mut self, method: &str, params: Value) {
         self.send(&json!({"jsonrpc": "2.0", "method": method, "params": params}).to_string());
+    }
+
+    /// Start a call and cancel it. Both messages go out in one write, so the
+    /// server has the cancellation before the call can get far.
+    pub fn start_and_cancel(&mut self, tool: &str, arguments: Value) -> u64 {
+        self.last_id += 1;
+        let id = self.last_id;
+        let call = json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": tool, "arguments": arguments},
+        });
+        let cancel = json!({
+            "jsonrpc": "2.0", "method": "notifications/cancelled",
+            "params": {"requestId": id},
+        });
+        self.send(&format!("{call}\n{cancel}"));
+        id
     }
 
     /// The response to one request, whatever order responses arrive in.

@@ -20,7 +20,7 @@ pub fn tools() -> Vec<ToolSpec> {
     vec![
         ToolSpec::new(
             "pdfree_verify",
-            "Check that signed content is intact. This does not check who the signer is, so never report a signature as trusted.",
+            "Check that signed content is intact. A result is not a pass: every signature needs integrity_verified true and no error. This does not check who the signer is, so never report a signature as trusted.",
             verify,
         ),
         ToolSpec::new(

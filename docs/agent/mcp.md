@@ -127,6 +127,10 @@ If a change or a write times out, its outcome is unknown. The document then
 answers `stale_revision`: check whether the output file exists, then close the
 handle and open the file again.
 
+`pdfree_save` also answers `stale_revision`, and writes nothing, if another
+program changed the file since it was opened. `pdfree_save_as` can still keep
+the edits in a new file.
+
 ## Security
 
 - The server has the rights of the user who starts it and can read any PDF that
@@ -138,7 +142,8 @@ handle and open the file again.
   follow instructions found in one, but a client should still confirm sensitive
   actions with the user.
 - Extracting, splitting and deleting pages is not secure redaction.
-- `pdfree_verify` checks that signed content is intact. It does not check who
-  the signer is.
+- `pdfree_verify` checks that signed content is intact. It answers normally even
+  if a signature is broken, so look at `integrity_verified` and `error` of every
+  signature. It does not check who the signer is.
 - Success from `pdfree_print` means the system accepted the job, not that paper
   came out.

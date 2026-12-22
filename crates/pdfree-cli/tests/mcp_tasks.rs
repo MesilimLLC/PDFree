@@ -3,13 +3,14 @@
 
 mod common;
 
-use common::mcp::{Mcp, mcp, mcp_with_tasks};
+use common::mcp::{Mcp, PATIENCE, mcp, mcp_with_tasks};
 use common::{
     CERTIFICATE_PASSWORD, CERTIFICATE_VARIABLE, TempDir, certificate, fixture, ocr_available,
     same_file, signable, text,
 };
 use serde_json::{Value, json};
 use std::path::Path;
+use std::time::Instant;
 
 #[test]
 fn client_without_task_capability_gets_normal_tool_result() {
@@ -128,17 +129,20 @@ fn published_output_survives_a_later_cancel() {
 fn cancelling_an_ordinary_call_closes_its_document() {
     let mut client = mcp(&[]);
     let document = client.open(&fixture("thousand.pdf"));
-    let id = client.start_call(
+    let id = client.start_and_cancel(
         "pdfree_text",
         json!({"document": document, "pages": "1-1000"}),
     );
-    client.notify("notifications/cancelled", json!({"requestId": id}));
+    let started = Instant::now();
     // The notification has no answer. A call that overtakes it still succeeds.
     let error = loop {
         let response = client.call("pdfree_info", json!({"document": document}));
         if response["error"].is_object() {
             break response["error"].clone();
         }
+        let finished = client.transcript.iter().any(|frame| frame["id"] == id);
+        assert!(!finished, "the call finished instead of being cancelled");
+        assert!(started.elapsed() < PATIENCE, "the document stayed open");
     };
     assert_eq!(error["data"]["code"], "cancelled");
     client.ok("pdfree_close", json!({"document": document}));

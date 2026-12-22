@@ -87,7 +87,8 @@ fn open(call: &Call, input: OpenInput) -> Result<OpenResult, AutoError> {
     match session.info() {
         Ok(info) => Ok(OpenResult { document, info }),
         Err(error) => {
-            call.shared.sessions.close(&document)?;
+            // The first error is the one that explains the failure.
+            let _ = call.shared.sessions.close(&document);
             Err(error)
         }
     }
