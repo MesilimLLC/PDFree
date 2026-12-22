@@ -329,6 +329,17 @@ impl AutomationSession {
             .unwrap_or(0)
     }
 
+    /// Whether the document has edits that no save has written yet. It
+    /// matters beyond display: writing or moving a dirty document publishes
+    /// those edits, so policies that distinguish the two need to know.
+    pub fn is_dirty(&self) -> bool {
+        self.inner
+            .state
+            .lock()
+            .map(|state| state.dirty)
+            .unwrap_or(false)
+    }
+
     pub fn path(&self) -> PathBuf {
         self.inner
             .state

@@ -62,7 +62,7 @@ pub fn tools() -> Vec<ToolSpec> {
         .effect(Effect::Replaces),
         ToolSpec::new(
             "pdfree_rename",
-            "Rename the document's file within its folder. An existing file is never replaced.",
+            "Rename the document's file within its folder. No other file is replaced, but unsaved edits are written by the rename, so discard or save them first if they are not meant to be kept.",
             rename,
         )
         .gate(Gate::Rename)
@@ -105,5 +105,17 @@ fn save(call: &Call, input: DocumentInput) -> Result<OutputResult, AutoError> {
 }
 
 fn rename(call: &Call, input: RenameInput) -> Result<OutputResult, AutoError> {
-    call.session(&input.document)?.rename(&input.name)
+    let session = call.session(&input.document)?;
+    // Renaming a document with unsaved edits writes them: the coordinator
+    // turns the rename into a rename-and-save, and when the name is unchanged
+    // that save lands back on the file the document came from — an in-place
+    // save in everything but name, available even where pdfree_save is not
+    // offered. Either way the original bytes exist nowhere afterwards, so a
+    // dirty rename needs the in-place-save policy, not just rename.
+    if session.is_dirty() && !call.shared.policy.allow_in_place_save {
+        return Err(AutoError::permission_denied(
+            "renaming a document with unsaved edits writes them, so it needs the in-place-save policy; save the edits to a new file first or close without saving",
+        ));
+    }
+    session.rename(&input.name)
 }

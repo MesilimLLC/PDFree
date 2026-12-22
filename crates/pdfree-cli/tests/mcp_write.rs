@@ -165,6 +165,55 @@ fn sensitive_save_and_rename_are_absent_by_default_and_present_with_exact_flags(
 }
 
 #[test]
+fn a_dirty_rename_needs_the_in_place_save_policy() {
+    let directory = TempDir::new();
+    let copy = directory.copy("office.pdf");
+    let before = std::fs::read(&copy).unwrap();
+    // Renaming is allowed; overwriting in place is not.
+    let mut client = mcp(&["--allow-rename"]);
+    let document = client.open(&copy);
+    apply(&mut client, &document, json!([note("unsaved")]));
+
+    // A rename publishes unsaved edits, and with the name unchanged it is an
+    // in-place save in everything but name — exactly the bypass the policy
+    // exists to close. Neither name may be written.
+    for name in ["office.pdf", "renamed.pdf"] {
+        let error = client.err(
+            "pdfree_rename",
+            json!({"document": document, "name": name}),
+        );
+        assert_eq!(error["data"]["code"], "permission_denied", "{name}");
+        assert_eq!(std::fs::read(&copy).unwrap(), before, "{name}");
+        assert_eq!(directory.names(), ["office.pdf"], "{name}");
+    }
+
+    // Once the edits are undone, the rename is pure movement and allowed.
+    client.ok("pdfree_undo", json!({"document": document}));
+    client.ok(
+        "pdfree_rename",
+        json!({"document": document, "name": "renamed.pdf"}),
+    );
+    assert_eq!(directory.names(), ["renamed.pdf"]);
+}
+
+#[test]
+fn a_dirty_rename_is_allowed_when_in_place_save_is() {
+    let directory = TempDir::new();
+    let copy = directory.copy("office.pdf");
+    let mut client = mcp(&["--allow-in-place-save", "--allow-rename"]);
+    let document = client.open(&copy);
+    apply(&mut client, &document, json!([note("kept")]));
+    client.ok(
+        "pdfree_rename",
+        json!({"document": document, "name": "renamed.pdf"}),
+    );
+    assert_eq!(directory.names(), ["renamed.pdf"]);
+    client.ok("pdfree_close", json!({"document": document}));
+    let document = client.open(&directory.join("renamed.pdf"));
+    assert_eq!(notes(&mut client, &document), ["kept"]);
+}
+
+#[test]
 fn allowed_save_and_rename_change_the_opened_file() {
     let directory = TempDir::new();
     let copy = directory.copy("office.pdf");
