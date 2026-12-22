@@ -271,7 +271,7 @@ fn highlight_options_are_available_and_keyboard_usable_at_narrow_width() {
     assert_eq!(ui.get_highlight_color(), 2);
     assert!(!ui.get_highlight_options_visible());
 
-    for step in [3, 1, 0, 2] {
+    for step in [0, 2, 1, 3] {
         ui.invoke_toggle_highlight_options();
         assert!(ui.get_highlight_options_visible());
         let pos = slint::LogicalPosition::new(centers[step as usize], slider_y);
