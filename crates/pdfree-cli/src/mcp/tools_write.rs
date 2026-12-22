@@ -112,10 +112,20 @@ fn rename(call: &Call, input: RenameInput) -> Result<OutputResult, AutoError> {
     // save in everything but name, available even where pdfree_save is not
     // offered. Either way the original bytes exist nowhere afterwards, so a
     // dirty rename needs the in-place-save policy, not just rename.
-    if session.is_dirty() && !call.shared.policy.allow_in_place_save {
+    if call.shared.policy.allow_in_place_save {
+        return session.rename(&input.name);
+    }
+    // The fast-path check produces the policy-specific guidance, but it is
+    // racy on its own: an in-flight edit can land between this read and the
+    // rename dispatch. `rename_if_clean` re-checks under the session's
+    // request lock, atomically with dispatch, closing that window.
+    if session.is_dirty() {
         return Err(AutoError::permission_denied(
             "renaming a document with unsaved edits writes them, so it needs the in-place-save policy; save the edits to a new file first or close without saving",
         ));
     }
-    session.rename(&input.name)
+    // The atomic backstop's own message already tells the agent what to do
+    // (save or discard before renaming); the policy-specific phrasing above
+    // covers the common case, so errors pass through untranslated.
+    session.rename_if_clean(&input.name)
 }

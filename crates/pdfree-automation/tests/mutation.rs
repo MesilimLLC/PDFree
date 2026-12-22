@@ -353,6 +353,70 @@ fn a_journaled_rename_with_foreign_bytes_on_disk_is_refused() {
 }
 
 #[test]
+fn rename_if_clean_refuses_a_dirty_document_and_the_session_survives() {
+    let (session, path) = open_copy("office.pdf");
+    let original = std::fs::read(&path).unwrap();
+    let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+    session.apply_ops(&batch(vec![note()])).unwrap();
+
+    // The refusal fires before anything is dispatched: no write touches the
+    // file, and the session is not poisoned — the edit can still be saved
+    // through the normal path afterwards.
+    let error = session.rename_if_clean(&name).unwrap_err();
+    assert_eq!(error.code(), "invalid_input");
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    session.save().unwrap();
+    assert_ne!(std::fs::read(&path).unwrap(), original);
+}
+
+#[test]
+fn rename_if_clean_renames_a_clean_document() {
+    let (session, path) = open_copy("office.pdf");
+    let name = unique_output("renamed-clean.pdf")
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let result = session.rename_if_clean(&name).unwrap();
+    assert!(result.output.ends_with(&name));
+    assert!(!path.exists());
+}
+
+#[test]
+fn a_rename_racing_an_edit_publishes_the_edit_only_when_it_landed_first() {
+    // The dirty check inside rename_if_clean is serialized with every edit
+    // under the session's request lock, so the outcome is always one of the
+    // two legal orderings — never a rename that silently carries an edit the
+    // caller was not told about. Drive the interleaving directly: edit on a
+    // clone, rename on the original, in both orders.
+    let (session, path) = open_copy("office.pdf");
+    let clone = session.clone();
+    let name = unique_output("raced.pdf")
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+
+    // Edit first, rename second: the rename must refuse.
+    clone.apply_ops(&batch(vec![note()])).unwrap();
+    let error = session.rename_if_clean(&name).unwrap_err();
+    assert_eq!(error.code(), "invalid_input");
+    assert!(path.exists());
+    session.undo().unwrap();
+
+    // Rename first on the now-clean document, edit second: both succeed, and
+    // the edit is not silently published anywhere — it lives only in the
+    // session until saved.
+    let result = session.rename_if_clean(&name).unwrap();
+    assert!(result.output.exists());
+    let published = std::fs::read(&result.output).unwrap();
+    clone.apply_ops(&batch(vec![note()])).unwrap();
+    assert_eq!(std::fs::read(&result.output).unwrap(), published);
+}
+
+#[test]
 fn a_clean_save_with_foreign_bytes_on_disk_is_refused_and_erases_nothing() {
     let (session, path) = open_copy("office.pdf");
     // Another program changes the file after it was opened.
