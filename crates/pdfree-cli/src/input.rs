@@ -227,7 +227,14 @@ fn parse_ops(bytes: &[u8]) -> Result<OpBatch, AutoError> {
             error.column()
         ))
     })?;
-    batch_from_value(value)
+    // `Value` keeps only the last of two equal keys. A batch that parses here
+    // but not above therefore contained a duplicate, and accepting it would
+    // drop one of the two silently; a batch that fails here carries the
+    // detailed reason.
+    batch_from_value(value)?;
+    Err(AutoError::invalid_input(
+        "the operations JSON contains the same key twice in one object",
+    ))
 }
 
 /// Read a batch from parsed JSON. serde quotes the values it rejects, and those
@@ -250,13 +257,10 @@ pub fn batch_from_value(value: Value) -> Result<OpBatch, AutoError> {
     let (place, error) = match bad_operation {
         Some(problem) => problem,
         None => match serde_json::from_value(value) {
-            // `Value` keeps the last of two equal keys; the typed parse above
-            // refused them, so no operation is dropped silently.
-            Ok(OpBatch { .. }) => {
-                return Err(AutoError::invalid_input(
-                    "the operations JSON contains the same key twice in one object",
-                ));
-            }
+            // Tool arguments arrive as values rather than text, so there is
+            // no earlier typed parse to disagree with this one: a batch that
+            // matches the schema is a success here.
+            Ok(batch) => return Ok(batch),
             Err(error) => ("the operations document".to_owned(), error),
         },
     };
@@ -297,6 +301,20 @@ mod tests {
         assert!(parse_ops(format!("\u{feff}{batch}").as_bytes()).is_ok());
         let error = parse_ops(format!("{batch}{batch}").as_bytes()).unwrap_err();
         assert_eq!(error.code, "invalid_input");
+    }
+
+    #[test]
+    fn a_valid_batch_parses_from_tool_arguments() {
+        // The MCP server hands over parsed JSON, so this path is the only
+        // parse a tool call ever gets. It must accept what the file path
+        // accepts — a regression here rejects every batch with the duplicate
+        // key error, because only that path knows why the two parses differ.
+        let value: Value = serde_json::from_str(
+            r#"{"schema_version":1,"operations":[{"type":"undo"},{"type":"redo"}]}"#,
+        )
+        .unwrap();
+        let batch = batch_from_value(value).unwrap();
+        assert_eq!(batch.operations.len(), 2);
     }
 
     #[test]
