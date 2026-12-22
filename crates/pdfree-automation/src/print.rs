@@ -457,4 +457,15 @@ mod tests {
         assert!(error.contains("nope"), "unexpected error: {error}");
         let _ = std::fs::remove_dir_all(&directory);
     }
+
+    #[test]
+    fn cups_submission_reports_a_missing_client() {
+        let directory = test_dir();
+        let path = directory.join("print.pdf");
+        std::fs::write(&path, b"print data").unwrap();
+
+        let error = submit_to_cups(directory.join("missing-lp").as_os_str(), &path).unwrap_err();
+        assert!(error.contains("cups-client"), "unexpected error: {error}");
+        let _ = std::fs::remove_dir_all(&directory);
+    }
 }
