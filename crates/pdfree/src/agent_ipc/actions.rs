@@ -208,7 +208,6 @@ static ACTIONS: &[ActionSpec] = &[
     safe("keyboard-help", "Show keyboard shortcuts"),
     safe("last", "Go to the last page"),
     full("merge-pdf", "Append PDFs through a native dialog"),
-    full("motion-settings", "Open the motion settings"),
     full("move-page", "Move the current page"),
     safe("next", "Go to the next page"),
     full("open", "Choose a PDF in a native dialog"),

@@ -16,6 +16,8 @@ mod ui_bridge;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+pub use actions::action_spec;
 pub use config::{USAGE, prepare, requested_mode, save_mode, saved_mode};
 pub use protocol::{IpcMode, mode_choice, mode_from_choice};
 pub use server::{AgentIpcServer, start};

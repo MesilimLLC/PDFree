@@ -349,6 +349,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if action == "signature-import" {
             if action_state.borrow().dialog_open
                 || ui.get_file_busy()
+                || ui.get_settings_visible()
                 || !action_state.borrow().signature_can_import()
             {
                 return;
@@ -372,6 +373,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 || (ui.get_page_tools_visible() && !ui.get_delete_pages_preview().is_empty())
                 || ui.get_highlight_visible()
                 || ui.get_annotation_list_visible()
+                || ui.get_settings_visible()
             {
                 return;
             }
@@ -386,6 +388,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             });
         } else {
             action_state.borrow_mut().action(&ui, action.as_str());
+        }
+    });
+    let w = ui.as_weak();
+    let st = state.clone();
+    ui.on_settings_requested(move |row| {
+        if let Some(ui) = w.upgrade() {
+            st.borrow_mut().open_settings(&ui, row);
+        }
+    });
+    let w = ui.as_weak();
+    let st = state.clone();
+    ui.on_deck_side(move |direction| {
+        if let Some(ui) = w.upgrade() {
+            st.borrow().side_deck(&ui, direction);
         }
     });
     let w = ui.as_weak();

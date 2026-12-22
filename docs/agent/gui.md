@@ -69,7 +69,7 @@ A small JSON-RPC interface that reads the window's state and drives it without s
 | `PDFREE_AGENT_SOCKET` | Socket name; letters, digits, `.`, `-` and `_`, at most 100 |
 | `PDFREE_AGENT_TOKEN` | Token to require, 16 to 1024 characters |
 
-To have PDFree listen without an option, choose **Agent control…** in the Command Deck and pick Off, Read only, Control or Full. The choice is off until you change it, is saved in the file `agent-control` beside the settings as soon as you choose it, and takes effect the next time PDFree starts, including turning it off. The option and the environment variable override it. Agent control over IPC cannot open this panel; Slint MCP, which can click anything, can.
+To have PDFree listen without an option, open **Settings** with the gear button and, under Agent control, pick Off, Read only, Control or Full. The choice is off until you change it, is saved in the file `agent-control` beside the settings as soon as you choose it, and takes effect the next time PDFree starts, including turning it off. The option and the environment variable override it. Agent control over IPC cannot open Settings; Slint MCP, which can click anything, can.
 
 An unknown mode stops PDFree before a window appears. If the socket or token cannot be set up, PDFree says why on standard error and starts without IPC.
 
@@ -114,7 +114,7 @@ What `result` holds depends on the method. `gui.state` returns the state itself;
 
 ### Which actions are safe
 
-`gui.capabilities` lists every action the mode allows, with its risk: `safe` or `full_only`. Safe actions change only what is shown, or cancel something: page movement, zoom, view mode, most panels, find, help, and closing or cancelling dialogs. `thumbnails` and `bookmarks` are `full_only` because PDFree saves those choices. Everything that can change a document, a file or a setting, print, or open a native dialog is `full_only`, including `save`, `print`, `undo`, `open`, `close-document`, `pending-discard` and `motion-settings`. `form-next`, `form-previous`, `form-first` and `form-close` are `full_only` too, because they apply a typed field value. While the motion settings panel is open, invoking `motion-settings` again closes it.
+`gui.capabilities` lists every action the mode allows, with its risk: `safe` or `full_only`. Safe actions change only what is shown, or cancel something: page movement, zoom, view mode, most panels, find, help, and closing or cancelling dialogs. `thumbnails` and `bookmarks` are `full_only` because PDFree saves those choices. Everything that can change a document, a file or a setting, print, or open a native dialog is `full_only`, including `save`, `print`, `undo`, `open`, `close-document` and `pending-discard`. `form-next`, `form-previous`, `form-first` and `form-close` are `full_only` too, because they apply a typed field value. No action opens the Settings screen.
 
 In `control` mode, requests that would apply an unfinished field edit are refused. `password-cancel` is refused unless a password is being asked for. `gui.open` answers `-32003` when the selected form field holds a value that is not valid; its message says so, without repeating the value. `full` mode does not skip the window's own questions, such as the one about unsaved changes.
 
