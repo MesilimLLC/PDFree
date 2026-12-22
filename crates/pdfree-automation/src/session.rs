@@ -690,7 +690,7 @@ mod tests {
             .take();
         let error = session.save().unwrap_err();
         assert_eq!(error.code(), "stale_revision");
-        assert!(error.message().contains("cannot be determined"));
+        assert!(error.message.contains("cannot be determined"));
     }
 
     #[test]
