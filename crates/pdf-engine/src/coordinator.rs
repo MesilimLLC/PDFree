@@ -1235,6 +1235,28 @@ pub(super) fn run(
                         }
                     }
                     FileCommandAction::RenameAndSave { ref annotations,.. } if journal.is_some()&&!annotations.is_empty()=>Err("Use native editing commands before saving; external drafts cannot bypass undo history".into()),
+                    FileCommandAction::RenameAndSave { name, annotations }
+                        if annotations.is_empty()
+                            && !journal.as_ref().is_some_and(|h| h.dirty())
+                            && crate::files::renamed_path(&source_path, &name)
+                                .is_ok_and(|target| target == source_path) =>
+                    {
+                        // Nothing to write: the document on screen is already
+                        // what this file holds. Writing anyway would replace
+                        // whatever another program wrote since the load, for
+                        // nothing — and report written=true for bytes that
+                        // should never have existed.
+                        stamp_settled = true;
+                        noop_rename = true;
+                        Ok((
+                            source_path.clone(),
+                            if direct_save {
+                                FileAction::Save
+                            } else {
+                                FileAction::Rename
+                            },
+                        ))
+                    }
                     FileCommandAction::RenameAndSave { name, annotations } => {
                         match crate::files::prepare_rename(
                             doc,
@@ -1410,6 +1432,21 @@ pub(super) fn run(
             shared.file_busy.store(false, Ordering::Release);
             let event = match result {
                 Ok((path, kind)) => {
+                    let written = !noop_rename && !matches!(kind, FileAction::Print);
+                    // Capture publication metadata first, microseconds after
+                    // the write settled inside this thread and before the
+                    // full-file read below widens the window: a consumer
+                    // reading metadata only after receiving the event would
+                    // race an external modification landing in the
+                    // event-delivery window and adopt foreign bytes as the
+                    // clean baseline.
+                    let stamp = if written {
+                        std::fs::metadata(&path)
+                            .ok()
+                            .and_then(|m| m.modified().ok().map(|t| (m.len(), t)))
+                    } else {
+                        None
+                    };
                     if !stamp_settled
                         && matches!(
                             kind,
@@ -1421,19 +1458,6 @@ pub(super) fn run(
                         )
                         .ok();
                     }
-                    let written = !noop_rename && !matches!(kind, FileAction::Print);
-                    // Capture publication metadata here, microseconds after the
-                    // write settled inside this thread. A consumer reading
-                    // metadata only after receiving the event would race an
-                    // external modification landing in the event-delivery
-                    // window and adopt foreign bytes as the clean baseline.
-                    let stamp = if written {
-                        std::fs::metadata(&path)
-                            .ok()
-                            .and_then(|m| m.modified().ok().map(|t| (m.len(), t)))
-                    } else {
-                        None
-                    };
                     Event::FileDone {
                         document: command.document,
                         operation: command.operation,
