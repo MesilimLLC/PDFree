@@ -1078,6 +1078,8 @@ pub(crate) struct Forms {
     // The original signature field stays with the held action so selecting an
     // issue cannot retarget signing at another field.
     certificate_request: Option<u64>,
+    certificate_pick_request: Option<u64>,
+    target_pick_request: Option<u64>,
     certificate_target: Option<FieldRef>,
     // Signature details: the DER certificate shown in the dialog, and a
     // pending request for the export save dialog.
@@ -1264,19 +1266,24 @@ impl State {
         ui.set_form_review_high_count(0);
         ui.set_form_review_confirm_label("".into());
         ui.set_signature_visible(false);
+        ui.set_signature_status("".into());
         ui.set_digital_visible(false);
         ui.set_digital_status("".into());
         ui.set_digital_signing(false);
         ui.set_digital_password("".into());
+        ui.set_digital_certificate("".into());
+        ui.set_digital_target("".into());
         ui.set_digital_reason("".into());
         ui.set_digital_location("".into());
         ui.set_digital_contact("".into());
         ui.set_signature_details_visible(false);
         ui.set_signature_details_can_export(false);
         ui.set_signature_detail_rows(ModelRc::default());
+        ui.set_signature_details_copy_text("".into());
         ui.set_signature_details_error(false);
         ui.set_signature_details_message("".into());
         ui.set_document_signed(false);
+        ui.set_form_has_visual_signature(false);
         ui.set_form_mode(0);
         ui.set_form_selected(false);
         ui.set_form_value_preview("".into());
@@ -2396,6 +2403,12 @@ impl State {
     pub fn take_certificate_request(&mut self) -> Option<u64> {
         self.forms.certificate_request.take()
     }
+    pub fn take_certificate_pick_request(&mut self) -> Option<u64> {
+        self.forms.certificate_pick_request.take()
+    }
+    pub fn take_target_pick_request(&mut self) -> Option<u64> {
+        self.forms.target_pick_request.take()
+    }
     /// The window loop asks for the certificate export path, because a native
     /// file dialog must run outside the UI callback.
     pub fn take_certificate_export_request(&mut self) -> Option<(u64, PathBuf)> {
@@ -2514,7 +2527,13 @@ impl State {
             // Spaces after each byte let a long fingerprint wrap in the dialog.
             add("SHA-256 fingerprint", &c.sha256.replace(':', ": "));
         }
+        let copy_text = rows
+            .iter()
+            .map(|r| format!("{}: {}", r.label, r.value))
+            .collect::<Vec<_>>()
+            .join("\n");
         ui.set_signature_detail_rows(ModelRc::new(VecModel::from(rows)));
+        ui.set_signature_details_copy_text(copy_text.into());
         // Not a label/value pair: say it as a note under the rows.
         ui.set_signature_details_error(false);
         ui.set_signature_details_message(if d.certificate.is_none() {
@@ -3283,7 +3302,26 @@ impl State {
             }
             if !self.form_gate(ui, action) {
                 self.forms.certificate_target = self.selected_form().map(|field| field.id);
-                self.forms.certificate_request = Some(self.document.document);
+                ui.set_digital_status("".into());
+                ui.set_digital_password("".into());
+                ui.set_digital_certificate(
+                    self.forms
+                        .certificate
+                        .as_ref()
+                        .and_then(|p| p.file_name())
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                        .into(),
+                );
+                ui.set_digital_target(
+                    self.forms
+                        .signed_target
+                        .as_ref()
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                        .into(),
+                );
+                ui.set_digital_visible(true);
             } else {
                 self.forms.certificate_target = self.selected_form().map(|field| field.id);
             }
@@ -3294,8 +3332,21 @@ impl State {
             return true;
         }
         if action == "form-digital-stop" {
+            // Keep file-busy and digital-signing set until the engine emits
+            // its terminal Signed or FileError event.
             self.engine.cancel_signing();
-            self.forms.certificate_target = None;
+            return true;
+        }
+        if action == "form-digital-pick-cert" {
+            if !self.dialog_open && !ui.get_file_busy() && !ui.get_digital_signing() {
+                self.forms.certificate_pick_request = Some(self.document.document);
+            }
+            return true;
+        }
+        if action == "form-digital-pick-target" {
+            if !self.dialog_open && !ui.get_file_busy() && !ui.get_digital_signing() {
+                self.forms.target_pick_request = Some(self.document.document);
+            }
             return true;
         }
         if !action.starts_with("form-") {
@@ -3323,17 +3374,22 @@ impl State {
                 ui.set_digital_visible(false);
                 ui.set_digital_status("".into());
                 ui.set_digital_password("".into());
+                ui.set_digital_certificate("".into());
+                ui.set_digital_target("".into());
                 ui.set_digital_reason("".into());
                 ui.set_digital_location("".into());
                 ui.set_digital_contact("".into());
                 self.forms.certificate = None;
                 self.forms.signed_target = None;
                 self.forms.certificate_target = None;
+                self.forms.certificate_pick_request = None;
+                self.forms.target_pick_request = None;
             }
             "form-digital-apply" => self.apply_digital_signature(ui),
             "form-signature-details" => self.inspect_signature(ui),
             "form-signature-details-close" => {
                 ui.set_signature_details_visible(false);
+                ui.set_signature_details_copy_text("".into());
                 ui.set_file_message("".into());
                 self.forms.inspected_certificate = None;
             }
@@ -3342,6 +3398,15 @@ impl State {
                     self.forms.certificate_export_request = true;
                 }
             }
+            "form-sign-mode-type" => {
+                ui.set_signature_status("".into());
+                ui.set_signature_mode(0);
+            }
+            "form-sign-mode-draw" => {
+                ui.set_signature_status("".into());
+                ui.set_signature_mode(1);
+                self.signature_render(ui);
+            }
             "form-sign-type" | "form-sign-draw" => {
                 if let Some(f) = self.selected_form()
                     && f.spec.kind == FieldKind::VisualSignature
@@ -3349,14 +3414,7 @@ impl State {
                 {
                     self.signature_reset(ui);
                     ui.set_file_message("".into());
-                    self.form_error(
-                        ui,
-                        if action == "form-sign-type" {
-                            "Enter the visible signature text."
-                        } else {
-                            "Draw your visual signature in the preview."
-                        },
-                    );
+                    ui.set_signature_status("".into());
                     ui.set_signature_mode(if action == "form-sign-type" { 0 } else { 1 });
                     ui.set_signature_visible(true);
                 }
@@ -3364,6 +3422,7 @@ impl State {
             "form-sign-reset" => {
                 self.forms.signature_pad.clear();
                 self.forms.signature_image = None;
+                ui.set_signature_has_image(false);
                 ui.set_signature_text("".into());
                 self.signature_render(ui);
             }
@@ -3382,6 +3441,7 @@ impl State {
             }
             "form-sign-cancel" => {
                 ui.set_signature_visible(false);
+                ui.set_signature_status("".into());
                 self.signature_reset(ui);
             }
             "form-sign-clear" => {
@@ -4147,6 +4207,7 @@ impl State {
         // merely blurring an untouched number cannot alter its stored digits.
         ui.set_form_value(f.value.text().into());
         ui.set_form_checked(f.value.text() == f.export_value);
+        let has_visual_signature = f.spec.kind == FieldKind::VisualSignature && !f.is_empty();
         ui.set_form_required(f.spec.required);
         ui.set_form_readonly(f.spec.read_only);
         ui.set_form_options_text(
@@ -4171,6 +4232,7 @@ impl State {
         ui.set_form_authorable(f.authorable);
         ui.set_form_signable(f.signable);
         ui.set_form_signed(f.signed);
+        ui.set_form_has_visual_signature(has_visual_signature);
         ui.set_form_choice_labels(ModelRc::new(VecModel::from(
             f.spec
                 .options
@@ -4391,6 +4453,7 @@ impl State {
     fn signature_reset(&mut self, ui: &AppWindow) {
         self.forms.signature_pad.reset();
         ui.set_signature_has_strokes(false);
+        ui.set_signature_has_image(false);
         self.forms.signature_image = None;
         ui.set_signature_text("".into());
         ui.set_signature_preview(slint::Image::default());
@@ -4411,6 +4474,41 @@ impl State {
         }
         self.selected_form().is_some_and(|f| f.signable) && ui.get_can_form() && !ui.get_file_busy()
     }
+    pub fn certificate_file_result(
+        &mut self,
+        ui: &AppWindow,
+        document: u64,
+        path: Option<std::path::PathBuf>,
+    ) {
+        if document != self.document.document {
+            return;
+        }
+        if let Some(path) = path {
+            ui.set_digital_certificate(
+                path.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+                    .into(),
+            );
+            ui.set_digital_status("".into());
+            self.forms.certificate = Some(path);
+        }
+    }
+    pub fn signed_target_result(
+        &mut self,
+        ui: &AppWindow,
+        document: u64,
+        path: Option<std::path::PathBuf>,
+    ) {
+        if document != self.document.document {
+            return;
+        }
+        if let Some(path) = path {
+            ui.set_digital_target(path.to_string_lossy().as_ref().into());
+            ui.set_digital_status("".into());
+            self.forms.signed_target = Some(path);
+        }
+    }
     pub fn certificate_dialog_result(
         &mut self,
         ui: &AppWindow,
@@ -4422,6 +4520,13 @@ impl State {
             return;
         }
         if let (Some(certificate), Some(target)) = (certificate, target) {
+            ui.set_digital_certificate(
+                certificate
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+                    .into(),
+            );
             ui.set_digital_target(target.to_string_lossy().as_ref().into());
             self.forms.certificate = Some(certificate);
             self.forms.signed_target = Some(target);
@@ -4440,30 +4545,36 @@ impl State {
             ui.set_digital_status("".into());
             return;
         }
+        let locale = crate::i18n::locale_for_index(ui.get_form_locale());
+        let Some(certificate) = self.forms.certificate.clone() else {
+            ui.set_digital_status(
+                crate::i18n::status(locale, "Choose a signing certificate first.").into(),
+            );
+            return;
+        };
+        let Some(target) = self.forms.signed_target.clone() else {
+            ui.set_digital_status(
+                crate::i18n::status(locale, "Choose where to save the signed PDF.").into(),
+            );
+            return;
+        };
         // Refuse bad text while the dialog still holds the certificate and
         // password, so the reader fixes one field instead of starting over.
         let details = super::signing_details(ui);
         if let Err(message) = details.validate() {
-            let locale = crate::i18n::locale_for_index(ui.get_form_locale());
             ui.set_digital_status(crate::i18n::status(locale, &message).into());
             return;
         }
-        let (Some(f), Some(certificate), Some(target)) = (
-            self.selected_form(),
-            self.forms.certificate.take(),
-            self.forms.signed_target.take(),
-        ) else {
-            self.forms.certificate_target = None;
+        let Some(f) = self.selected_form() else {
+            ui.set_digital_status("The signature field is no longer available.".into());
             return;
         };
-        self.forms.certificate_target = None;
+        // Keep the modal open with certificate, target, and metadata intact so
+        // a wrong password only asks the user to retry the password. Only the
+        // secret password field is cleared on dispatch.
         let password = pdf_engine::SecretPassword::new(ui.get_digital_password().to_string());
         ui.set_digital_password("".into());
-        ui.set_digital_reason("".into());
-        ui.set_digital_location("".into());
-        ui.set_digital_contact("".into());
         ui.set_digital_status("".into());
-        ui.set_digital_visible(false);
         self.editor.operation += 1;
         let ok = self.engine.sign(
             self.document.document,
@@ -4480,10 +4591,6 @@ impl State {
         if ok {
             ui.set_file_busy(true);
             ui.set_digital_signing(true);
-            self.form_error(
-                ui,
-                "Signing the saved PDF locally and verifying the new output…",
-            );
         }
     }
     pub fn signature_image_result(
@@ -4517,13 +4624,30 @@ impl State {
                 Ok(preview) => {
                     self.signature_reset(ui);
                     self.forms.signature_image = Some(bytes);
+                    ui.set_signature_has_image(true);
                     ui.set_signature_preview(preview);
+                    ui.set_signature_status("".into());
                     ui.set_signature_mode(2);
                     ui.set_signature_visible(true);
                 }
-                Err(e) => self.form_error(ui, e.to_string()),
+                Err(e) => {
+                    let message = e.to_string();
+                    if ui.get_signature_visible() {
+                        let locale = crate::i18n::locale_for_index(ui.get_form_locale());
+                        ui.set_signature_status(crate::i18n::status(locale, &message).into());
+                    } else {
+                        self.form_error(ui, message);
+                    }
+                }
             },
-            Err(e) => self.form_error(ui, e),
+            Err(e) => {
+                if ui.get_signature_visible() {
+                    let locale = crate::i18n::locale_for_index(ui.get_form_locale());
+                    ui.set_signature_status(crate::i18n::status(locale, &e).into());
+                } else {
+                    self.form_error(ui, e);
+                }
+            }
         }
     }
     pub fn signature_pointer(&mut self, ui: &AppWindow, x: f32, y: f32, phase: i32) {
@@ -4856,6 +4980,19 @@ impl State {
                 integrity,
             } if *document == self.document.document && *operation == self.editor.operation => {
                 ui.set_digital_signing(false);
+                ui.set_digital_visible(false);
+                ui.set_digital_status("".into());
+                ui.set_digital_password("".into());
+                ui.set_digital_certificate("".into());
+                ui.set_digital_target("".into());
+                ui.set_digital_reason("".into());
+                ui.set_digital_location("".into());
+                ui.set_digital_contact("".into());
+                self.forms.certificate = None;
+                self.forms.signed_target = None;
+                self.forms.certificate_target = None;
+                self.forms.certificate_pick_request = None;
+                self.forms.target_pick_request = None;
                 ui.set_file_busy(false);
                 self.open(ui, path.clone());
                 ui.set_file_message(
@@ -5497,6 +5634,8 @@ impl State {
                 // Keep its focus request so the list takes keyboard focus back
                 // instead of leaving the reader outside it.
                 let browser_focus = self.forms.browser_focus_pending.take();
+                let was_signing = ui.get_digital_signing();
+                let was_signature_pending = std::mem::take(&mut self.forms.signature_pending);
                 ui.set_form_detecting(false);
                 ui.set_digital_signing(false);
                 ui.set_form_checking(false);
@@ -5507,7 +5646,6 @@ impl State {
                 self.forms.check_skipped = false;
                 self.forms.values_requested = false;
                 self.forms.field_map_requested = false;
-                self.forms.signature_pending = false;
                 self.forms.pending_action = None;
                 self.forms.confirmation = None;
                 self.forms.pending = None;
@@ -5535,7 +5673,14 @@ impl State {
                 } else {
                     self.restore_browser_focus_after_failure(ui, browser_focus);
                 }
-                if self.forms.detection_scope.take().is_some() {
+                if was_signing && ui.get_digital_visible() {
+                    let locale = crate::i18n::locale_for_index(ui.get_form_locale());
+                    ui.set_digital_status(crate::i18n::status(locale, message).into());
+                    ui.invoke_focus_digital_password();
+                } else if was_signature_pending && ui.get_signature_visible() {
+                    let locale = crate::i18n::locale_for_index(ui.get_form_locale());
+                    ui.set_signature_status(crate::i18n::status(locale, message).into());
+                } else if self.forms.detection_scope.take().is_some() {
                     ui.set_detection_status(message.as_str().into());
                     ui.set_form_status(
                         crate::i18n::status(

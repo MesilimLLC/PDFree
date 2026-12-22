@@ -81,7 +81,7 @@ impl State {
             || ui.get_pending_open()
             || ui.get_rename_active()
             || ui.get_note_visible()
-            || ui.get_page_tools_visible()
+            || (ui.get_page_tools_visible() && !ui.get_delete_pages_preview().is_empty())
             || ui.get_annotation_list_visible()
             || ui.get_highlight_visible()
             || ui.get_signature_visible()
