@@ -74,15 +74,16 @@ pub(crate) struct SessionState {
 }
 
 impl SessionState {
-    /// Record that the session now works on `path`, which it just wrote.
     /// Record a completed write. `stamp` is the engine-captured publication
     /// metadata, which is authoritative: the engine reads it microseconds
-    /// after writing, while re-reading it here would race an external
-    /// modification landing in the event-delivery window and adopt foreign
-    /// bytes as the clean baseline. The fallback exists only for platforms
-    /// whose filesystem cannot report times at all.
+    /// after writing. When it is missing there is no safe fallback — a
+    /// filesystem that cannot report times fails the same calls here, so a
+    /// re-read only ever succeeds in the dangerous case, adopting whatever
+    /// external modification landed in the delivery window as the clean
+    /// baseline. Unknown stays unknown instead; a baseline that cannot be
+    /// trusted protects nothing.
     pub fn saved_to(&mut self, path: PathBuf, stamp: Option<FileStamp>) {
-        self.on_disk = stamp.or_else(|| file_stamp(&path));
+        self.on_disk = stamp;
         self.path = path;
         self.dirty = false;
     }
@@ -118,10 +119,12 @@ fn file_stamp(path: &std::path::Path) -> Option<FileStamp> {
 }
 
 pub(crate) struct SessionInner {
-    /// Shared ownership, so a detached close can move the engine's drop —
-    /// which shuts the coordinator down and joins it — onto a cleanup thread.
-    /// Nothing else clones it, so that thread is always where the join lands.
-    pub engine: Arc<Engine>,
+    /// Optional only so the close can take the original reference: cloning
+    /// it onto the cleanup thread would leave the field itself to drop last
+    /// here, and the join would land on the caller after all — or the lock
+    /// could release before it, letting another writer in while a timed-out
+    /// write can still land. Every use goes through `engine()`.
+    engine: Option<Arc<Engine>>,
     pub events: Receiver<Event>,
     pub state: Mutex<SessionState>,
     pub request: Mutex<()>,
@@ -142,35 +145,48 @@ pub(crate) struct SessionInner {
     pub retained_save_lock: Mutex<Option<crate::save_lock::SaveLock>>,
 }
 
+impl SessionInner {
+    /// The engine is present for the session's whole life; only the close
+    /// takes it, and no operation can still be running then.
+    pub(crate) fn engine(&self) -> &Arc<Engine> {
+        self.engine
+            .as_ref()
+            .expect("the engine lives until the session closes")
+    }
+}
+
+/// Fields drop in declaration order on either path: the engine first — its
+/// drop is the join — and the retained save lock only after it.
+struct CloseOut {
+    engine: Arc<Engine>,
+    lock: Option<crate::save_lock::SaveLock>,
+}
+
 impl Drop for SessionInner {
     fn drop(&mut self) {
         if !self.detached.load(Ordering::Acquire) {
             return;
         }
-        // Move the last engine reference onto a cleanup thread. The engine's
-        // own drop still requests shutdown and joins the coordinator — a
-        // detached close abandons nothing — but the caller, typically a
-        // process that reports and exits, is not held up by work that already
-        // outlived the deadline it was given.
-        let engine = Arc::clone(&self.engine);
         let lock = self
             .retained_save_lock
             .lock()
             .ok()
             .and_then(|mut retained| retained.take());
-        if std::thread::Builder::new()
+        let Some(engine) = self.engine.take() else {
+            return;
+        };
+        // The original reference moves onto the cleanup thread, so the join
+        // cannot land back on this caller whichever side finishes first. The
+        // engine's own drop still requests shutdown and joins the coordinator
+        // — a detached close abandons nothing — but the caller, typically a
+        // process that reports and exits, is not held up by work that already
+        // outlived the deadline it was given. If no thread can be spawned the
+        // CloseOut drops right here, which joins synchronously and is always
+        // correct, and its field order still keeps the lock held past the join.
+        let close = CloseOut { engine, lock };
+        let _ = std::thread::Builder::new()
             .name("pdfree-session-close".into())
-            .spawn(move || {
-                drop(engine);
-                // Released only after the join above, exactly as the field
-                // order guarantees for a close that is not detached.
-                drop(lock);
-            })
-            .is_err()
-        {
-            // No cleanup thread: the engine reference drops with the session
-            // and the close joins synchronously, which is always correct.
-        }
+            .spawn(move || drop(close));
     }
 }
 
@@ -257,7 +273,7 @@ impl AutomationSession {
         };
         Ok(Self {
             inner: Arc::new(SessionInner {
-                engine: Arc::new(engine),
+                engine: Some(Arc::new(engine)),
                 events,
                 state: Mutex::new(SessionState {
                     info,
@@ -300,9 +316,9 @@ impl AutomationSession {
 
     pub fn cancel(&self) {
         self.inner.cancelled.store(true, Ordering::Release);
-        self.inner.engine.cancel_detection();
-        self.inner.engine.cancel_signing();
-        self.inner.engine.cancel_output();
+        self.inner.engine().cancel_detection();
+        self.inner.engine().cancel_signing();
+        self.inner.engine().cancel_output();
     }
 
     pub fn is_cancelled(&self) -> bool {
@@ -483,11 +499,16 @@ impl AutomationSession {
                     operation: id,
                     message,
                 } if document == self.inner.document && id == operation => {
+                    // Every phrase here marks a failure after bytes were
+                    // published: the messages are composed in
+                    // pdf-engine/src/files.rs, and any new failure that can
+                    // leave output behind must join this list.
                     let lower = message.to_ascii_lowercase();
                     if lower.contains("recovery copy")
                         || lower.contains("rollback failed")
                         || lower.contains("file is at")
                         || lower.contains("file remains at")
+                        || lower.contains("link remains at")
                     {
                         return Err(self.outcome_unknown_error(
                             AutoError::engine_message(message),

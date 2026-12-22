@@ -57,7 +57,7 @@ impl AutomationSession {
         // otherwise block for its whole duration. The install handler
         // re-acquires the lock to apply its state update.
         drop(state);
-        if !self.inner.engine.detect_fields_with_mode(
+        if !self.inner.engine().detect_fields_with_mode(
             document,
             revision,
             operation,
@@ -76,7 +76,7 @@ impl AutomationSession {
         // closes that window; a cancel landing afterwards sets the engine
         // flag directly and nothing clears it mid-scan.
         if self.is_cancelled() {
-            self.inner.engine.cancel_detection();
+            self.inner.engine().cancel_detection();
         }
 
         let mut candidates = Vec::new();
@@ -187,7 +187,7 @@ impl AutomationSession {
         let save_operation = self.next_operation();
         if !self
             .inner
-            .engine
+            .engine()
             .save_as(document, save_operation, output.to_path_buf(), vec![])
         {
             return Err(AutoError::busy("PDF engine is busy"));

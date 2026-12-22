@@ -283,7 +283,7 @@ fn saving_in_place_refuses_to_erase_another_programs_change() {
 }
 
 #[test]
-fn a_noop_rename_keeps_the_open_stamp_instead_of_adopting_foreign_bytes() {
+fn a_rename_with_foreign_bytes_on_disk_is_refused_and_erases_nothing() {
     let (session, path) = open_copy("office.pdf");
     let name = path.file_name().unwrap().to_str().unwrap().to_owned();
     // Another program changes the file after it was opened.
@@ -291,10 +291,14 @@ fn a_noop_rename_keeps_the_open_stamp_instead_of_adopting_foreign_bytes() {
     bytes.extend_from_slice(b"% foreign trailing bytes");
     std::fs::write(&path, &bytes).unwrap();
 
-    // Renaming to the name the file already has writes nothing. If the
-    // session re-read the file metadata then, it would adopt the foreign
-    // bytes as the clean baseline and a later save would silently erase them.
-    session.rename(&name).unwrap();
+    // Even a rename to the name the file already has is refused: publishing
+    // the session's bytes would erase the foreign ones, so the stale gate
+    // rejects the operation before anything is dispatched — and crucially
+    // the baseline is not re-read either, because a re-read would adopt the
+    // foreign bytes as clean and let a later save erase them.
+    let error = session.rename(&name).unwrap_err();
+    assert_eq!(error.code(), "stale_revision");
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
     session.apply_ops(&batch(vec![note()])).unwrap();
     let error = session.save().unwrap_err();
     assert_eq!(error.code(), "stale_revision");
@@ -308,4 +312,62 @@ fn a_noop_rename_on_an_unchanged_file_still_allows_saving() {
     session.rename(&name).unwrap();
     session.apply_ops(&batch(vec![note()])).unwrap();
     session.save().unwrap();
+}
+
+#[test]
+fn a_journaled_noop_rename_on_an_unchanged_file_still_allows_saving() {
+    let (session, path) = open_copy("office.pdf");
+    let original = std::fs::read(&path).unwrap();
+    let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+    // An edit that is then undone leaves the document clean but journaled,
+    // so the engine routes the rename through RenameAndSave — the path that
+    // used to serialize and rewrite the bytes even when nothing moved. The
+    // file is unchanged, so the gate passes and the engine reports
+    // written=false: nothing is rewritten, and the open stamp stays in
+    // place instead of being re-read.
+    session.apply_ops(&batch(vec![note()])).unwrap();
+    session.undo().unwrap();
+    session.rename(&name).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    session.apply_ops(&batch(vec![note()])).unwrap();
+    session.save().unwrap();
+}
+
+#[test]
+fn a_journaled_rename_with_foreign_bytes_on_disk_is_refused() {
+    let (session, path) = open_copy("office.pdf");
+    let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+    session.apply_ops(&batch(vec![note()])).unwrap();
+    session.undo().unwrap();
+
+    // Another program changes the file after it was opened. Routed through
+    // RenameAndSave or not, the stale gate fires before anything is
+    // dispatched and the foreign bytes survive.
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes.extend_from_slice(b"% foreign trailing bytes");
+    std::fs::write(&path, &bytes).unwrap();
+
+    let error = session.rename(&name).unwrap_err();
+    assert_eq!(error.code(), "stale_revision");
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+}
+
+#[test]
+fn a_clean_save_with_foreign_bytes_on_disk_is_refused_and_erases_nothing() {
+    let (session, path) = open_copy("office.pdf");
+    // Another program changes the file after it was opened.
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes.extend_from_slice(b"% foreign trailing bytes");
+    std::fs::write(&path, &bytes).unwrap();
+
+    // Even with nothing in memory to publish, the save reports the divergence
+    // rather than touching the file: the foreign bytes survive and the
+    // baseline is never re-read, so they survive a later real edit too.
+    let error = session.save().unwrap_err();
+    assert_eq!(error.code(), "stale_revision");
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    session.apply_ops(&batch(vec![note()])).unwrap();
+    let error = session.save().unwrap_err();
+    assert_eq!(error.code(), "stale_revision");
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
 }

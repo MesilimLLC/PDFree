@@ -33,8 +33,10 @@ impl Drop for PrintCopyTarget {
     /// the asynchronous shell handler/spooler, so this is a no-op there.
     fn drop(&mut self) {
         if let Some(directory) = self.private_directory.take() {
-            let _ = std::fs::remove_file(directory.join("print.pdf"));
-            let _ = std::fs::remove_dir(directory);
+            // Recursive: a release while the engine was still staging can
+            // leave more than the published copy, and the directory is
+            // private to this process either way.
+            let _ = std::fs::remove_dir_all(directory);
         }
     }
 }
@@ -335,7 +337,7 @@ impl AutomationSession {
         let target_path = target.path().to_path_buf();
         if !self
             .inner
-            .engine
+            .engine()
             .print_copy(document, revision, operation, target_path.clone())
         {
             cleanup_print_target(target);
@@ -345,16 +347,22 @@ impl AutomationSession {
             Ok(done) => done.path,
             Err(error) => {
                 if self.inner.outcome_unknown.load(Ordering::Acquire) {
-                    // The engine may still be staging into the private
-                    // directory or even publishing the copy, so the target
-                    // cannot be removed now — but leaking it permanently
-                    // would strand a full document copy with no owner.
-                    // Instead a detached reaper waits for the operation's
-                    // terminal event: publication has definitely finished (or
-                    // failed) once it arrives, and a channel disconnect means
-                    // the engine is gone and no writer can exist either. The
-                    // session is poisoned, so no foreground consumer competes
-                    // for these events.
+                    // First pass now, because a process that reports and
+                    // exits takes the reaper with it: a recursive delete
+                    // unlinks everything already staged — open handles then
+                    // write to unlinked inodes, which vanish when the writer
+                    // closes — and nothing new can be created inside a
+                    // directory that no longer exists. Only a creation that
+                    // lands in the middle of the scan can survive it.
+                    if let Some(directory) = &target.private_directory {
+                        let _ = std::fs::remove_dir_all(directory);
+                    }
+                    // The reaper finishes what the scan can miss. It waits
+                    // for the operation's terminal event: publication has
+                    // definitely finished (or failed) once it arrives, and a
+                    // channel disconnect means the engine is gone and no
+                    // writer can exist either. The session is poisoned, so no
+                    // foreground consumer competes for these events.
                     let events = self.inner.events.clone();
                     std::thread::spawn(move || {
                         loop {
