@@ -482,6 +482,12 @@ pub(super) fn run(
     let mut pending_values: Option<(u64, u64, crate::FormValuesMode)> = None;
     let mut annotation_cache = HashMap::new();
     let mut source_path = std::path::PathBuf::new();
+    // Whether the bytes at `source_path` were published with an external
+    // annotation overlay. Overlay annotations never enter the journal or the
+    // in-memory document, so only this flag tells a later same-name write
+    // that publishing without them would change the file — and therefore
+    // must happen.
+    let mut published_overlay = false;
     let mut source_stamp: Option<crate::digital_signatures::SourceStamp> = None;
     // Detection cache identity for revision 0. Save As can change
     // `source_stamp` for later signing while the in-memory/history baseline
@@ -582,6 +588,7 @@ pub(super) fn run(
             queue.replace(Vec::new());
             document_id = open.document;
             source_path = open.path.clone().unwrap_or_default();
+            published_overlay = false;
             // When a bounded snapshot is available, both the cache key and
             // MuPDF derive from exactly these bytes. If not, open the path
             // without a revision-zero cache identity.
@@ -1216,6 +1223,7 @@ pub(super) fn run(
                                 Ok(path)=>{
                                 if switch {
                                     source_path = path.clone();
+                                    published_overlay = false;
                                     document = baseline;
                                     // The baseline/history describe the
                                     // pre-save in-memory document, not the
@@ -1238,6 +1246,7 @@ pub(super) fn run(
                     FileCommandAction::RenameAndSave { name, annotations }
                         if annotations.is_empty()
                             && !journal.as_ref().is_some_and(|h| h.dirty())
+                            && !published_overlay
                             && crate::files::renamed_path(&source_path, &name)
                                 .is_ok_and(|target| target == source_path) =>
                     {
@@ -1245,7 +1254,10 @@ pub(super) fn run(
                         // what this file holds. Writing anyway would replace
                         // whatever another program wrote since the load, for
                         // nothing — and report written=true for bytes that
-                        // should never have existed.
+                        // should never have existed. The overlay flag is part
+                        // of "nothing to write": annotations committed by an
+                        // earlier publication live only in the file, so an
+                        // empty list here is a rewrite that removes them.
                         stamp_settled = true;
                         noop_rename = true;
                         Ok((
@@ -1295,6 +1307,7 @@ pub(super) fn run(
                                     match result {
                                         Ok(path) => {
                                             source_path = path.clone();
+                                            published_overlay = !annotations.is_empty();
                                             if let Some(h) = journal.as_mut() {
                                                 h.mark_saved();
                                             }

@@ -90,14 +90,20 @@ impl SessionState {
 
     /// Fail if the file is not the one this session last read or wrote.
     pub fn ensure_unchanged_on_disk(&self) -> Result<(), AutoError> {
-        // Without a stamp from a filesystem that has no times, nothing can be
-        // compared, and refusing would make saving impossible there.
-        if self.on_disk.is_none() || file_stamp(&self.path) == self.on_disk {
-            Ok(())
-        } else {
-            Err(AutoError::stale_revision(
+        match self.on_disk {
+            Some(stamp) if file_stamp(&self.path) == Some(stamp) => Ok(()),
+            Some(_) => Err(AutoError::stale_revision(
                 "The file changed on disk after it was opened, so nothing was saved. Open it again, or save to a new file.",
-            ))
+            )),
+            // A missing stamp is an unsafe baseline, not a passing one:
+            // whatever made the capture fail — a transient error after a
+            // successful write is the realistic case — must not silently
+            // retire the stale-write protection for the rest of the session.
+            // Filesystems with no meaningful times can still save to a new
+            // file, which never needs this check.
+            None => Err(AutoError::stale_revision(
+                "Whether the file changed on disk cannot be determined, so nothing was saved. Open it again, or save to a new file.",
+            )),
         }
     }
 }
@@ -670,6 +676,21 @@ mod tests {
     fn timeout_overflow_is_reported_as_invalid_input() {
         let error = deadline_after(Duration::MAX).unwrap_err();
         assert_eq!(error.code, pdfree_protocol::ERR_INVALID_INPUT);
+    }
+
+    #[test]
+    fn a_missing_baseline_fails_closed_instead_of_retiring_the_stale_check() {
+        let session = open_session();
+        session
+            .inner
+            .state
+            .lock()
+            .unwrap()
+            .on_disk
+            .take();
+        let error = session.save().unwrap_err();
+        assert_eq!(error.code(), "stale_revision");
+        assert!(error.message().contains("cannot be determined"));
     }
 
     #[test]

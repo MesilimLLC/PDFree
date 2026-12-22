@@ -67,12 +67,39 @@ enum LockOutcome {
 /// it. The sidecar is never unlinked — removing it while another process
 /// holds it open would let a third create a replacement and lock that
 /// instead — so it stays, one empty file per document, next to it.
+// Filesystems cap one name component at 255 bytes, and PDFree's own rename
+// accepts names that long. The sidecar adds its own prefix, so a long
+// document name must shrink rather than fail acquisition — a lock that
+// cannot be created is fatal to the save now. The hashed form keeps the
+// same per-document identity in the same shared location; the `-h-` marker
+// keeps it disjoint from any literal document name.
+const MAX_LOCK_NAME: usize = 200;
+
 fn lock_path(document: &Path) -> std::path::PathBuf {
     let name = document
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    document.with_file_name(format!(".pdfree-savelock-{name}"))
+    let plain = format!(".pdfree-savelock-{name}");
+    let sidecar = if plain.len() <= MAX_LOCK_NAME {
+        plain
+    } else {
+        // FNV-1a, twice with different seeds: stable across versions, which
+        // matters because the writers sharing this lock may run different
+        // PDFree builds. A collision only means two documents share a lock —
+        // needless serialization, never lost exclusion.
+        let hash = |seed: u64| {
+            name.bytes().fold(seed, |h, byte| {
+                (h ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+            })
+        };
+        format!(
+            ".pdfree-savelock-h-{:016x}{:016x}",
+            hash(0xcbf29ce484222325),
+            hash(0x84222325cbf29ce4)
+        )
+    };
+    document.with_file_name(sidecar)
 }
 
 #[cfg(not(windows))]
@@ -154,5 +181,25 @@ mod tests {
         drop(first);
         assert!(try_lock(&document).is_ok());
         std::fs::remove_dir_all(document.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn lock_names_stay_within_the_component_limit_for_long_document_names() {
+        // A document near the 255-byte component limit must still be
+        // saveable: the sidecar falls back to a bounded hashed name in the
+        // same directory, and the fallback is stable because writers sharing
+        // the lock can run different builds.
+        let long = format!("{}.pdf", "x".repeat(250));
+        let path = lock_path(std::path::Path::new("/tmp").join(&long).as_path());
+        let name = path.file_name().unwrap().to_string_lossy();
+        assert!(name.len() <= 200, "{name} is {} bytes", name.len());
+        assert!(name.starts_with(".pdfree-savelock-h-"));
+        assert_eq!(path, lock_path(std::path::Path::new("/tmp").join(&long).as_path()));
+        // Short names keep the readable form, and the two forms differ.
+        let short = lock_path(std::path::Path::new("/tmp/a.pdf"));
+        assert_eq!(
+            short.file_name().unwrap().to_string_lossy(),
+            ".pdfree-savelock-a.pdf"
+        );
     }
 }
