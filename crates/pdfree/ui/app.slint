@@ -732,7 +732,6 @@ component InputFrame inherits Rectangle {
     background: root.enabled ? Theme.surface : Theme.surface-alt;
     min-height: 32px;
     horizontal-stretch: 1;
-    clip: true;
     @children
 }
 
@@ -3823,81 +3822,6 @@ export component AppWindow inherits Window {
                 ToolButton { height: 30px; text: "Print..."; accessible-label: "Print"; enabled: root.ready && !root.file-busy; clicked => { root.context-visible = false; root.action("print"); } }
             }
         }
-    }
-    // More menu: low-frequency actions that do not fit the toolbar at the current width.
-    Rectangle {
-        visible: root.more-menu-visible;
-        width: 100%; height: 100%;
-        TouchArea { clicked => { root.more-menu-visible = false; root.focus-document(); } }
-        Rectangle {
-            x: parent.width - self.width - 8px;
-            property <length> entrance: root.more-menu-visible ? 0px : -8px;
-            animate entrance { duration: root.quick-motion; easing: ease-out; }
-            y: min(46px, max(8px, parent.height - self.height - 8px)) + (root.quick-motion > 0ms ? self.entrance : 0px);
-            width: 250px;
-            // All items fit at the minimum window height, so the menu
-            // always shows the full list without scrolling.
-            height: Math.min(more-layout.preferred-height, root.height - 56px);
-            background: Theme.surface; border-width: 1px; border-color: Theme.border; border-radius: Theme.radius;
-            // Encloses the items so an Escape pressed on a focused item bubbles here and closes the menu.
-            more-keys := FocusScope {
-                width: parent.width; height: parent.height;
-                key-pressed(event) => {
-                    if event.text == Key.Escape { root.more-menu-visible = false; more-btn.focus-button(); return accept; }
-                    if event.text == Key.Home { root.move_more(-1, 1); return accept; }
-                    if event.text == Key.End { root.move_more(14, -1); return accept; }
-                    if event.text == Key.Tab { root.more-menu-visible = false; more-btn.focus-button(); return reject; }
-                    if event.text == Key.UpArrow || event.text == Key.DownArrow {
-                        let direction = event.text == Key.UpArrow ? -1 : 1;
-                        root.move_more(root.more-index, direction);
-                        return accept;
-                    }
-                    if event.modifiers.control && (event.text == "k" || event.text == "K") { root.deck-from-more = true; root.more-menu-visible = false; root.action("command-deck"); return accept; }
-                    // The Print shortcut shown in this menu: rejected keys only bubble to ancestors,
-                    // so the sibling `keys` scope would never see it while a menu item has focus.
-                    if event.modifiers.control && (event.text == "p" || event.text == "P") {
-                        if root.ready && !root.file-busy && !root.rename-active { root.more-menu-visible = false; root.action("print"); root.focus-document(); }
-                        return accept;
-                    }
-                    return reject;
-                }
-                more-list := Rectangle {
-                    width: parent.width; height: parent.height;
-                    clip: true;
-                    accessible-role: AccessibleRole.list;
-                    accessible-label: "More menu";
-                    more-layout := VerticalLayout {
-                    width: 100%;
-                    padding: Theme.space-s; spacing: 1px;
-                    print-btn := MenuItem { accessible-id: "pdfree.menu.print"; height: 28px; text: "Print"; icon: Icons.print; hint: "Ctrl+P"; enabled: root.ready && !root.file-busy && !root.rename-active; clicked => { root.more-menu-visible = false; root.action("print"); root.focus-document(); } }
-                    more-theme := MenuItem { height: 28px; text: root.dark-mode ? "Light mode" : "Dark mode"; icon: root.dark-mode ? Icons.sun : Icons.moon; clicked => { root.more-menu-visible = false; root.dark-mode = !root.dark-mode; root.focus-document(); } }
-                    more-contrast := MenuItem { height: 28px; text: root.high-contrast ? "Use normal contrast" : "Use high contrast"; clicked => { root.more-menu-visible = false; root.high-contrast = !root.high-contrast; root.focus-document(); } }
-                    more-read := MenuItem { height: 28px; text: "Read page text"; enabled: root.ready && !root.file-busy && !root.rename-active; clicked => { root.more-menu-visible = false; root.action("read-page-text"); } }
-                    more-deck := MenuItem { height: 28px; text: "Commands"; hint: "Ctrl+K"; clicked => { root.deck-from-more = true; root.more-menu-visible = false; root.action("command-deck"); } }
-                    more-close := MenuItem { height: 28px; text: "Close document"; hint: "Ctrl+W"; enabled: root.ready || root.loading || root.password-required; clicked => { root.more-menu-visible = false; root.action("close-document"); } }
-                    more-help := MenuItem { height: 28px; text: "Keyboard shortcuts"; clicked => { root.more-menu-visible = false; root.action("keyboard-help"); } }
-                    more-about := MenuItem { height: 28px; text: "About PDFree"; clicked => { root.more-menu-visible = false; root.action("about"); } }
-                    more-recents := MenuItem { height: 28px; text: root.recents-enabled ? "Turn off recent files" : "Remember recent files"; clicked => { root.action("toggle-recents"); } }
-                    more-clear := MenuItem { visible: root.recents-enabled; height: self.visible ? 28px : 0px; text: "Clear recent files"; enabled: root.recents-enabled; clicked => { root.action("clear-recents"); } }
-                    more-cache := MenuItem { height: 28px; text: root.form-text.clear_cache; enabled: !root.file-busy && !root.rename-active && !root.note-placement; clicked => { root.more-menu-visible = false; root.action("form-clear-cache"); root.focus-document(); } }
-                    if !root.toolbar-wide: Rectangle { height: 1px; background: Theme.border; }
-                    more-pages := MenuItem { visible: !root.toolbar-wide; height: self.visible ? 28px : 0px; text: "Manage pages"; icon: Icons.manage-pages; enabled: self.visible && root.ready && !root.file-busy && !root.rename-active; clicked => { root.more-menu-visible = false; root.action(root.page-tools-visible ? "close-page-tools" : "page-tools"); } }
-                    more-annotations := MenuItem { visible: !root.toolbar-wide; height: self.visible ? 28px : 0px; text: "Notes & highlights"; icon: Icons.annotations; enabled: self.visible && root.ready && !root.file-busy; clicked => { root.more-menu-visible = false; root.action("annotation-list"); } }
-                    more-motion := MenuItem {
-                        height: 28px;
-                        text: "Animation settings…";
-                        enabled: !root.file-busy && !root.pending-open && !root.rename-active
-                            && !root.note-visible && !(root.page-tools-visible && root.delete-pages-preview != "")
-                            && !root.annotation-list-visible && !root.highlight-visible
-                            && !root.signature-visible && !root.digital-visible
-                            && !root.page-text-visible && !root.motion-settings-visible
-                            && root.help-title == "";
-                        clicked => { root.motion-return-more = true; root.more-menu-visible = false; root.action("motion-settings"); }
-                    }
-                }
-            }
-        }
-    }
     }
     Rectangle {
         visible: root.note-visible || root.pending-open || (root.page-tools-visible && root.delete-pages-preview != "") || root.highlight-visible || root.annotation-list-visible || root.page-text-visible;
