@@ -67,7 +67,17 @@ fn emit(shared: &Shared, events: &Sender<Event>, mut event: Event) -> bool {
             event,
             Duration::from_millis(crate::constants::CHANNEL_SEND_TIMEOUT_MILLIS),
         ) {
-            Ok(()) => return true,
+            Ok(()) => {
+                let wake = shared
+                    .event_wake
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                if let Some(wake) = wake {
+                    wake();
+                }
+                return true;
+            }
             Err(crossbeam_channel::SendTimeoutError::Timeout(value)) => {
                 if shared.stopping.load(Ordering::Acquire) {
                     return false;

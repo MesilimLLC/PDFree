@@ -230,6 +230,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "process_start",
         serde_json::json!({"version":env!("CARGO_PKG_VERSION")}),
     );
+    // Spawn the PDF engine before window creation so a CLI document can start
+    // parsing while Slint/OpenGL initializes the window.
+    let _ = pdfree_automation::remove_legacy_detection_cache();
+    let state = Rc::new(RefCell::new(app::State::new_with_detection_cache(
+        trace.clone(),
+        benchmark,
+        pdfree_automation::detection_cache_dir(),
+    )));
+    let prefetched_open = path.is_some();
+    if let Some(path) = path {
+        state.borrow_mut().prefetch_open(path);
+    }
+    state.borrow_mut().agent_control_file = agent_control_file;
     // Winit falls back to software if FemtoVG initialization is unavailable.
     slint::BackendSelector::new()
         .backend_name("winit".into())
@@ -253,14 +266,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "render_notifier",
         serde_json::json!({"available":notifier.is_ok()}),
     );
-    // The cache can be rebuilt, so a folder that cannot go now is not an error.
-    let _ = pdfree_automation::remove_legacy_detection_cache();
-    let state = Rc::new(RefCell::new(app::State::new_with_detection_cache(
-        trace.clone(),
-        benchmark,
-        pdfree_automation::detection_cache_dir(),
-    )));
-    state.borrow_mut().agent_control_file = agent_control_file;
     let agent_ui = ui.as_weak();
     let agent_state = state.clone();
     ui.on_agent_control_selected(move |choice| {
@@ -976,10 +981,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .inspect_err(|error| eprintln!("Agent control is off. {error}"))
             .ok()
     });
+    thread_local! {
+        static ENGINE_WAKE_STATE: RefCell<Option<std::rc::Weak<RefCell<app::State>>>> =
+            const { RefCell::new(None) };
+    }
+    ENGINE_WAKE_STATE.with(|slot| *slot.borrow_mut() = Some(Rc::downgrade(&state)));
+    let wake_pending = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let wake_ui = ui.as_weak();
+    let wake_flag = wake_pending.clone();
+    state.borrow().set_event_notifier(move || {
+        if !wake_flag.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            let wake_flag = wake_flag.clone();
+            let wake_ui = wake_ui.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                wake_flag.store(false, std::sync::atomic::Ordering::Release);
+                if let Some(ui) = wake_ui.upgrade() {
+                    let weak_state = ENGINE_WAKE_STATE.with(|slot| slot.borrow().clone());
+                    if let Some(state) = weak_state.and_then(|w| w.upgrade())
+                        && let Ok(mut state) = state.try_borrow_mut()
+                    {
+                        state.tick(&ui);
+                        if state.take_close_request() {
+                            let _ = ui.hide();
+                            let _ = slint::quit_event_loop();
+                        }
+                    }
+                }
+            });
+        }
+    });
     ui.show()?;
     trace.event("window_show_requested", serde_json::json!({}));
-    if let Some(path) = path {
-        state.borrow_mut().request_open(&ui, path);
+    if prefetched_open {
+        state.borrow_mut().finish_prefetch_open(&ui);
         let opened = state.borrow().open_started_at();
         trace.event(
             "benchmark_open_marker",

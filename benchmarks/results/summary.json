@@ -108,6 +108,39 @@
     "cache_misses": 1721
   },
   {
+    "report": "warm-office-software-v0.3.0-startup-opt.json",
+    "trials": 20,
+    "executable_sha256": "6EF16F6D8585CBA8C1F907A906022A5B40E9D23952CA7E72CA894A9580B52EE8",
+    "window_show_request_ms": {
+      "p50": 24.511499999999998,
+      "p95": 122.973,
+      "max": 125.83939999999998
+    },
+    "open_to_first_tile_publication_ms": {
+      "p50": 97.16055,
+      "p95": 174.7368,
+      "max": 202.59269999999998
+    },
+    "tile_render_ms": {
+      "p50": 0.97745,
+      "p95": 4.8614,
+      "max": 8.2079
+    },
+    "peak_working_set_mib": {
+      "p50": 94.513671875,
+      "p95": 95.53125,
+      "max": 96.14453125
+    },
+    "peak_private_mib": {
+      "p50": 72.626953125,
+      "p95": 74.10546875,
+      "max": 74.6015625
+    },
+    "max_raster_cache_mib": 45.56669235229492,
+    "cache_hits": 4574,
+    "cache_misses": 4168
+  },
+  {
     "report": "warm-office-software-v0.3.0.json",
     "trials": 20,
     "executable_sha256": "FF596CC389B5BAAD5EB0995514AF6DA9BE36648E664078D3933E991A1326594E",
@@ -172,6 +205,39 @@
     "max_raster_cache_mib": 40.07645797729492,
     "cache_hits": 2651,
     "cache_misses": 2054
+  },
+  {
+    "report": "warm-office-v0.3.0-startup-opt.json",
+    "trials": 20,
+    "executable_sha256": "6EF16F6D8585CBA8C1F907A906022A5B40E9D23952CA7E72CA894A9580B52EE8",
+    "window_show_request_ms": {
+      "p50": 359.9518,
+      "p95": 524.0287,
+      "max": 1382.3442
+    },
+    "open_to_first_tile_publication_ms": {
+      "p50": 786.97615,
+      "p95": 1867.0391,
+      "max": 2343.8959
+    },
+    "tile_render_ms": {
+      "p50": 1.0790499999999998,
+      "p95": 6.1332,
+      "max": 18.0567
+    },
+    "peak_working_set_mib": {
+      "p50": 167.955078125,
+      "p95": 172.42578125,
+      "max": 173.1875
+    },
+    "peak_private_mib": {
+      "p50": 204.671875,
+      "p95": 213.7421875,
+      "max": 214.35546875
+    },
+    "max_raster_cache_mib": 45.56669235229492,
+    "cache_hits": 3981,
+    "cache_misses": 3178
   },
   {
     "report": "warm-office-v0.3.0.json",

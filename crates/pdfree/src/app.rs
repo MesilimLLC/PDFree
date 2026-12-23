@@ -128,6 +128,26 @@ impl State {
         }
     }
 
+    pub fn set_event_notifier(&self, notifier: impl Fn() + Send + Sync + 'static) {
+        self.engine.set_event_notifier(notifier);
+    }
+
+    pub fn prefetch_open(&mut self, path: PathBuf) {
+        let doc = self.document.start_open(&self.engine, path, None);
+        self.trace.event(
+            "document_open_started",
+            serde_json::json!({"document": doc}),
+        );
+    }
+
+    pub fn finish_prefetch_open(&mut self, ui: &AppWindow) {
+        self.viewport.generation += 1;
+        self.document.apply_open_ui(ui);
+        ui.set_loading(true);
+        self.benchmark.reset_zoom_timer();
+        self.tick(ui);
+    }
+
     pub fn open(&mut self, ui: &AppWindow, path: PathBuf) {
         self.open_password(ui, path, None);
     }

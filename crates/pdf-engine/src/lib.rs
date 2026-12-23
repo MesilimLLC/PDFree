@@ -464,6 +464,7 @@ struct Shared {
     search: AtomicU64,
     stopping: AtomicBool,
     file_busy: AtomicBool,
+    event_wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 impl Shared {
@@ -522,6 +523,16 @@ fn detect_command(
 }
 
 impl Engine {
+    /// Register a callback invoked after the coordinator publishes an event.
+    /// Callbacks must be fast and non-blocking (for example, posting a wake to a UI loop).
+    pub fn set_event_notifier(&self, notifier: impl Fn() + Send + Sync + 'static) {
+        *self
+            .shared
+            .event_wake
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(notifier));
+    }
+
     /// Asks the coordinator to stop without waiting for it to exit.
     pub fn request_shutdown(&self) {
         self.shared.stopping.store(true, Ordering::Release);
@@ -549,6 +560,7 @@ impl Engine {
             search: AtomicU64::new(0),
             stopping: AtomicBool::new(false),
             file_busy: AtomicBool::new(false),
+            event_wake: Mutex::new(None),
         });
         let (wake, receive) = bounded(1);
         let (send, events) = bounded(64);
@@ -1045,6 +1057,7 @@ mod request_tests {
                 search: AtomicU64::new(0),
                 stopping: AtomicBool::new(false),
                 file_busy: AtomicBool::new(false),
+                event_wake: Mutex::new(None),
             }),
             wake,
             events,
