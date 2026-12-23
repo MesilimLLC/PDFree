@@ -243,10 +243,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         state.borrow_mut().prefetch_open(path);
     }
     state.borrow_mut().agent_control_file = agent_control_file;
-    // Winit falls back to software if FemtoVG initialization is unavailable.
-    slint::BackendSelector::new()
-        .backend_name("winit".into())
-        .select()?;
+    // Default to winit + software rendering for fast startup and lower memory;
+    // honor an explicit SLINT_BACKEND override (for example, winit-femtovg).
+    let mut selector = slint::BackendSelector::new();
+    if std::env::var_os("SLINT_BACKEND").is_none() {
+        selector = selector
+            .backend_name("winit".into())
+            .renderer_name("software".into());
+    }
+    selector.select()?;
     let ui = app::new_window()?;
     trace.event("window_created", serde_json::json!({}));
     // Restore remembered sidebar layout and colour scheme before first show.

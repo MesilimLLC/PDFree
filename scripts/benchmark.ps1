@@ -86,7 +86,7 @@ $report = [ordered]@{
     window_style_requested = 'Hidden';
     document = [IO.Path]::GetRelativePath($root, $Document).Replace('\','/');
     document_sha256 = (Get-FileHash -LiteralPath $Document -Algorithm SHA256).Hash;
-    renderer_requested = $(if ($env:SLINT_BACKEND) { $env:SLINT_BACKEND } else { 'winit default (FemtoVG with software fallback)' });
+    renderer_requested = $(if ($env:SLINT_BACKEND) { $env:SLINT_BACKEND } else { 'winit default (software; override with SLINT_BACKEND)' });
     machine = @{ os = $os.Caption; build = $os.BuildNumber; last_boot_utc = $os.LastBootUpTime.ToUniversalTime().ToString('o'); cpu = $cpu.Name; logical_processors = $cpu.NumberOfLogicalProcessors; ram_bytes = $os.TotalVisibleMemorySize * 1024; gpu = $gpu };
     limitations = @('First pixels means UI image publication, not verified physical display presentation.', 'Frame gaps include idle periods and do not measure scroll frame-time percentiles.', 'Peak memory is sampled at 25 ms; raster cache excludes Slint images and native allocations.', 'Warm means filesystem/driver caches were not cleared; process initialization is repeated.', 'No cold classification without an explicit post-reboot single trial.');
     runs = $runs;
