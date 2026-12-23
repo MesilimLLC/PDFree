@@ -25,6 +25,31 @@
     "cache_misses": 0
   },
   {
+    "report": "warm-empty-v0.3.0.json",
+    "trials": 20,
+    "executable_sha256": "FF596CC389B5BAAD5EB0995514AF6DA9BE36648E664078D3933E991A1326594E",
+    "window_show_request_ms": {
+      "p50": 256.98615000000007,
+      "p95": 347.0447,
+      "max": 3922.3189
+    },
+    "open_to_first_tile_publication_ms": null,
+    "tile_render_ms": null,
+    "peak_working_set_mib": {
+      "p50": 88.435546875,
+      "p95": 89.8359375,
+      "max": 89.91796875
+    },
+    "peak_private_mib": {
+      "p50": 99.376953125,
+      "p95": 100.125,
+      "max": 100.3046875
+    },
+    "max_raster_cache_mib": 0.0,
+    "cache_hits": 0,
+    "cache_misses": 0
+  },
+  {
     "report": "warm-empty-wgpu.json",
     "trials": 20,
     "executable_sha256": "FA14CD6D699EF0C342AC675F956E97BAE99ADD973C0321E2860C7AFB0AE20C1F",
@@ -83,6 +108,39 @@
     "cache_misses": 1721
   },
   {
+    "report": "warm-office-software-v0.3.0.json",
+    "trials": 20,
+    "executable_sha256": "FF596CC389B5BAAD5EB0995514AF6DA9BE36648E664078D3933E991A1326594E",
+    "window_show_request_ms": {
+      "p50": 22.540799999999997,
+      "p95": 59.2233,
+      "max": 68.2195
+    },
+    "open_to_first_tile_publication_ms": {
+      "p50": 80.1049,
+      "p95": 105.14320000000001,
+      "max": 114.2033
+    },
+    "tile_render_ms": {
+      "p50": 0.8712000000000001,
+      "p95": 1.4400000000000002,
+      "max": 9.997
+    },
+    "peak_working_set_mib": {
+      "p50": 93.91015625,
+      "p95": 94.02734375,
+      "max": 94.6484375
+    },
+    "peak_private_mib": {
+      "p50": 69.8515625,
+      "p95": 70.52734375,
+      "max": 70.85546875
+    },
+    "max_raster_cache_mib": 42.56669235229492,
+    "cache_hits": 2925,
+    "cache_misses": 2364
+  },
+  {
     "report": "warm-office-software.json",
     "trials": 20,
     "executable_sha256": "A6C20B70F15F2C24A8071D877348E09D6ED411E768A89BF4EBAF5FC08230336A",
@@ -114,6 +172,39 @@
     "max_raster_cache_mib": 40.07645797729492,
     "cache_hits": 2651,
     "cache_misses": 2054
+  },
+  {
+    "report": "warm-office-v0.3.0.json",
+    "trials": 20,
+    "executable_sha256": "FF596CC389B5BAAD5EB0995514AF6DA9BE36648E664078D3933E991A1326594E",
+    "window_show_request_ms": {
+      "p50": 329.36965,
+      "p95": 589.8998,
+      "max": 755.505
+    },
+    "open_to_first_tile_publication_ms": {
+      "p50": 255.03795000000002,
+      "p95": 890.4239,
+      "max": 1083.0553
+    },
+    "tile_render_ms": {
+      "p50": 1.0010000000000001,
+      "p95": 1.6852,
+      "max": 11.3927
+    },
+    "peak_working_set_mib": {
+      "p50": 167.6875,
+      "p95": 172.4765625,
+      "max": 175.484375
+    },
+    "peak_private_mib": {
+      "p50": 205.5625,
+      "p95": 208.97265625,
+      "max": 211.70703125
+    },
+    "max_raster_cache_mib": 42.56669235229492,
+    "cache_hits": 2857,
+    "cache_misses": 2191
   },
   {
     "report": "warm-office-wgpu.json",

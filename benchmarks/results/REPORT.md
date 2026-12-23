@@ -1,3 +1,22 @@
+# Benchmark report
+
+## v0.3.0 warm measurements — 2026-12-23
+
+Fresh 20-trial warm runs against the `v0.3.0` release executable (`target/release/pdfree.exe`, built from `5a07161`) using `tests/corpus/office.pdf`, 125% DPI, hidden startup window, and the same navigation/zoom schedule as prior runs. See [summary-table.md](summary-table.md) and [summary.json](summary.json).
+
+| Run | N | Window request p50 / p95 ms | First tile p50 / p95 ms | Tile render p50 / p95 ms | Peak working set p50 MiB |
+|---|---:|---:|---:|---:|---:|
+| [warm-office-v0.3.0.json](warm-office-v0.3.0.json) (FemtoVG) | 20 | 329.4 / 589.9 | 255.0 / 890.4 | 1.0 / 1.7 | 167.7 |
+| [warm-empty-v0.3.0.json](warm-empty-v0.3.0.json) (FemtoVG, empty) | 20 | 257.0 / 347.0 | — | — | 88.4 |
+| [warm-office-software-v0.3.0.json](warm-office-software-v0.3.0.json) (Software) | 20 | 22.5 / 59.2 | 80.1 / 105.1 | 0.9 / 1.4 | 93.9 |
+
+- **Default FemtoVG vs. prior samples**: First-tile publication p50 improved from **1,027.6 ms** (Oct 9 baseline) and **355.5 ms** (Oct 25 Forms) to **255.0 ms**, though p95 (**890.4 ms**) remained higher than Oct 25 (**434.1 ms**). Peak working set rose to **167.7 MiB** (vs. **133.5 MiB** Oct 9, **152.9 MiB** Oct 25).
+- **Software renderer (`SLINT_BACKEND=winit-software`)**: First-tile publication p50/p95 dropped to **80.1 / 105.1 ms** with **22.5 / 59.2 ms** window-show requests and **93.9 MiB** peak working set (vs. **117.2 / 272.5 ms** and **75.2 MiB** on Oct 9).
+- **Tile rasterization**: Remains **~0.9–1.0 ms** median across both renderers; graphics/window initialization still dominates startup time.
+- **Limitations**: Warm runs only (no post-reboot cold trials), hidden startup window, and image publication rather than verified physical display presentation.
+
+---
+
 # Prototype qualification report — 2026-10-09
 
 The Windows x64 portable prototype builds, launches, and renders real PDF content. It is **not yet a fully qualified viewer release**. The native engine remains provisional, with the 64 MiB native-store target unmet and physical presentation/manual interaction qualification outstanding.
