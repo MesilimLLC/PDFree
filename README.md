@@ -4,6 +4,20 @@
 
 An offline PDF viewer, form editor, and annotation app for Windows 11 x64 and Linux x86-64, built with Rust, Slint, and MuPDF. Linux packages target Ubuntu 24.04 LTS and Debian 13. The app opens real PDFs with a virtualized continuous viewport, asynchronous clipped rendering, page navigation, and zoom/fit controls.
 
+![PDFree reader overview showing tracemonkey.pdf with page thumbnails sidebar open](docs/screenshots/reader-overview.png)
+
+## Screenshots
+
+| Forms & Field Browser | Highlight Color & Strength |
+| :---: | :---: |
+| ![PDFree Form panel and field browser on operating-agreement.pdf](docs/screenshots/forms-browser.png) | ![PDFree highlight options popover with 4 colors and Strength slider](docs/screenshots/highlight-options.png) |
+| Browse, filter, and manage fillable PDF fields across the document. | Pick a highlight color and adjust opacity with the 4-step **Strength** slider. |
+
+| Dark Mode & Commands Launcher (`Ctrl+K`) |
+| :---: |
+| ![PDFree dark mode with the Commands launcher open](docs/screenshots/commands-dark.png) |
+| Run commands, jump to pages, and browse Find matches from the keyboard. |
+
 ## Build and run
 
 Requirements: Rust 1.97.1 MSVC, Python 3, Visual Studio C++ Build Tools with the v145 toolset and a Windows SDK. Native compilation can take several minutes. The build uses workspace-local libclang 18.1.1 and CMake 3.31.6; it does not edit dependency sources or system toolchains.
