@@ -127,6 +127,7 @@ jobs:
     runs-on: windows-2025 # VS 2026 / MSVC v145 toolset required by MuPDF
     timeout-minutes: 180
     needs: linux
+    environment: release
     env:
       LINUX_SUPPORTED: ${{ needs.linux.outputs.supported }}
     permissions:
@@ -235,6 +236,27 @@ jobs:
           if (!$iscc) { throw 'ISCC.exe was not found in any expected installation directory.' }
           "PDFREE_ISCC=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Append
 
+      - name: Azure Login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Sign packaged executables
+        uses: azure/trusted-signing-action@v0.5.12
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          endpoint: https://eus.codesigning.azure.net/
+          trusted-signing-account-name: mesilim-trackdub
+          certificate-profile-name: mesilim-public-trust
+          files-folder: ./dist/PDFree
+          files-folder-filter: pdfree.exe,pdfree-cli.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
       - name: Smoke-test the packaged executable
         shell: pwsh
         run: |
@@ -255,6 +277,20 @@ jobs:
           $installer = "dist/PDFree-$env:VERSION-windows-x64-setup.exe"
           ./scripts/build-installer.ps1 -Output $installer -Iscc $env:PDFREE_ISCC
           ./scripts/inspect-installer.ps1 -Installer $installer
+
+      - name: Sign Windows installer
+        if: env.BUILD_INSTALLER == 'true'
+        uses: azure/trusted-signing-action@v0.5.12
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          endpoint: https://eus.codesigning.azure.net/
+          trusted-signing-account-name: mesilim-trackdub
+          certificate-profile-name: mesilim-public-trust
+          files: ./dist/PDFree-${{ env.VERSION }}-windows-x64-setup.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
 
       - name: Zip the package and record its checksum
         shell: pwsh
