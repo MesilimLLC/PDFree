@@ -13,6 +13,10 @@ use super::{
 use crate::{AppWindow, app::State, trace::Trace};
 use interprocess::local_socket::{GenericNamespaced, Stream, prelude::*};
 use serde_json::{Value, json};
+
+// Share the reader suite's lock: Window::open also creates native UI and engine
+// state during test setup.
+use serial_test::serial;
 use slint::ComponentHandle;
 use slint::platform::{
     Platform, PlatformError, WindowAdapter,
@@ -89,6 +93,7 @@ fn signed_in(mode: IpcMode) -> IpcSession {
 }
 
 #[test]
+#[serial]
 fn catalog_covers_exactly_the_actions_in_the_window() {
     let ui = include_str!("../../ui/app.slint");
     let mut used = BTreeSet::new();
@@ -106,6 +111,7 @@ fn catalog_covers_exactly_the_actions_in_the_window() {
 }
 
 #[test]
+#[serial]
 fn actions_that_change_things_are_not_safe() {
     for name in [
         "save",
@@ -135,6 +141,7 @@ fn actions_that_change_things_are_not_safe() {
 }
 
 #[test]
+#[serial]
 fn a_wrong_or_missing_token_closes_without_an_answer() {
     for frame in [
         hello("sentinel-WRONG-token-0123456789"),
@@ -159,6 +166,7 @@ fn a_wrong_or_missing_token_closes_without_an_answer() {
 }
 
 #[test]
+#[serial]
 fn modes_limit_methods_and_actions_and_errors_do_not_echo_input() {
     let mut control = FakeControl::default();
     let mut read = signed_in(IpcMode::Read);
@@ -200,6 +208,7 @@ fn modes_limit_methods_and_actions_and_errors_do_not_echo_input() {
 }
 
 #[test]
+#[serial]
 fn malformed_frames_get_the_standard_codes() {
     let mut session = signed_in(IpcMode::Control);
     for (frame, code) in [
@@ -227,6 +236,7 @@ fn malformed_frames_get_the_standard_codes() {
 }
 
 #[test]
+#[serial]
 fn mode_socket_name_and_token_settings_are_checked() {
     assert_eq!(
         requested_mode(Some("read"), Some("full"), None).unwrap(),
@@ -295,6 +305,7 @@ impl Drop for TestDirectory {
 }
 
 #[test]
+#[serial]
 fn a_token_file_is_created_once_and_never_overwritten() {
     let directory = TestDirectory::new("agent-token");
     let token = load_or_create_token(Some(&directory.0), None).unwrap();
@@ -332,6 +343,7 @@ fn receive(client: &mut BufReader<Stream>) -> Option<String> {
 }
 
 #[test]
+#[serial]
 fn the_socket_authenticates_dispatches_and_survives_bad_frames() {
     let name = format!("pdfree-test-ipc-{}", std::process::id());
     let (jobs, queue) = channel::<GuiIpcJob>();
@@ -459,6 +471,7 @@ fn queue_job(
 }
 
 #[test]
+#[serial]
 fn ipc_state_navigation_and_search_use_the_live_window() {
     let window = Window::open("navigation.pdf");
     let state = window.run(IpcMode::Read, IpcMethod::State);
@@ -485,6 +498,7 @@ fn ipc_state_navigation_and_search_use_the_live_window() {
 }
 
 #[test]
+#[serial]
 fn password_cancel_is_refused_when_no_password_is_asked_for() {
     let window = Window::open("blank.pdf");
     let refused = window.run(IpcMode::Full, IpcMethod::InvokeAction("password-cancel"));
@@ -500,6 +514,7 @@ fn password_cancel_is_refused_when_no_password_is_asked_for() {
 }
 
 #[test]
+#[serial]
 fn a_client_that_stops_reading_does_not_hold_a_write() {
     use interprocess::local_socket::{ListenerOptions, traits::Listener as _};
     use std::sync::atomic::AtomicBool;
