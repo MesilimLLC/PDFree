@@ -287,7 +287,7 @@ jobs:
           endpoint: https://eus.codesigning.azure.net/
           trusted-signing-account-name: mesilim-trackdub
           certificate-profile-name: mesilim-public-trust
-          files: ./dist/PDFree-${{ env.VERSION }}-windows-x64-setup.exe
+          files: ${{ github.workspace }}\dist\PDFree-${{ env.VERSION }}-windows-x64-setup.exe
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
