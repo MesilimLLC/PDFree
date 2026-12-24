@@ -251,12 +251,32 @@ impl State {
         if phase != 0 && self.viewport.pointer.is_none() {
             return;
         }
+        let start = self.viewport.pointer;
         if phase == 0 || phase == 2 {
             self.viewport.pointer = None;
         }
         if let Some((page, x, y)) = self.viewport.reader_position(x, y, phase != 0) {
             if ui.get_note_placement() && phase == 0 {
                 self.page_point(ui, page, x, y);
+            } else if !ui.get_note_visible()
+                && !ui.get_note_placement()
+                && ui.get_highlight_mode()
+                && ui.get_highlight_color() == 4
+                && ui.get_can_annotate()
+                && !ui.get_file_busy()
+            {
+                if phase == 0 {
+                    self.viewport.pointer = Some((page, x, y));
+                    self.tools.clear_selection(ui);
+                    self.tools
+                        .overlays(ui, &self.viewport.layout, self.viewport.zoom);
+                } else if phase == 2 {
+                    let (sx, sy) = match start {
+                        Some((start_page, sx, sy)) if start_page == page => (sx, sy),
+                        _ => (x, y),
+                    };
+                    self.erase_highlights_in_rect(ui, page, sx, sy, x, y);
+                }
             } else if !ui.get_note_visible() && !ui.get_note_placement() {
                 self.select_text(ui, page, x, y, phase);
                 if phase == 2

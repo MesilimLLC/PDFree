@@ -439,6 +439,59 @@ impl State {
                 .min(self.viewport.sizes.len() - 1)
         }
     }
+    pub(super) fn erase_highlights_in_rect(
+        &mut self,
+        ui: &AppWindow,
+        page: usize,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+    ) -> bool {
+        let Some(items) = self.editor.notes.get(&page) else {
+            return false;
+        };
+        let scale = 72.0 / (96.0 * self.viewport.zoom.max(0.01));
+        let left = x0.min(x1) * scale - 2.0;
+        let right = x0.max(x1) * scale + 2.0;
+        let top = y0.min(y1) * scale - 2.0;
+        let bottom = y0.max(y1) * scale + 2.0;
+        let mut ordinals: Vec<usize> = items
+            .iter()
+            .filter(|item| item.editable)
+            .filter_map(|item| match &item.annotation {
+                Annotation::Highlight { rects, .. }
+                    if rects.iter().any(|r| {
+                        r.right >= left && r.left <= right && r.bottom >= top && r.top <= bottom
+                    }) =>
+                {
+                    Some(item.ordinal)
+                }
+                _ => None,
+            })
+            .collect();
+        if ordinals.is_empty() {
+            return false;
+        }
+        // Delete higher ordinals first so lower ordinal indices stay valid.
+        ordinals.sort_unstable_by(|a, b| b.cmp(a));
+        ordinals.dedup();
+        let command = if ordinals.len() == 1 {
+            EditCommand::DeleteAnnotation {
+                page,
+                ordinal: ordinals[0],
+            }
+        } else {
+            EditCommand::Batch(
+                ordinals
+                    .into_iter()
+                    .map(|ordinal| EditCommand::DeleteAnnotation { page, ordinal })
+                    .collect(),
+            )
+        };
+        self.submit_edit(ui, command);
+        true
+    }
     pub(super) fn apply_selected_highlight(&mut self, ui: &AppWindow) -> bool {
         // Color and opacity stay configurable in the compact toolbar through
         // the highlight-options popover, so the same choices apply at every width.
@@ -698,6 +751,14 @@ impl State {
                 if ui.get_highlight_mode() {
                     ui.set_highlight_mode(false);
                     ui.set_file_message("".into());
+                } else if ui.get_highlight_color() == 4 {
+                    ui.set_note_placement(false);
+                    ui.set_note_anchor_visible(false);
+                    ui.set_highlight_mode(true);
+                    ui.set_file_message(
+                        "Highlight eraser on — click or drag over highlights to erase. Click Erase or press Esc to stop.".into(),
+                    );
+                    ui.invoke_focus_document();
                 } else if !self.apply_selected_highlight(ui) {
                     ui.set_note_placement(false);
                     ui.set_note_anchor_visible(false);

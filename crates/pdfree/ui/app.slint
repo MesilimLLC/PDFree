@@ -271,6 +271,7 @@ export global Icons {
     out property <string> trash: "M4 7 H20 M9 7 V4 H15 V7 M6 7 L7 21 H17 L18 7 M10 11 V17 M14 11 V17";
     out property <string> annotations: "M20.5 14.5 A2 2 0 0 1 18.5 16.5 H9 L4 20.5 V5.5 A2 2 0 0 1 6 3.5 H18.5 A2 2 0 0 1 20.5 5.5 Z M8 8.5 H16.5 M8 12 H13";
     out property <string> highlight: "M15 3 L21 9 L10 20 H4 V14 Z M13 5 L19 11 M13 21 H21";
+    out property <string> eraser: "M16.24 3.56l4.95 4.94c.78.79.78 2.05 0 2.84L12 20.53a4.01 4.01 0 0 1-5.66 0L2.81 17c-.78-.79-.78-2.05 0-2.84l10.6-10.6c.79-.78 2.05-.78 2.83 0M4.22 15.58l3.54 3.53c.78.79 2.04.79 2.83 0l3.53-3.53-4.95-4.95-4.95 4.95z";
     out property <string> add-note: "M14.5 3.5 H7 A2 2 0 0 0 5 5.5 V18.5 A2 2 0 0 0 7 20.5 H17 A2 2 0 0 0 19 18.5 V8 Z M14.5 3.5 V8 H19 M12 11.5 V17.5 M9 14.5 H15";
     out property <string> pencil: "M17 3 L21 7 L8 20 L3 21 L4 16 Z M14 6 L18 10";
     out property <string> undo: "M9 14 L4 9 L9 4 M4 9 H15 A5 5 0 0 1 15 19 H11";
@@ -377,6 +378,7 @@ component Icon inherits Rectangle {
 component ToolButton inherits Rectangle {
     in property <string> text;
     in property <string> icon;
+    in property <color> swatch: transparent;
     in property <string> trailing-icon;
     in property <string> trailing-text;
     in property <bool> enabled: true;
@@ -423,6 +425,12 @@ component ToolButton inherits Rectangle {
         if root.icon != "": Rectangle {
             width: 18px;
             Icon { d: root.icon; tint: root.fg; size: 18px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
+            if root.swatch != transparent: Rectangle {
+                x: 2px; y: parent.height - 3px;
+                width: parent.width - 4px; height: 3px;
+                border-radius: 1.5px;
+                background: root.swatch;
+            }
         }
         if !root.compact && root.text != "": Text {
             text: root.text;
@@ -476,6 +484,7 @@ component ToolButton inherits Rectangle {
 // A color choice for new highlights. Checked state is exposed to assistive technology.
 component HighlightSwatch inherits Rectangle {
     in property <color> swatch;
+    in property <string> icon: "";
     in property <bool> enabled: true;
     in property <bool> checked: false;
     in property <string> hint;
@@ -488,16 +497,22 @@ component HighlightSwatch inherits Rectangle {
     width: 26px; height: 26px;
     border-radius: 13px;
     // The swatch is drawn as the color it leaves on the page: the chosen opacity over white.
-    background: root.enabled ? root.swatch.mix(#ffffff, root.fill-percent * 1%) : root.swatch.mix(#ffffff, 20%);
+    background: root.icon != "" ? (root.checked ? Theme.accent-soft : Theme.surface-alt) : (root.enabled ? root.swatch.mix(#ffffff, root.fill-percent * 1%) : root.swatch.mix(#ffffff, 20%));
     // Selected: dark ring and dot, readable on every hue. Hover: a lighter ring.
     border-width: root.checked ? 2px : 1px;
     // Fixed dark ink: the theme text color is light in dark and high-contrast themes,
     // which disappears against the pale swatch fill.
-    border-color: root.checked ? #1b1b1b : touch.has-hover ? Theme.text-secondary : Theme.action-border;
-    if root.checked: Rectangle {
+    border-color: root.icon != "" ? (root.checked ? Theme.accent : touch.has-hover ? Theme.text-secondary : Theme.action-border) : (root.checked ? #1b1b1b : touch.has-hover ? Theme.text-secondary : Theme.action-border);
+    if root.checked && root.icon == "": Rectangle {
         width: 8px; height: 8px; border-radius: 4px;
         x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
         background: #1b1b1b;
+    }
+    if root.icon != "": Icon {
+        d: root.icon;
+        tint: root.checked ? Theme.accent : Theme.text-primary;
+        size: 14px;
+        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
     }
     // Keyboard focus is a separate accent halo outside the swatch.
     if fs.has-focus: Rectangle {
@@ -1868,6 +1883,7 @@ export component AppWindow inherits Window {
         if highlight-green.has-focus { return 1; }
         if highlight-blue.has-focus { return 2; }
         if highlight-pink.has-focus { return 3; }
+        if highlight-eraser.has-focus { return 4; }
         return 0;
     }
     function highlight-option-row() -> int {
@@ -1880,6 +1896,7 @@ export component AppWindow inherits Window {
             if column == 1 { highlight-green.focus-swatch(); }
             else if column == 2 { highlight-blue.focus-swatch(); }
             else if column == 3 { highlight-pink.focus-swatch(); }
+            else if column == 4 { highlight-eraser.focus-swatch(); }
             else { highlight-yellow.focus-swatch(); }
         } else {
             strength-slider.focus-slider();
@@ -1887,7 +1904,7 @@ export component AppWindow inherits Window {
     }
     function move-highlight-option-horizontal(delta: int) {
         if root.highlight-option-row() == 0 {
-            root.move-highlight-option(0, Math.mod(root.highlight-option-column() + delta + 4, 4));
+            root.move-highlight-option(0, Math.mod(root.highlight-option-column() + delta + 5, 5));
         }
     }
     function move-highlight-option-vertical() {
@@ -2150,7 +2167,7 @@ export component AppWindow inherits Window {
                     Rectangle { width: 1px; background: Theme.border; }
                     HorizontalLayout {
                         horizontal-stretch: 0; spacing: 2px;
-                        highlight-btn := ToolButton { accessible-id: "pdfree.toolbar.highlight"; text: "Highlight"; icon: Icons.highlight; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } hint: root.highlight-mode ? "Highlighter on — drag across text (Esc to stop)" : "Highlight text (toggle on to drag-highlight)"; accessible-label: root.highlight-mode ? "Stop highlighting" : "Highlight"; checkable: true; checked: root.highlight-mode; enabled: root.can-annotate && !root.file-busy; clicked => { root.action("toggle-highlight"); } }
+                        highlight-btn := ToolButton { accessible-id: "pdfree.toolbar.highlight"; text: root.highlight-color == 4 ? "Erase" : "Highlight"; icon: root.highlight-color == 4 ? Icons.eraser : Icons.highlight; swatch: root.highlight-color == 4 ? transparent : [#ffd900, #4dff4d, #4d99ff, #ff66b3][max(0, min(3, root.highlight-color))]; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } hint: root.highlight-color == 4 ? (root.highlight-mode ? "Highlight eraser on — click or drag over highlights (Esc to stop)" : "Erase highlights (click or drag over highlights)") : (root.highlight-mode ? "Highlighter on — drag across text (Esc to stop)" : "Highlight text (toggle on to drag-highlight)"); accessible-label: root.highlight-color == 4 ? (root.highlight-mode ? "Stop erasing highlights" : "Erase highlights") : (root.highlight-mode ? "Stop highlighting" : "Highlight"); checkable: true; checked: root.highlight-mode; enabled: root.can-annotate && !root.file-busy; clicked => { root.action("toggle-highlight"); } }
                         highlight-options-btn := ToolButton { accessible-id: "pdfree.toolbar.highlight_options"; text: "Options"; trailing-icon: Icons.chevron-down; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } hint: "Highlight options"; accessible-label: "Highlight options"; checkable: true; checked: root.highlight-options-visible; enabled: root.can-annotate && !root.file-busy; clicked => { root.toggle-highlight-options(); } }
                     }
                     note-btn := ToolButton { accessible-id: "pdfree.toolbar.note"; text: root.note-placement ? "Cancel note" : "Add note"; checkable: true; checked: root.note-placement; icon: root.note-placement ? Icons.close : Icons.add-note; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: root.note-placement ? "Cancel note" : "Add note"; enabled: root.can-annotate && !root.file-busy; clicked => { if root.note-placement { root.action("cancel-note"); } else { root.action("annotate-note"); } } }
@@ -2790,18 +2807,18 @@ export component AppWindow inherits Window {
                                     spacing: 6px;
                                     Text { text: root.form-text.sign_visual_kind_help; wrap: word-wrap; color: Theme.text-secondary; font-size: Theme.font-s; }
                                     ToolButton { tone: 1; text: root.form-text.sign_add; accessible-label: root.form-text.sign_add; enabled: root.form-editable && !root.file-busy; clicked => {root.action("form-sign-type");} }
-                                    ToolButton { outlined: true; tone: 2; text: root.form-text.sign_clear; accessible-label: root.form-text.sign_clear; enabled: root.form-editable && !root.file-busy && root.form-has-visual-signature; clicked => {root.action("form-sign-clear");} }
+                                    if root.form-has-visual-signature: ToolButton { outlined: true; tone: 2; text: root.form-text.sign_clear; accessible-label: root.form-text.sign_clear; enabled: root.form-editable && !root.file-busy; clicked => {root.action("form-sign-clear");} }
                                 }
                                 if root.form-value-kind==9: VerticalLayout {
                                     spacing: 6px;
                                     Text { text: root.form-text.sign_digital_kind_help; wrap: word-wrap; color: Theme.text-secondary; font-size: Theme.font-s; }
                                     if root.form-signed: ToolButton { tone: 1; text: root.form-text.details_open; accessible-label: root.form-text.details_title; enabled: !root.file-busy; clicked => {root.action("form-signature-details");} }
-                                    if root.dirty-document: VerticalLayout {
+                                    if !root.form-signed && root.dirty-document: VerticalLayout {
                                         spacing: 4px;
                                         Text { text: root.form-text.sign_save_first; wrap: word-wrap; color: Theme.warning; font-size: Theme.font-s; }
                                         ToolButton { outlined: true; text: root.form-text.sign_save_now; accessible-label: root.form-text.sign_save_now; enabled: !root.file-busy; clicked => { root.action("save"); } }
                                     }
-                                    ToolButton { tone: 1; text: root.form-text.sign_certificate; accessible-label: root.form-text.sign_certificate; enabled: root.form-signable && !root.file-busy && !root.dirty-document; clicked => {root.action("certificate-select");} }
+                                    if !root.form-signed: ToolButton { tone: 1; text: root.form-text.sign_certificate; accessible-label: root.form-text.sign_certificate; enabled: root.form-signable && !root.file-busy && !root.dirty-document; clicked => {root.action("certificate-select");} }
                                     if root.digital-signing: ToolButton { outlined: true; text: root.form-text.cancel_signing; accessible-label: root.form-text.cancel_signing; clicked => { root.action("form-digital-stop"); } }
                                 }
                             }
@@ -2954,13 +2971,13 @@ export component AppWindow inherits Window {
                         width: overlay.w * 1px; height: overlay.h * 1px;
                         background: overlay.selected ? #3a8de65c : #f5cc316b;
                     }
-                    TouchArea {
+                    doc-touch := TouchArea {
                         width: root.document-width * 1px; height: root.document-height * 1px;
                         property <float> start-x;
                         property <float> start-y;
                         property <bool> dragged: false;
                         clicked => { if !self.dragged && !root.note-placement { root.reader-click(self.mouse-x / 1px,self.mouse-y / 1px); } }
-                        mouse-cursor: root.note-placement || root.form-draw ? crosshair : root.link-hover ? pointer : text;
+                        mouse-cursor: root.note-placement || root.form-draw || (root.highlight-mode && root.highlight-color == 4) ? crosshair : root.link-hover ? pointer : text;
                         pointer-event(event) => {
                             if event.kind == PointerEventKind.cancel { root.reader-pointer(0,0,3); }
                             if event.button == PointerEventButton.right && event.kind == PointerEventKind.down {
@@ -2992,6 +3009,15 @@ export component AppWindow inherits Window {
                             if self.pressed && !root.note-placement && !root.note-visible { root.reader-pointer(self.mouse-x / 1px,self.mouse-y / 1px,1); }
                         }
                     }
+                    if doc-touch.pressed && root.highlight-mode && root.highlight-color == 4: Rectangle {
+                        x: min(doc-touch.start-x, doc-touch.mouse-x / 1px) * 1px;
+                        y: min(doc-touch.start-y, doc-touch.mouse-y / 1px) * 1px;
+                        width: abs(doc-touch.mouse-x / 1px - doc-touch.start-x) * 1px;
+                        height: abs(doc-touch.mouse-y / 1px - doc-touch.start-y) * 1px;
+                        background: Theme.warning.with-alpha(0.18);
+                        border-width: 1px;
+                        border-color: Theme.warning;
+                    }
                     for annotation in root.annotations: Rectangle {
                         visible: annotation.kind != 0;
                         x: annotation.x * 1px; y: annotation.y * 1px;
@@ -3002,7 +3028,7 @@ export component AppWindow inherits Window {
             property <length> entrance: self.visible ? 0px : -8px;
             animate entrance { duration: root.calm-motion; easing: ease-out; } }
                         if annotation.kind != 0: TouchArea {
-                            enabled: !root.note-placement;
+                            enabled: !root.note-placement && !root.highlight-mode;
                             mouse-cursor: pointer;
                             accessible-role: AccessibleRole.button;
                             accessible-label: annotation.label;
@@ -3659,7 +3685,7 @@ export component AppWindow inherits Window {
             }
         }
         Rectangle {
-            width: 172px; height: highlight-options-content.preferred-height;
+            width: 204px; height: highlight-options-content.preferred-height;
             x: max(8px, min(parent.width - self.width - 8px,
                 highlight-options-btn.absolute-position.x - parent.absolute-position.x));
             y: max(8px, highlight-options-btn.absolute-position.y - parent.absolute-position.y + highlight-options-btn.height + 5px);
@@ -3684,20 +3710,27 @@ export component AppWindow inherits Window {
                     padding: 12px; spacing: 6px;
                     Text { text: "Color"; color: Theme.text-secondary; font-size: Theme.font-s; }
                     HorizontalLayout {
-                        height: 26px; alignment: space-between;
-                        highlight-yellow := HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #ffd900; hint: "Highlight color: yellow"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 0; clicked => { root.highlight-options-last-row = 0; root.highlight-color = 0; root.dismiss-highlight-options(); } }
-                        highlight-green := HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #4dff4d; hint: "Highlight color: green"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 1; clicked => { root.highlight-options-last-row = 0; root.highlight-color = 1; root.dismiss-highlight-options(); } }
-                        highlight-blue := HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #4d99ff; hint: "Highlight color: blue"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 2; clicked => { root.highlight-options-last-row = 0; root.highlight-color = 2; root.dismiss-highlight-options(); } }
-                        highlight-pink := HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #ff66b3; hint: "Highlight color: pink"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 3; clicked => { root.highlight-options-last-row = 0; root.highlight-color = 3; root.dismiss-highlight-options(); } }
+                        height: 26px; spacing: 10px;
+                        HorizontalLayout {
+                            width: 144px; height: 26px; alignment: space-between;
+                            highlight-yellow := HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #ffd900; hint: "Highlight color: yellow"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 0; clicked => { root.highlight-options-last-row = 0; root.highlight-color = 0; if root.highlight-mode { root.file-message = "Highlighter on — drag across text to highlight. Click Highlight or press Esc to stop."; } root.dismiss-highlight-options(); } }
+                            highlight-green := HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #4dff4d; hint: "Highlight color: green"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 1; clicked => { root.highlight-options-last-row = 0; root.highlight-color = 1; if root.highlight-mode { root.file-message = "Highlighter on — drag across text to highlight. Click Highlight or press Esc to stop."; } root.dismiss-highlight-options(); } }
+                            highlight-blue := HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #4d99ff; hint: "Highlight color: blue"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 2; clicked => { root.highlight-options-last-row = 0; root.highlight-color = 2; if root.highlight-mode { root.file-message = "Highlighter on — drag across text to highlight. Click Highlight or press Esc to stop."; } root.dismiss-highlight-options(); } }
+                            highlight-pink := HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #ff66b3; hint: "Highlight color: pink"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 3; clicked => { root.highlight-options-last-row = 0; root.highlight-color = 3; if root.highlight-mode { root.file-message = "Highlighter on — drag across text to highlight. Click Highlight or press Esc to stop."; } root.dismiss-highlight-options(); } }
+                        }
+                        highlight-eraser := HighlightSwatch { icon: Icons.eraser; hint: "Highlight eraser"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 4; clicked => { root.highlight-options-last-row = 0; root.highlight-color = 4; root.highlight-mode = true; root.file-message = "Highlight eraser on — click or drag over highlights to erase. Click Erase or press Esc to stop."; root.dismiss-highlight-options(); root.focus-document(); } }
                     }
                     Text { text: "Strength"; color: Theme.text-secondary; font-size: Theme.font-s; }
-                    strength-slider := StrengthSlider {
-                        width: 100%;
-                        value <=> root.highlight-opacity;
-                        enabled: root.can-annotate && !root.file-busy;
-                        focused => { root.highlight-options-last-row = 1; }
-                        changed => { root.highlight-options-last-row = 1; }
-                        commit => { root.highlight-options-last-row = 1; root.dismiss-highlight-options(); }
+                    HorizontalLayout {
+                        alignment: start;
+                        strength-slider := StrengthSlider {
+                            width: 144px;
+                            value <=> root.highlight-opacity;
+                            enabled: root.can-annotate && !root.file-busy && root.highlight-color != 4;
+                            focused => { root.highlight-options-last-row = 1; }
+                            changed => { root.highlight-options-last-row = 1; }
+                            commit => { root.highlight-options-last-row = 1; root.dismiss-highlight-options(); }
+                        }
                     }
                 }
             }
