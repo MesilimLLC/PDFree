@@ -3386,7 +3386,7 @@ fn wait(state: &mut State, ui: &AppWindow, condition: impl Fn(&State, &AppWindow
         }
         assert!(
             Instant::now() < deadline,
-            "Reader flow timed out: {} / {} / {} / page {} / form {} / forms: {} / browser: {} / checked {} / selected {} / records {} / mode {} / review {}",
+            "Reader flow timed out: {} / {} / {} / page {} / form {} / forms: {} / browser: {} / checked {} / selected {} / records {} / mode {} / review {} / ready {} / loading {} / busy {} / annotate {} / annotations {} / revision {}",
             ui.get_status(),
             ui.get_search_status(),
             ui.get_file_message(),
@@ -3398,7 +3398,13 @@ fn wait(state: &mut State, ui: &AppWindow, condition: impl Fn(&State, &AppWindow
             ui.get_form_selected(),
             state.forms.records.values().flatten().count(),
             ui.get_form_mode(),
-            ui.get_form_review_count()
+            ui.get_form_review_count(),
+            ui.get_ready(),
+            ui.get_loading(),
+            ui.get_file_busy(),
+            ui.get_can_annotate(),
+            annotation_count(state),
+            state.editor.revision
         );
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -3800,6 +3806,7 @@ fn annotation_count(state: &State) -> usize {
     state.editor.notes.values().map(Vec::len).sum()
 }
 
+#[track_caller]
 fn wait_annotations(state: &Rc<RefCell<State>>, ui: &AppWindow, count: usize) {
     wait(&mut state.borrow_mut(), ui, |state, ui| {
         !ui.get_file_busy() && annotation_count(state) == count
