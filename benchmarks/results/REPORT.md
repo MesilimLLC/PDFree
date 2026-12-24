@@ -1,5 +1,22 @@
 # Benchmark report
 
+## v0.3.1 warm measurements — 2026-12-24
+
+Fresh 20-trial warm runs against the `v0.3.1` release executable (built from `99bd7e3`) on `tests/corpus/office.pdf`. This is the first release where the software renderer is the default, and the first to include the startup changes (immediate engine-event wakeup, document open overlapped with window creation). All 60 trials completed with no failures.
+
+| Run | N | Window request p50 / p95 ms | First tile p50 / p95 ms | Tile render p50 / p95 ms | Peak working set p50 MiB |
+|---|---:|---:|---:|---:|---:|
+| [warm-office-v0.3.1.json](warm-office-v0.3.1.json) (default, software) | 20 | 24.3 / 40.4 | 113.0 / 157.2 | 1.0 / 5.9 | 96.8 |
+| [warm-empty-v0.3.1.json](warm-empty-v0.3.1.json) (default, empty window) | 20 | 30.2 / 63.2 | — | — | 36.5 |
+| [warm-office-femtovg-v0.3.1.json](warm-office-femtovg-v0.3.1.json) (`SLINT_BACKEND=winit-femtovg`) | 20 | 265.0 / 345.1 | 477.0 / 766.3 | 1.0 / 4.8 | 174.2 |
+
+- **Default vs. v0.3.0 default (FemtoVG)**: first-tile p50 went from 255.0 ms to 113.0 ms and the p95 from 890.4 ms to 157.2 ms. Peak working set fell from 167.7 MiB to 96.8 MiB, and an empty window now needs 36.5 MiB instead of 88.4 MiB.
+- **Software vs. FemtoVG on this build**: software publishes the first tile about 4x sooner (113 ms vs. 477 ms) with roughly 45% less memory. FemtoVG remains available with `SLINT_BACKEND=winit-femtovg`.
+- **Tile rasterization** is still about 1 ms median on both renderers; the remaining startup time is window and graphics initialization.
+- **Limitations are unchanged**: warm runs only, hidden startup window, and image publication rather than verified physical presentation. `first_pixels_from_main_ms` is the apples-to-apples startup figure because the open now begins before the window exists.
+
+---
+
 ## v0.3.0 warm measurements — 2026-12-23
 
 Fresh 20-trial warm runs against the `v0.3.0` release executable (`target/release/pdfree.exe`, built from `5a07161`) using `tests/corpus/office.pdf`, 125% DPI, hidden startup window, and the same navigation/zoom schedule as prior runs. See [summary-table.md](summary-table.md) and [summary.json](summary.json).

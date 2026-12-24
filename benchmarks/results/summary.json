@@ -50,6 +50,31 @@
     "cache_misses": 0
   },
   {
+    "report": "warm-empty-v0.3.1.json",
+    "trials": 20,
+    "executable_sha256": "D8C6D36C698B9790446C364F03D257245AD3FBEBF17D24536B872FFF22A1F752",
+    "window_show_request_ms": {
+      "p50": 30.24155,
+      "p95": 63.15279999999999,
+      "max": 88.9743
+    },
+    "open_to_first_tile_publication_ms": null,
+    "tile_render_ms": null,
+    "peak_working_set_mib": {
+      "p50": 36.50390625,
+      "p95": 37.16796875,
+      "max": 37.19140625
+    },
+    "peak_private_mib": {
+      "p50": 14.07421875,
+      "p95": 14.140625,
+      "max": 14.16015625
+    },
+    "max_raster_cache_mib": 0.0,
+    "cache_hits": 0,
+    "cache_misses": 0
+  },
+  {
     "report": "warm-empty-wgpu.json",
     "trials": 20,
     "executable_sha256": "FA14CD6D699EF0C342AC675F956E97BAE99ADD973C0321E2860C7AFB0AE20C1F",
@@ -73,6 +98,39 @@
     "max_raster_cache_mib": 0.0,
     "cache_hits": 0,
     "cache_misses": 0
+  },
+  {
+    "report": "warm-office-femtovg-v0.3.1.json",
+    "trials": 20,
+    "executable_sha256": "D8C6D36C698B9790446C364F03D257245AD3FBEBF17D24536B872FFF22A1F752",
+    "window_show_request_ms": {
+      "p50": 265.02975000000004,
+      "p95": 345.1158,
+      "max": 431.8407
+    },
+    "open_to_first_tile_publication_ms": {
+      "p50": 476.96889999999996,
+      "p95": 766.3282,
+      "max": 1097.6980999999998
+    },
+    "tile_render_ms": {
+      "p50": 0.9516,
+      "p95": 4.7721,
+      "max": 8.420300000000001
+    },
+    "peak_working_set_mib": {
+      "p50": 174.22265625,
+      "p95": 175.46484375,
+      "max": 175.85546875
+    },
+    "peak_private_mib": {
+      "p50": 208.13671875,
+      "p95": 210.58984375,
+      "max": 214.16796875
+    },
+    "max_raster_cache_mib": 45.56669235229492,
+    "cache_hits": 4475,
+    "cache_misses": 3725
   },
   {
     "report": "warm-office-femtovg.json",
@@ -271,6 +329,39 @@
     "max_raster_cache_mib": 42.56669235229492,
     "cache_hits": 2857,
     "cache_misses": 2191
+  },
+  {
+    "report": "warm-office-v0.3.1.json",
+    "trials": 20,
+    "executable_sha256": "D8C6D36C698B9790446C364F03D257245AD3FBEBF17D24536B872FFF22A1F752",
+    "window_show_request_ms": {
+      "p50": 24.2937,
+      "p95": 40.3735,
+      "max": 76.0685
+    },
+    "open_to_first_tile_publication_ms": {
+      "p50": 113.0292,
+      "p95": 157.1813,
+      "max": 160.4294
+    },
+    "tile_render_ms": {
+      "p50": 0.9573999999999999,
+      "p95": 5.9195,
+      "max": 15.1296
+    },
+    "peak_working_set_mib": {
+      "p50": 96.75390625,
+      "p95": 98.24609375,
+      "max": 98.41015625
+    },
+    "peak_private_mib": {
+      "p50": 72.876953125,
+      "p95": 74.40625,
+      "max": 74.55078125
+    },
+    "max_raster_cache_mib": 45.56669235229492,
+    "cache_hits": 4428,
+    "cache_misses": 3873
   },
   {
     "report": "warm-office-wgpu.json",
