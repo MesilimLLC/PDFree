@@ -1786,3 +1786,110 @@ fn held_out_english_forms_meet_detection_precision_and_recall_gate() {
     );
     assert_eq!(radio_extra, 0, "extra radios: {report}");
 }
+
+/// A born-digital government form can draw its checkboxes as tiny bitmap
+/// images rather than vector or glyph boxes. A checkbox-sized image is a
+/// control candidate, not artwork; bigger artwork stays blocked. Regression
+/// coverage for a Washington formation filing whose only two controls were
+/// missed because every embedded image was excluded as artwork.
+#[test]
+fn checkbox_sized_bitmap_image_is_detected() {
+    let (width, height) = (440., 620.);
+    let mut pdf = PdfDocument::new();
+    pdf.new_page((width, height)).unwrap();
+    let font = pdf
+        .new_object_from_str("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+        .unwrap();
+    let font = pdf.add_object(&font).unwrap();
+    let mut fonts = pdf.new_dict().unwrap();
+    fonts.dict_put("F1", font).unwrap();
+    // A 44 by 44 pixel hollow square placed 11 pt wide: the resolution a
+    // born-digital form uses for a checkbox bitmap.
+    let mut pix = mupdf::Pixmap::new_with_w_h(&Colorspace::device_gray(), 44, 44, false).unwrap();
+    let stride = pix.stride() as usize;
+    let components = pix.n() as usize;
+    let samples = pix.samples_mut();
+    samples.fill(255);
+    for y in 0..44usize {
+        for x in 0..44usize {
+            if !(3..41).contains(&x) || !(3..41).contains(&y) {
+                samples[y * stride + x * components] = 0;
+            }
+        }
+    }
+    let image = Image::from_pixmap(&pix).unwrap();
+    let image = pdf.add_image(&image).unwrap();
+    let mut xobjects = pdf.new_dict().unwrap();
+    xobjects.dict_put("Im1", image).unwrap();
+    let mut resources = pdf.new_dict().unwrap();
+    resources.dict_put("Font", fonts).unwrap();
+    resources.dict_put("XObject", xobjects).unwrap();
+    let mut page = pdf.find_page(0).unwrap();
+    page.dict_put("Resources", resources).unwrap();
+    drop(page);
+    // The bitmap box at (40,120)-(51,131) with its caption on the same line.
+    let text = format!(
+        "q 11 0 0 11 40 {} cm /Im1 Do Q BT /F1 9 Tf 58 {} Td (I agree to the terms.) Tj ET ",
+        height - 131.,
+        height - 128.
+    );
+    set_content(&mut pdf, &text);
+    let path = temp_pdf("bitmap-checkbox");
+    pdf.save(path.to_str().unwrap()).unwrap();
+    drop(pdf);
+
+    let fields = detect_page(&path, 0);
+    remove_temp_pdf(&path);
+    assert_eq!(fields.len(), 1, "{fields:#?}");
+    let field = &fields[0];
+    assert_eq!(field.spec.kind, FieldKind::Checkbox, "{field:#?}");
+    let want = TextRect {
+        left: 40.,
+        top: 120.,
+        right: 51.,
+        bottom: 131.,
+    };
+    assert!(
+        iou(field.spec.rect, want) >= 0.5,
+        "the checkbox should sit on the bitmap: {field:#?}"
+    );
+}
+
+/// A dense prose cover page has no form controls. Letter fragments merging
+/// across tight line gaps must not pair into phantom checkbox blobs.
+/// Regression coverage for a filing cover letter that produced four false
+/// checkboxes in its headings, bullets, and body text.
+#[test]
+fn dense_prose_page_produces_no_false_positive_boxes() {
+    let (width, height) = (612., 792.);
+    let mut pdf = text_page(width, height);
+    let mut text = String::new();
+    // Tightly leaded small text: descenders and ascenders of adjacent lines
+    // nearly touch in the raster, the ink geometry behind the phantom boxes.
+    let lines = [
+        "The Business Entity Name you have chosen is Example Holdings LLC.",
+        "If your entity is a profit corporation, limited liability company,",
+        "or limited partnership, you are required to file an annual report.",
+        "1. File an Annual Report online quickly and easily. You will receive",
+        "a notice when the report is due. If your entity is a nonprofit you",
+        "may qualify for a fee exemption. Review the requirements carefully.",
+        "IMPORTANT: the registered agent must maintain a physical address.",
+    ];
+    for block in 0..5 {
+        for (row, line) in lines.iter().enumerate() {
+            let y = height - 56. - block as f32 * 108. - row as f32 * 10.;
+            text.push_str(&format!("BT /F1 8 Tf 56 {y} Td ({line}) Tj ET "));
+        }
+    }
+    set_content(&mut pdf, &text);
+    let path = temp_pdf("dense-prose");
+    pdf.save(path.to_str().unwrap()).unwrap();
+    drop(pdf);
+
+    let fields = detect_page(&path, 0);
+    remove_temp_pdf(&path);
+    assert!(
+        fields.is_empty(),
+        "dense prose without controls must produce no fields: {fields:#?}"
+    );
+}

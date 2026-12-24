@@ -626,8 +626,15 @@ fn snapshot(doc: &PdfDocument, page: usize, name_prefix: String) -> Result<PageI
     }) && words.len() <= 5
         && native_chars <= 24;
     blocked.extend(images.into_iter().filter(|r| {
-        let area = (r.right - r.left).max(0.) * (r.bottom - r.top).max(0.);
-        area > 0. && area <= 0.20 * page_area
+        let (width, height) = (r.right - r.left, r.bottom - r.top);
+        let area = width.max(0.) * height.max(0.);
+        // A checkbox can be a tiny bitmap in a born-digital page. An image no
+        // larger than a control in either dimension keeps its chance at
+        // detection; bigger artwork (seals, photos, logos) only produces
+        // convincing noise boxes under raster analysis.
+        let control_sized = width <= crate::constants::MAX_CHECKBOX_SIZE
+            && height <= crate::constants::MAX_CHECKBOX_SIZE;
+        area > 0. && area <= 0.20 * page_area && !control_sized
     }));
     Ok(PageInput {
         page,
@@ -997,16 +1004,20 @@ fn label_distance(w: &Word, r: TextRect, checkbox: bool, line: bool) -> Option<f
     let right = w.rect.left - r.right;
     let reaches_line =
         !line || w.rect.bottom >= r.bottom - crate::constants::OPEN_LINE_LABEL_OVERLAP;
+    // A caption overlapping the box's own line is a same-line caption; only
+    // vertical separation penalizes it, so it beats a heading one line over.
+    let aligned = w.rect.top < r.bottom && w.rect.bottom > r.top;
+    let penalty = if aligned { 0. } else { vertical * 2. };
     if checkbox
         && (-2. ..=crate::constants::CHECKBOX_RIGHT_MAX).contains(&right)
         && vertical < crate::constants::CHECKBOX_VERTICAL_TOLERANCE
     {
-        Some(right + vertical * 2.)
+        Some(right + penalty)
     } else if (-3. ..=crate::constants::CHECKBOX_LEFT_MAX).contains(&left)
         && vertical < crate::constants::CHECKBOX_ABOVE_MAX
         && reaches_line
     {
-        Some(left + vertical * 2.)
+        Some(left + penalty)
     } else if (-3. ..=crate::constants::CHECKBOX_ABOVE_MAX_ALT).contains(&above)
         && w.rect.left < r.right
         && w.rect.right > r.left - crate::constants::CHECKBOX_LEFT_MIN
@@ -1322,7 +1333,7 @@ fn nearest_heading(
     let mut above = words
         .iter()
         .filter(|w| {
-            w.rect.bottom <= r.top - crate::constants::HEADING_MIN_GAP
+            w.rect.bottom <= r.top - crate::constants::HEADING_STRONG_MIN_GAP
                 && w.rect.top >= 0.
                 && w.rect.top < page_height - crate::constants::FOOTER_MARGIN
         })
@@ -1355,9 +1366,7 @@ fn nearest_heading(
             .map(|w| w.rect.bottom)
             .fold(f32::NEG_INFINITY, f32::max);
         let gap = r.top - bottom;
-        if !(crate::constants::HEADING_MIN_GAP..=crate::constants::HEADING_MAX_GAP).contains(&gap)
-            || top >= page_height - crate::constants::FOOTER_MARGIN
-        {
+        if gap < 0. || top >= page_height - crate::constants::FOOTER_MARGIN {
             continue;
         }
         let text = heading_text(&line);
@@ -1371,6 +1380,17 @@ fn nearest_heading(
         // A bare marker is useful only when the weak label supplies an amount.
         // Keep long prose lines and other bare markers out here.
         if rank > 2 && !(allow_bare_marker && viewer_core::label::heading_is_bare_marker(&text)) {
+            continue;
+        }
+        // The minimum gap keeps a field's own weak caption prose from naming
+        // it. A strong uppercase or section-marker line always names its
+        // section well even when it sits close above the first control.
+        let min_gap = if rank <= 1 {
+            crate::constants::HEADING_STRONG_MIN_GAP
+        } else {
+            crate::constants::HEADING_MIN_GAP
+        };
+        if !(min_gap..=crate::constants::HEADING_MAX_GAP).contains(&gap) {
             continue;
         }
         // Nearby text is more useful than a far section marker; rank is only
@@ -1841,7 +1861,7 @@ fn word_blocks(word: &Word, r: TextRect, ignore_ocr_noise: bool) -> bool {
                 && token_width <= shape_width * crate::constants::CHECKBOX_OCR_WIDTH_FACTOR));
     touches && !noise
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct Shape {
     rect: TextRect,
     closed: bool,
@@ -1910,6 +1930,31 @@ fn scan_control_size(w: f32, h: f32) -> bool {
             .contains(&h)
 }
 
+/// Printed text is never a form control, but at scan resolution adjacent
+/// letterforms merge into blobs that mimic small square outlines. Blank out
+/// the ink covered by native glyph boxes so only non-text artwork (boxes,
+/// rules, seals) reaches the shape passes. OCR words are not masked: their
+/// boxes are estimates, and a scanned control often OCRs as a short token,
+/// so masking them could erase the very fields the scan pass exists to find.
+fn mask_text_ink(input: &PageInput) -> Vec<u8> {
+    let mut gray = input.gray.clone();
+    let (width, height) = (input.width as usize, input.height as usize);
+    let pad = crate::constants::TEXT_INK_MASK_PAD * input.scale;
+    for word in &input.words {
+        let left = ((word.rect.left * input.scale - pad).max(0.) as usize).min(width);
+        let top = ((word.rect.top * input.scale - pad).max(0.) as usize).min(height);
+        let right = ((word.rect.right * input.scale + pad).max(0.) as usize).min(width);
+        let bottom = ((word.rect.bottom * input.scale + pad).max(0.) as usize).min(height);
+        if left >= right || top >= bottom {
+            continue;
+        }
+        for y in top..bottom {
+            gray[y * width + left..y * width + right].fill(255);
+        }
+    }
+    gray
+}
+
 fn raster_shapes(input: &PageInput) -> Vec<Shape> {
     // Downsample to ~150 DPI. Group horizontal runs; pair box edges only when
     // both vertical sides are present, so letters and table text are excluded.
@@ -1917,8 +1962,15 @@ fn raster_shapes(input: &PageInput) -> Vec<Shape> {
     let w = (input.width / factor) as usize;
     let h = (input.height / factor) as usize;
     let scale = input.scale / factor as f32;
+    let masked;
+    let gray: &[u8] = if input.words.is_empty() {
+        &input.gray
+    } else {
+        masked = mask_text_ink(input);
+        &masked
+    };
     let mut hist = [0usize; 256];
-    for p in input.gray.iter().step_by(4) {
+    for p in gray.iter().step_by(4) {
         hist[*p as usize] += 1;
     }
     let total = hist.iter().sum::<usize>() as f64;
@@ -1953,7 +2005,7 @@ fn raster_shapes(input: &PageInput) -> Vec<Shape> {
         let y0 = y * factor as usize;
         let x1 = (x0 + factor as usize).min(input.width as usize);
         let y1 = (y0 + factor as usize).min(input.height as usize);
-        (y0..y1).any(|yy| (x0..x1).any(|xx| input.gray[yy * input.width as usize + xx] < threshold))
+        (y0..y1).any(|yy| (x0..x1).any(|xx| gray[yy * input.width as usize + xx] < threshold))
     };
     let mut runs: Vec<(usize, usize, usize)> = vec![];
     for y in 1..h.saturating_sub(1) {
@@ -2034,9 +2086,31 @@ fn raster_shapes(input: &PageInput) -> Vec<Shape> {
                 / (bottom - y + 1) as f32;
             let compact_square = scan_control_size(width, height)
                 && (width - height).abs() < crate::constants::CHECKBOX_SQUARE_TOLERANCE;
+            // A control's interior is empty or carries only a thin check.
+            // Paired edges around solid ink are ornament or letter fragments.
+            let interior_dark = if compact_square && bottom - y > 2 && x2 - x1 > 4 {
+                let mut dark_n = 0usize;
+                let mut total = 0usize;
+                for yy in (y + 1)..bottom {
+                    for xx in (x1 + 2)..x2.saturating_sub(2) {
+                        total += 1;
+                        if dark(xx, yy) {
+                            dark_n += 1;
+                        }
+                    }
+                }
+                if total == 0 {
+                    0.
+                } else {
+                    dark_n as f32 / total as f32
+                }
+            } else {
+                0.
+            };
             // A hand-drawn side is less continuous than a printed edge.
             let sides_min = if compact_square { 0.6 } else { 0.75 };
             if sides > sides_min
+                && interior_dark < crate::constants::MAX_BOX_INTERIOR_DARK
                 && ((width >= crate::constants::SHAPE_WIDTH_RANGE.0 && height >= 10.)
                     || compact_square)
             {
@@ -8511,6 +8585,97 @@ mod tests {
                 .iter()
                 .all(|f| viewer_core::sections::split(&f.spec.label).is_none()),
             "an ordinary answer block must stay ungrouped: {found:#?}"
+        );
+    }
+
+    fn raster_input(words: Vec<Word>) -> PageInput {
+        PageInput {
+            page: 0,
+            width: 1600,
+            height: 1440,
+            gray: vec![255; 1600 * 1440],
+            scale: 4.,
+            words,
+            vectors: vec![],
+            blanks: vec![],
+            circles: vec![],
+            blocked: vec![],
+            name_prefix: "raster".into(),
+            supplement_ocr: false,
+        }
+    }
+
+    /// Paint one rectangle, in page points, black into the gray raster.
+    fn paint(input: &mut PageInput, left: f32, top: f32, right: f32, bottom: f32) {
+        let width = input.width as usize;
+        let x0 = (left * input.scale).max(0.) as usize;
+        let y0 = (top * input.scale).max(0.) as usize;
+        let x1 = ((right * input.scale) as usize).min(input.width as usize);
+        let y1 = ((bottom * input.scale) as usize).min(input.height as usize);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                input.gray[y * width + x] = 0;
+            }
+        }
+    }
+
+    /// Paint a checkbox-sized square outline with a one-point stroke.
+    fn paint_box_outline(input: &mut PageInput, left: f32, top: f32, size: f32) {
+        let right = left + size;
+        let bottom = top + size;
+        paint(input, left, top, right, top + 1.);
+        paint(input, left, bottom - 1., right, bottom);
+        paint(input, left, top, left + 1., bottom);
+        paint(input, right - 1., top, right, bottom);
+    }
+
+    fn overlapping(shape: &Shape, left: f32, top: f32, right: f32, bottom: f32) -> bool {
+        let r = shape.rect;
+        r.left < right && r.right > left && r.top < bottom && r.bottom > top
+    }
+
+    #[test]
+    fn dense_interior_box_edges_do_not_pair_into_a_hollow_control() {
+        let mut input = raster_input(vec![]);
+        // A printed empty checkbox pairs its edges and is detected.
+        paint_box_outline(&mut input, 40., 100., 12.);
+        // Ornament ink: the same continuous square edges around a solid
+        // interior. Dense artwork is not a control however box-like its
+        // outline is.
+        paint_box_outline(&mut input, 100., 100., 12.);
+        paint(&mut input, 101., 101., 111., 111.);
+        let shapes = raster_shapes(&input);
+        assert!(
+            shapes
+                .iter()
+                .any(|s| overlapping(s, 40., 100., 52., 112.) && s.closed && !s.round && !s.filled),
+            "the empty checkbox must still be detected: {shapes:#?}"
+        );
+        assert!(
+            !shapes
+                .iter()
+                .any(|s| overlapping(s, 100., 100., 112., 112.) && !s.filled),
+            "the dense ornament must not pair into a hollow control: {shapes:#?}"
+        );
+    }
+
+    #[test]
+    fn text_ink_is_masked_before_raster_shape_detection() {
+        let mut input = raster_input(vec![]);
+        paint_box_outline(&mut input, 40., 100., 12.);
+        let bare = raster_shapes(&input);
+        assert!(
+            bare.iter()
+                .any(|s| overlapping(s, 40., 100., 52., 112.) && s.closed),
+            "control: the unmasked outline must be detected: {bare:#?}"
+        );
+        // The same ink sitting under a word is printed text, not a control:
+        // letter fragments straddling a line gap must not become boxes.
+        input.words = vec![test_word("the", 38., 96., 60., 114.)];
+        let masked = raster_shapes(&input);
+        assert!(
+            !masked.iter().any(|s| overlapping(s, 40., 100., 52., 112.)),
+            "ink under a word rect must be masked out: {masked:#?}"
         );
     }
 }
