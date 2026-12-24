@@ -113,7 +113,7 @@ jobs:
             desktop-file-utils openssl
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.120.0
+        uses: dtolnay/rust-toolchain@1.97.1
         with:
           components: rustfmt, clippy
 
@@ -163,7 +163,7 @@ jobs:
             xdg-desktop-portal desktop-file-utils openssl
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.120.0
+        uses: dtolnay/rust-toolchain@1.97.1
         with:
           components: rustfmt, clippy
 

@@ -79,7 +79,7 @@ jobs:
 
       - name: Install pinned Rust toolchain
         if: steps.detect-linux.outputs.supported == 'true'
-        uses: dtolnay/rust-toolchain@1.120.0
+        uses: dtolnay/rust-toolchain@1.97.1
         with:
           components: rustfmt, clippy
 
