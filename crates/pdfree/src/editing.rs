@@ -439,6 +439,73 @@ impl State {
                 .min(self.viewport.sizes.len() - 1)
         }
     }
+    pub(super) fn erase_highlights_in_doc_rect(
+        &mut self,
+        ui: &AppWindow,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+    ) -> bool {
+        if !x0.is_finite() || !y0.is_finite() || !x1.is_finite() || !y1.is_finite() {
+            return false;
+        }
+        let doc_left = x0.min(x1) - 2.0;
+        let doc_right = x0.max(x1) + 2.0;
+        let doc_top = y0.min(y1) - 2.0;
+        let doc_bottom = y0.max(y1) + 2.0;
+        let scale = 72.0 / (96.0 * self.viewport.zoom.max(0.01));
+        let mut commands = Vec::new();
+        for (page, rect) in self.viewport.layout.pages.iter().enumerate() {
+            if rect.width <= 0.0 || rect.height <= 0.0 {
+                continue;
+            }
+            if rect.x + rect.width < doc_left
+                || rect.x > doc_right
+                || rect.y + rect.height < doc_top
+                || rect.y > doc_bottom
+            {
+                continue;
+            }
+            let Some(items) = self.editor.notes.get(&page) else {
+                continue;
+            };
+            let left = (doc_left - rect.x).max(0.0) * scale - 2.0;
+            let right = (doc_right - rect.x).min(rect.width) * scale + 2.0;
+            let top = (doc_top - rect.y).max(0.0) * scale - 2.0;
+            let bottom = (doc_bottom - rect.y).min(rect.height) * scale + 2.0;
+            let mut ordinals: Vec<usize> = items
+                .iter()
+                .filter(|item| item.editable)
+                .filter_map(|item| match &item.annotation {
+                    Annotation::Highlight { rects, .. }
+                        if rects.iter().any(|r| {
+                            r.right >= left && r.left <= right && r.bottom >= top && r.top <= bottom
+                        }) =>
+                    {
+                        Some(item.ordinal)
+                    }
+                    _ => None,
+                })
+                .collect();
+            // Delete higher ordinals first so lower ordinal indices stay valid.
+            ordinals.sort_unstable_by(|a, b| b.cmp(a));
+            ordinals.dedup();
+            for ordinal in ordinals {
+                commands.push(EditCommand::DeleteAnnotation { page, ordinal });
+            }
+        }
+        if commands.is_empty() {
+            return false;
+        }
+        let command = if commands.len() == 1 {
+            commands.pop().unwrap()
+        } else {
+            EditCommand::Batch(commands)
+        };
+        self.submit_edit(ui, command);
+        true
+    }
     pub(super) fn apply_selected_highlight(&mut self, ui: &AppWindow) -> bool {
         // Color and opacity stay configurable in the compact toolbar through
         // the highlight-options popover, so the same choices apply at every width.
@@ -698,6 +765,14 @@ impl State {
                 if ui.get_highlight_mode() {
                     ui.set_highlight_mode(false);
                     ui.set_file_message("".into());
+                } else if ui.get_highlight_color() == 4 {
+                    ui.set_note_placement(false);
+                    ui.set_note_anchor_visible(false);
+                    ui.set_highlight_mode(true);
+                    ui.set_file_message(
+                        "Highlight eraser on — click or drag over highlights to erase. Click Erase or press Esc to stop.".into(),
+                    );
+                    ui.invoke_focus_document();
                 } else if !self.apply_selected_highlight(ui) {
                     ui.set_note_placement(false);
                     ui.set_note_anchor_visible(false);
@@ -709,7 +784,12 @@ impl State {
                 }
             }
             "annotate-highlight" if ui.get_can_annotate() => {
-                if !self.apply_selected_highlight(ui) {
+                if ui.get_highlight_color() == 4 {
+                    ui.set_file_message(
+                        "Choose a highlight color in Options before highlighting a selection."
+                            .into(),
+                    );
+                } else if !self.apply_selected_highlight(ui) {
                     ui.set_file_message("Select text on a page, then choose Highlight.".into());
                 }
             }

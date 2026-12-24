@@ -85,6 +85,7 @@ pub struct State {
     pub(crate) editor: editing::Editor,
     pub(crate) forms: forms::Forms,
     pub(crate) dialog_open: bool,
+    eraser_origin: Option<(f32, f32)>,
     /// Where the agent control choice is saved. Tests leave it out.
     pub(crate) agent_control_file: Option<PathBuf>,
     deck: Vec<workbench::Command>,
@@ -122,6 +123,7 @@ impl State {
             editor: Default::default(),
             forms: Default::default(),
             dialog_open: false,
+            eraser_origin: None,
             agent_control_file: None,
             deck: Vec::new(),
             map_stamp: None,
@@ -176,6 +178,7 @@ impl State {
         self.tools.reset(ui);
         self.navigation.reset(ui);
         self.viewport.reset_for_open();
+        self.eraser_origin = None;
         self.viewport.generation += 1;
         self.engine.cancel_detection();
         self.render.reset_for_open();
@@ -246,6 +249,26 @@ impl State {
         }
         if phase == 3 {
             self.viewport.pointer = None;
+            self.eraser_origin = None;
+            return;
+        }
+        if !ui.get_note_visible()
+            && !ui.get_note_placement()
+            && ui.get_highlight_mode()
+            && ui.get_highlight_color() == 4
+            && ui.get_can_annotate()
+            && !ui.get_file_busy()
+        {
+            if phase == 0 {
+                self.viewport.pointer = None;
+                self.eraser_origin = Some((x, y));
+                self.tools.clear_selection(ui);
+                self.tools
+                    .overlays(ui, &self.viewport.layout, self.viewport.zoom);
+            } else if phase == 2 {
+                let (sx, sy) = self.eraser_origin.take().unwrap_or((x, y));
+                self.erase_highlights_in_doc_rect(ui, sx, sy, x, y);
+            }
             return;
         }
         if phase != 0 && self.viewport.pointer.is_none() {
@@ -275,7 +298,10 @@ impl State {
     }
 
     pub fn reader_click(&mut self, ui: &AppWindow, x: f32, y: f32) {
-        if ui.get_form_mode() > 0 || ui.get_note_visible() {
+        if ui.get_form_mode() > 0
+            || ui.get_note_visible()
+            || (ui.get_highlight_mode() && ui.get_highlight_color() == 4)
+        {
             return;
         }
         if let Some((page, x, y)) = self.viewport.reader_position(x, y, false) {
