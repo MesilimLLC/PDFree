@@ -51,7 +51,7 @@ Download the matching `PDFree-<version>-linux-ubuntu24.04-x86_64.deb` or `PDFree
 
 ## Releasing
 
-Bump `[workspace.package].version` in `Cargo.toml`, refresh `Cargo.lock` with `cargo update --workspace --offline`, then push a matching tag (for example `v0.3.0`). The release workflow in [.github/workflows/release.yml](.github/workflows/release.yml) runs the checks, builds the Windows x64 installer, portable Windows x64 zip, and Ubuntu 24.04 / Debian 13 x86-64 `.deb` packages, attests their provenance, and publishes the packages with SHA-256 checksums. A manual run produces downloadable build artifacts without publishing.
+Bump `[workspace.package].version` in `Cargo.toml`, refresh `Cargo.lock` with `cargo update --workspace --offline`, then push a matching tag (for example `v0.3.1`). The release workflow in [.github/workflows/release.yml](.github/workflows/release.yml) runs the checks, builds the Windows x64 installer, portable Windows x64 zip, and Ubuntu 24.04 / Debian 13 x86-64 `.deb` packages, attests their provenance, and publishes the packages with SHA-256 checksums. A manual run produces downloadable build artifacts without publishing.
 
 ## Controls
 
@@ -80,7 +80,9 @@ A local agent can work with an open window in two ways, both off by default: a t
 
 Double-click the document filename in the header to rename the actual file in its current folder. Enter also saves the current highlights and notes and clears the Unsaved badge; undo/redo stays available. Confirming the current filename saves edits without moving the file. Escape cancels, and a missing `.pdf` extension is added. A conflict with another file or an invalid platform filename leaves the editor and your edits available.
 
-Select text and choose Highlight, or choose Add note and click a page. The split Options control beside Highlight opens color swatches and a 4-step **Strength** slider (25%, 40%, 60%, 100%, with the percentage shown in its tooltip) at every window width. Click a saved note to edit or delete it. **Notes & highlights** lists notes and highlights on the current page; existing highlights offer yellow, green, blue, or pink and Delete. Locked annotations and truncated note previews are read-only.
+PDFree uses `winit-software` as its default renderer for fast startup and lower memory usage; set `SLINT_BACKEND=winit-femtovg` to opt into hardware-accelerated rendering.
+
+Toggle Highlight on and drag over text to highlight continuously in the active color, or choose Add note and click a page. The split Options control beside Highlight opens yellow, green, blue, pink, and **Eraser** swatches plus a 4-step **Strength** slider (25%, 40%, 60%, 100%, with the percentage shown in its tooltip) at every window width. Click a saved note to edit or delete it. **Notes & highlights** lists notes and highlights on the current page; existing highlights offer yellow, green, blue, or pink and Delete. Locked annotations and truncated note previews are read-only.
 
 Ctrl+S or Save commits the current PDF in place. Ctrl+Shift+S or Save As copy creates and opens a new file; existing targets are rejected. Opening another PDF or closing with unsaved changes offers Save, Discard, or Cancel. Filename changes also save current changes.
 
@@ -117,7 +119,7 @@ Bookmarks, links, reading modes, cross-page selection and interactive merging: [
 
 ## Forms and signatures
 
-Click the **Form** button to open the form panel. If the current page has no fields, detection runs automatically. Click any field on the page and type directly into it; checkboxes toggle with a click, and Tab and Shift+Tab move between fields across pages. Leaving a text field commits one undoable edit. Linked widgets share their field value. Save and Save As retain encryption and verify reopened values, properties, and normal appearances.
+Click the **Form** button to open the form panel. If the current page has no fields, detection runs automatically. Selecting a field promotes its primary actions (including visual/digital signing and confirmation) into the top-of-panel **Selected field** card. Click any field on the page and type directly into it; checkboxes toggle with a click, and Tab and Shift+Tab move between fields across pages. Leaving a text field commits one undoable edit. Linked widgets share their field value. Save and Save As retain encryption and verify reopened values, properties, and normal appearances.
 
 The panel's **Field tools** draw fields, move or resize selected rectangles, duplicate/delete fields, and apply labels, required/read-only settings, choice options, or semantic types. Text, multiline text, Date, Number, Checkbox, Radio button, Dropdown, List, Visual signature, and Digital signature are available. Date and Number use standard PDF text fields with PDFree validation metadata. Incompatible values must be resolved or cleared before conversion. Imported complex field trees remain fill-only; PDFree-created radio members support geometry and deletion while keeping group identity.
 
