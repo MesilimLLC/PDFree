@@ -30,7 +30,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -45,7 +45,7 @@ jobs:
           cache-on-failure: true
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: '3.13'
 
@@ -99,7 +99,7 @@ jobs:
       BINDGEN_EXTRA_CLANG_ARGS: -include stddef.h
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Install native, OCR, print, and packaging dependencies
         run: |
@@ -150,7 +150,7 @@ jobs:
           apt-get install -y ca-certificates git
 
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Install tools and native, OCR, print, and packaging dependencies
         run: |
