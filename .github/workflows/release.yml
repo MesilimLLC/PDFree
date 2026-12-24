@@ -47,7 +47,7 @@ jobs:
           apt-get install -y ca-certificates git
 
       - name: Check out the tagged source
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.release_tag != '' && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
 
@@ -79,7 +79,7 @@ jobs:
 
       - name: Install pinned Rust toolchain
         if: steps.detect-linux.outputs.supported == 'true'
-        uses: dtolnay/rust-toolchain@1.97.1
+        uses: dtolnay/rust-toolchain@1.120.0
         with:
           components: rustfmt, clippy
 
@@ -115,7 +115,7 @@ jobs:
 
       - name: Upload the Linux package and checksum
         if: steps.detect-linux.outputs.supported == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: PDFree-linux-${{ matrix.distro }}
           path: artifacts/*
@@ -136,7 +136,7 @@ jobs:
       attestations: write
     steps:
       - name: Check out the tagged source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.release_tag != '' && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
 
@@ -155,7 +155,7 @@ jobs:
           }
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -168,7 +168,7 @@ jobs:
           cargo --version
 
       - name: Cache Cargo registry and build output
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -320,7 +320,7 @@ jobs:
 
       - name: Download Linux .deb packages
         if: env.LINUX_SUPPORTED == 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: PDFree-linux-*
           path: artifacts/linux
@@ -342,7 +342,7 @@ jobs:
           }
 
       - name: Upload the zip, installer, and checksums
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: PDFree-${{ env.VERSION }}-windows-x64
           path: |
@@ -356,7 +356,7 @@ jobs:
 
       - name: Attest build provenance
         if: ((github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != ''))
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
             artifacts/*.zip
@@ -364,7 +364,7 @@ jobs:
 
       - name: Attest Linux package provenance
         if: env.LINUX_SUPPORTED == 'true' && ((github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != ''))
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: artifacts/linux/*.deb
 
