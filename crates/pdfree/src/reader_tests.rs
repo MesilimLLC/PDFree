@@ -12585,6 +12585,9 @@ fn highlight_toggle_highlights_on_drag_and_stays_armed_until_stopped() {
         ui.get_highlight_mode(),
         "highlight mode must stay on after releasing the first drag"
     );
+    wait(&mut state.borrow_mut(), &ui, |state, u| {
+        u.get_ready() && state.tools.test_text(0).is_some()
+    });
 
     // Second drag immediately adds another highlight without re-toggling.
     let (c, d) = (glyphs[4].bounds, glyphs[7].bounds);
@@ -12652,6 +12655,9 @@ fn highlight_eraser_deletes_highlights_on_click_and_drag() {
     state.borrow_mut().reader_pointer(&ui, x0, y0, 0);
     state.borrow_mut().reader_pointer(&ui, x1, y1, 2);
     wait_annotations(&state, &ui, 1);
+    wait(&mut state.borrow_mut(), &ui, |state, u| {
+        u.get_ready() && state.tools.test_text(0).is_some()
+    });
     state.borrow_mut().reader_pointer(&ui, x2, y2, 0);
     state.borrow_mut().reader_pointer(&ui, x3, y3, 2);
     wait_annotations(&state, &ui, 2);
