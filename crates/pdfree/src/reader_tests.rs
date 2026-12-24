@@ -86,6 +86,7 @@ fn command_launcher_is_accessible_responsive_and_closes() {
             .borrow_mut()
             .action(&weak.upgrade().unwrap(), action.as_str());
     });
+    ui.set_ready(true);
     let launcher_width = || {
         ElementHandle::find_by_accessible_label(&ui, "Commands, Ctrl+K")
             .next()
