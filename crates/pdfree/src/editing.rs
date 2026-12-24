@@ -439,10 +439,51 @@ impl State {
                 .min(self.viewport.sizes.len() - 1)
         }
     }
+    pub(super) fn apply_selected_highlight(&mut self, ui: &AppWindow) -> bool {
+        // Color and opacity stay configurable in the compact toolbar through
+        // the highlight-options popover, so the same choices apply at every width.
+        let Some(Annotation::Highlight {
+            page,
+            mut rects,
+            rgb,
+            opacity,
+        }) = self.tools.selected_highlight(
+            highlight_rgb(ui.get_highlight_color()),
+            highlight_opacity(ui.get_highlight_opacity()),
+        )
+        else {
+            return false;
+        };
+        let Some(size) = self.viewport.sizes.get(page) else {
+            return false;
+        };
+        for r in &mut rects {
+            r.left = r.left.max(0.0);
+            r.top = r.top.max(0.0);
+            r.right = r.right.min(size.width);
+            r.bottom = r.bottom.min(size.height);
+        }
+        rects.retain(|r| r.right > r.left && r.bottom > r.top);
+        if rects.is_empty() {
+            return false;
+        }
+        self.submit_edit(
+            ui,
+            EditCommand::Add(Annotation::Highlight {
+                page,
+                rects,
+                rgb,
+                opacity,
+            }),
+        );
+        self.tools.clear_selection(ui);
+        true
+    }
     pub(super) fn edit_action(&mut self, ui: &AppWindow, action: &str) -> bool {
         if !matches!(
             action,
             "annotate-highlight"
+                | "toggle-highlight"
                 | "annotate-note"
                 | "undo"
                 | "redo"
@@ -629,6 +670,7 @@ impl State {
             "page-tools" if ui.get_ready() && !ui.get_note_visible() => {
                 ui.set_note_placement(false);
                 ui.set_note_anchor_visible(false);
+                ui.set_highlight_mode(false);
                 if !ui.get_page_tools_visible() {
                     ui.set_page_tools_message("".into());
                     ui.set_page_tools_error(false);
@@ -641,49 +683,33 @@ impl State {
             "annotation-list" if ui.get_ready() && !ui.get_note_visible() => {
                 ui.set_note_placement(false);
                 ui.set_note_anchor_visible(false);
+                ui.set_highlight_mode(false);
                 ui.set_annotation_list_visible(true);
                 self.edit_overlays(ui);
                 ui.invoke_focus_modal();
             }
             "annotate-note" if ui.get_can_annotate() => {
+                ui.set_highlight_mode(false);
                 ui.set_note_placement(true);
                 ui.set_note_anchor_visible(false);
                 ui.invoke_focus_document();
             }
+            "toggle-highlight" if ui.get_can_annotate() => {
+                if ui.get_highlight_mode() {
+                    ui.set_highlight_mode(false);
+                    ui.set_file_message("".into());
+                } else if !self.apply_selected_highlight(ui) {
+                    ui.set_note_placement(false);
+                    ui.set_note_anchor_visible(false);
+                    ui.set_highlight_mode(true);
+                    ui.set_file_message(
+                        "Highlighter on — drag across text to highlight. Click Highlight or press Esc to stop.".into(),
+                    );
+                    ui.invoke_focus_document();
+                }
+            }
             "annotate-highlight" if ui.get_can_annotate() => {
-                // Color and opacity stay configurable in the compact toolbar through
-                // the highlight-options popover, so the same choices apply at every width.
-                if let Some(Annotation::Highlight {
-                    page,
-                    mut rects,
-                    rgb,
-                    opacity,
-                }) = self.tools.selected_highlight(
-                    highlight_rgb(ui.get_highlight_color()),
-                    highlight_opacity(ui.get_highlight_opacity()),
-                ) {
-                    if let Some(size) = self.viewport.sizes.get(page) {
-                        for r in &mut rects {
-                            r.left = r.left.max(0.0);
-                            r.top = r.top.max(0.0);
-                            r.right = r.right.min(size.width);
-                            r.bottom = r.bottom.min(size.height);
-                        }
-                        rects.retain(|r| r.right > r.left && r.bottom > r.top);
-                        if !rects.is_empty() {
-                            self.submit_edit(
-                                ui,
-                                EditCommand::Add(Annotation::Highlight {
-                                    page,
-                                    rects,
-                                    rgb,
-                                    opacity,
-                                }),
-                            );
-                            self.tools.clear_selection(ui);
-                        }
-                    }
-                } else {
+                if !self.apply_selected_highlight(ui) {
                     ui.set_file_message("Select text on a page, then choose Highlight.".into());
                 }
             }

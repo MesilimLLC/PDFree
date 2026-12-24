@@ -193,6 +193,7 @@ impl State {
         ui.set_loading(false);
         ui.set_document_signed(false);
         ui.set_search_visible(false);
+        ui.set_highlight_mode(false);
         ui.set_highlight_options_visible(false);
         ui.set_page_menu_visible(false);
         ui.set_context_visible(false);
@@ -258,6 +259,13 @@ impl State {
                 self.page_point(ui, page, x, y);
             } else if !ui.get_note_visible() && !ui.get_note_placement() {
                 self.select_text(ui, page, x, y, phase);
+                if phase == 2
+                    && ui.get_highlight_mode()
+                    && ui.get_can_annotate()
+                    && !ui.get_file_busy()
+                {
+                    self.apply_selected_highlight(ui);
+                }
             }
         } else if phase == 0 {
             self.tools.clear_selection(ui);

@@ -3511,6 +3511,7 @@ impl State {
                     ui.set_form_browser_content_height(0.);
                     ui.set_form_browser_reveal_target(-1);
                 }
+                ui.set_highlight_mode(false);
                 ui.set_form_mode(1);
                 ui.set_form_draw(action == "form-prepare");
                 self.rebuild_browser(ui);

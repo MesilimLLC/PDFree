@@ -110,6 +110,9 @@ export struct FormText {
     sign_clear: string,
     sign_certificate: string,
     sign_visual_explain: string,
+    sign_visual_kind_help: string,
+    sign_digital_kind_help: string,
+    sign_save_now: string,
     sign_tab_type: string,
     sign_tab_draw: string,
     sign_tab_import: string,
@@ -1468,6 +1471,7 @@ export component AppWindow inherits Window {
     in-out property <string> move-to;
     in-out property <bool> annotation-list-visible: false;
     in-out property <bool> highlight-visible: false;
+    in-out property <bool> highlight-mode: false;
     // Palette index of the open highlight, or -1 when it has a custom color.
     in-out property <int> highlight-current: -1;
     // Color for new highlights: 0 yellow, 1 green, 2 blue, 3 pink.
@@ -1592,6 +1596,9 @@ export component AppWindow inherits Window {
         sign_clear: "Clear visual signature",
         sign_certificate: "Sign with certificate…",
         sign_visual_explain: "Add a signature people can see on the page. Use a digital signature field to sign with a certificate.",
+        sign_visual_kind_help: "Visible mark on the page (type, draw, or image). Does not verify identity.",
+        sign_digital_kind_help: "Cryptographic certificate signature (.pfx/.p12) that locks and verifies the PDF.",
+        sign_save_now: "Save now",
         sign_tab_type: "Type",
         sign_tab_draw: "Draw",
         sign_tab_import: "Import image…",
@@ -2030,6 +2037,7 @@ export component AppWindow inherits Window {
                 return accept;
             }
             if event.text == Key.Escape && root.note-placement { root.action("cancel-note"); return accept; }
+            if event.text == Key.Escape && root.highlight-mode { root.highlight-mode = false; root.file-message = ""; return accept; }
             if root.form-check-action != "" && event.text == Key.Escape { root.action("form-check-cancel"); return accept; }
             if event.text == Key.Escape && root.page-tools-visible { root.action("close-page-tools"); return accept; }
                 // F6 moves between the page and the form panel without trapping Tab.
@@ -2142,7 +2150,7 @@ export component AppWindow inherits Window {
                     Rectangle { width: 1px; background: Theme.border; }
                     HorizontalLayout {
                         horizontal-stretch: 0; spacing: 2px;
-                        highlight-btn := ToolButton { accessible-id: "pdfree.toolbar.highlight"; text: "Highlight"; icon: Icons.highlight; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: "Highlight selection"; enabled: root.can-annotate && root.selection-single-page && root.selection-text != "" && !root.file-busy; clicked => { root.action("annotate-highlight"); } }
+                        highlight-btn := ToolButton { accessible-id: "pdfree.toolbar.highlight"; text: "Highlight"; icon: Icons.highlight; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } hint: root.highlight-mode ? "Highlighter on — drag across text (Esc to stop)" : "Highlight text (toggle on to drag-highlight)"; accessible-label: root.highlight-mode ? "Stop highlighting" : "Highlight"; checkable: true; checked: root.highlight-mode; enabled: root.can-annotate && !root.file-busy; clicked => { root.action("toggle-highlight"); } }
                         highlight-options-btn := ToolButton { accessible-id: "pdfree.toolbar.highlight_options"; text: "Options"; trailing-icon: Icons.chevron-down; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } hint: "Highlight options"; accessible-label: "Highlight options"; checkable: true; checked: root.highlight-options-visible; enabled: root.can-annotate && !root.file-busy; clicked => { root.toggle-highlight-options(); } }
                     }
                     note-btn := ToolButton { accessible-id: "pdfree.toolbar.note"; text: root.note-placement ? "Cancel note" : "Add note"; checkable: true; checked: root.note-placement; icon: root.note-placement ? Icons.close : Icons.add-note; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: root.note-placement ? "Cancel note" : "Add note"; enabled: root.can-annotate && !root.file-busy; clicked => { if root.note-placement { root.action("cancel-note"); } else { root.action("annotate-note"); } } }
@@ -2727,6 +2735,77 @@ export component AppWindow inherits Window {
                             ToolButton { outlined: true; text: root.form-text.previous; accessible-label: root.form-text.previous; horizontal-stretch: 1; enabled: !root.file-busy; clicked => { root.action("form-previous"); } }
                             ToolButton { outlined: true; text: root.form-text.next; accessible-label: root.form-text.next; horizontal-stretch: 1; enabled: !root.file-busy; clicked => { root.action("form-next"); } }
                         }
+                        if root.form-selected: Rectangle {
+                            background: Theme.surface-alt;
+                            border-width: 1px;
+                            border-color: Theme.border;
+                            border-radius: Theme.radius-s;
+                            VerticalLayout {
+                                padding: 8px;
+                                spacing: 6px;
+                                Text { text: root.form-label=="" ? root.form-text.selected_field : root.form-label; wrap: word-wrap; font-weight: 600; color: Theme.text-primary; accessible-role: AccessibleRole.text; }
+                                if root.form-value-kind <= 3 && (root.form-value-kind != 1 || root.form-password): field-value-input := WorkbenchLine { input-id: "pdfree.field.value";
+                                    property <bool> value-focus: root.form-value-focus-pending;
+                                    init => { if value-focus { self.focus(); root.form-value-focus-pending = false; } }
+                                    changed value-focus => { if value-focus { self.focus(); root.form-value-focus-pending = false; } }
+                                    input-label: (root.form-password ? root.form-text.password_for : root.form-text.value_for) + (root.form-label == "" ? root.form-text.selected_field : root.form-label);
+                                    input-type: root.form-password ? InputType.password : InputType.text;
+                                    text <=> root.form-value; enabled: root.form-editable && !root.file-busy;
+                                    accepted => { root.action("form-commit"); }
+                                    changed has-focus => { if !self.has-focus { root.form-blur += 1; root.form-focus-left-user(); } }
+                                    key-pressed(event) => { if event.text==Key.Tab { root.form-value = self.text; root.action(event.modifiers.shift ? "form-previous" : "form-next"); return accept; } return reject; }
+                                }
+                                if root.form-value-kind==1 && !root.form-password: field-value-editor := WorkbenchText { input-id: "pdfree.field.value_multiline";
+                                    property <bool> value-focus: root.form-value-focus-pending;
+                                    init => { if value-focus { self.focus(); root.form-value-focus-pending = false; } }
+                                    changed value-focus => { if value-focus { self.focus(); root.form-value-focus-pending = false; } }
+                                    input-label: root.form-text.value_for + (root.form-label == "" ? root.form-text.selected_field : root.form-label);
+                                    height: 110px; text <=> root.form-value; enabled: root.form-editable && !root.file-busy;
+                                    changed has-focus => { if !self.has-focus { root.form-blur += 1; root.form-focus-left-user(); } }
+                                    key-pressed(event) => { if event.text==Key.Tab { root.form-value = self.text; root.action(event.modifiers.shift ? "form-previous" : "form-next"); return accept; } return reject; }
+                                }
+                                if root.form-value-kind==4 || root.form-value-kind==5: selected-check := FormCheckBox {
+                                    text: root.form-text.selected;
+                                    focus-pending: root.form-value-focus-pending || root.form-list-focus;
+                                    focus-taken => { root.form-value-focus-pending = false; }
+                                    focus-enter => { root.form-list-focus = true; }
+                                    focus-leave => { root.form-list-focus = false; root.form-focus-left-user(); }
+                                    label: root.form-text.selected + " " + (root.form-label == "" ? root.form-text.selected_field : root.form-label);
+                                    checked <=> root.form-checked;
+                                    enabled: root.form-editable && !root.file-busy;
+                                    toggled => { root.action("form-toggle"); }
+                                }
+                                if root.form-value-kind==6: field-value-choice := WorkbenchChoice { input-id: "pdfree.field.value_choice";
+                                    property <bool> value-focus: root.form-value-focus-pending || root.form-list-focus;
+                                    property <int> request: root.form-list-focus-request;
+                                    init => { if value-focus { self.focus(); root.form-value-focus-pending = false; } }
+                                    changed value-focus => { if value-focus { self.focus(); root.form-value-focus-pending = false; } }
+                                    changed request => { if value-focus { self.focus(); root.form-value-focus-pending = false; } }
+                                    input-label: root.form-text.value_for + (root.form-label == "" ? root.form-text.selected_field : root.form-label);
+                                    model: root.form-choice-labels; current-index <=> root.form-choice; enabled: root.form-editable && !root.file-busy;
+                                    selected(value) => { root.action("form-choice"); }
+                                    changed has-focus => { root.form-list-focus = self.has-focus; if !self.has-focus && !root.file-busy { root.form-focus-left-user(); } }
+                                }
+                                if root.form-value-kind==8: VerticalLayout {
+                                    spacing: 6px;
+                                    Text { text: root.form-text.sign_visual_kind_help; wrap: word-wrap; color: Theme.text-secondary; font-size: Theme.font-s; }
+                                    ToolButton { tone: 1; text: root.form-text.sign_add; accessible-label: root.form-text.sign_add; enabled: root.form-editable && !root.file-busy; clicked => {root.action("form-sign-type");} }
+                                    ToolButton { outlined: true; tone: 2; text: root.form-text.sign_clear; accessible-label: root.form-text.sign_clear; enabled: root.form-editable && !root.file-busy && root.form-has-visual-signature; clicked => {root.action("form-sign-clear");} }
+                                }
+                                if root.form-value-kind==9: VerticalLayout {
+                                    spacing: 6px;
+                                    Text { text: root.form-text.sign_digital_kind_help; wrap: word-wrap; color: Theme.text-secondary; font-size: Theme.font-s; }
+                                    if root.form-signed: ToolButton { tone: 1; text: root.form-text.details_open; accessible-label: root.form-text.details_title; enabled: !root.file-busy; clicked => {root.action("form-signature-details");} }
+                                    if root.dirty-document: VerticalLayout {
+                                        spacing: 4px;
+                                        Text { text: root.form-text.sign_save_first; wrap: word-wrap; color: Theme.warning; font-size: Theme.font-s; }
+                                        ToolButton { outlined: true; text: root.form-text.sign_save_now; accessible-label: root.form-text.sign_save_now; enabled: !root.file-busy; clicked => { root.action("save"); } }
+                                    }
+                                    ToolButton { tone: 1; text: root.form-text.sign_certificate; accessible-label: root.form-text.sign_certificate; enabled: root.form-signable && !root.file-busy && !root.dirty-document; clicked => {root.action("certificate-select");} }
+                                    if root.digital-signing: ToolButton { outlined: true; text: root.form-text.cancel_signing; accessible-label: root.form-text.cancel_signing; clicked => { root.action("form-digital-stop"); } }
+                                }
+                            }
+                        }
                         Rectangle { height: 1px; background: Theme.border; }
                         ToolButton { outlined: true; text: "Field tools"; leading: true; trailing-icon: root.authoring-open ? Icons.chevron-up : Icons.chevron-down; accessible-label: root.authoring-open ? "Field tools, expanded" : "Field tools, collapsed"; checkable: true; checked: root.authoring-open; enabled: root.can-edit-forms; clicked => { root.authoring-open = !root.authoring-open; } }
                         if root.authoring-open: VerticalLayout {
@@ -2748,6 +2827,12 @@ export component AppWindow inherits Window {
                                     enabled: !root.file-busy;
                                     clicked => { root.form-kind = root.kind-start + kind-index; }
                                 }
+                            }
+                            if root.kind-group == 2: Text {
+                                text: root.form-kind == 8 ? root.form-text.sign_visual_kind_help : root.form-text.sign_digital_kind_help;
+                                wrap: word-wrap;
+                                color: Theme.text-secondary;
+                                font-size: Theme.font-s;
                             }
                             ToolButton { text: root.form-draw ? root.form-text.drawing : root.form-text.draw; accessible-label: root.form-draw ? root.form-text.drawing : root.form-text.draw; enabled: root.can-edit-forms && !root.file-busy; clicked => { root.action("form-new"); } }
                             Text { text: root.form-text.field_properties; font-weight: 700; color: Theme.text-primary; accessible-role: AccessibleRole.text; }
@@ -2824,60 +2909,6 @@ export component AppWindow inherits Window {
                                 ToolButton { text: root.form-text.save_field_list; accessible-label: root.form-text.save_field_list; horizontal-stretch: 1; enabled: !root.file-busy; clicked => { root.action("form-save-field-map"); } }
                                 ToolButton { text: root.form-text.apply_field_list; accessible-label: root.form-text.apply_field_list; horizontal-stretch: 1; enabled: !root.file-busy; clicked => { root.action("form-load-field-map"); } }
                             }
-                        }
-                        if root.form-selected: VerticalLayout {
-                            Text { text: root.form-label=="" ? root.form-text.selected_field : root.form-label; wrap: word-wrap; font-weight: 600; color: Theme.text-primary; accessible-role: AccessibleRole.text; }
-                            if root.form-value-kind <= 3 && (root.form-value-kind != 1 || root.form-password): field-value-input := WorkbenchLine { input-id: "pdfree.field.value";
-                                property <bool> value-focus: root.form-value-focus-pending;
-                                init => { if value-focus { self.focus(); root.form-value-focus-pending = false; } }
-                                changed value-focus => { if value-focus { self.focus(); root.form-value-focus-pending = false; } }
-                                input-label: (root.form-password ? root.form-text.password_for : root.form-text.value_for) + (root.form-label == "" ? root.form-text.selected_field : root.form-label);
-                                input-type: root.form-password ? InputType.password : InputType.text;
-                                text <=> root.form-value; enabled: root.form-editable && !root.file-busy;
-                                accepted => { root.action("form-commit"); }
-                                changed has-focus => { if !self.has-focus { root.form-blur += 1; root.form-focus-left-user(); } }
-                                key-pressed(event) => { if event.text==Key.Tab { root.form-value = self.text; root.action(event.modifiers.shift ? "form-previous" : "form-next"); return accept; } return reject; }
-                            }
-                            if root.form-value-kind==1 && !root.form-password: field-value-editor := WorkbenchText { input-id: "pdfree.field.value_multiline";
-                                property <bool> value-focus: root.form-value-focus-pending;
-                                init => { if value-focus { self.focus(); root.form-value-focus-pending = false; } }
-                                changed value-focus => { if value-focus { self.focus(); root.form-value-focus-pending = false; } }
-                                input-label: root.form-text.value_for + (root.form-label == "" ? root.form-text.selected_field : root.form-label);
-                                height: 110px; text <=> root.form-value; enabled: root.form-editable && !root.file-busy;
-                                changed has-focus => { if !self.has-focus { root.form-blur += 1; root.form-focus-left-user(); } }
-                                key-pressed(event) => { if event.text==Key.Tab { root.form-value = self.text; root.action(event.modifiers.shift ? "form-previous" : "form-next"); return accept; } return reject; }
-                            }
-                            if root.form-value-kind==4 || root.form-value-kind==5: selected-check := FormCheckBox {
-                                text: root.form-text.selected;
-                                focus-pending: root.form-value-focus-pending || root.form-list-focus;
-                                focus-taken => { root.form-value-focus-pending = false; }
-                                focus-enter => { root.form-list-focus = true; }
-                                focus-leave => { root.form-list-focus = false; root.form-focus-left-user(); }
-                                label: root.form-text.selected + " " + (root.form-label == "" ? root.form-text.selected_field : root.form-label);
-                                checked <=> root.form-checked;
-                                enabled: root.form-editable && !root.file-busy;
-                                toggled => { root.action("form-toggle"); }
-                            }
-                            if root.form-value-kind==6: field-value-choice := WorkbenchChoice { input-id: "pdfree.field.value_choice";
-                                property <bool> value-focus: root.form-value-focus-pending || root.form-list-focus;
-                                property <int> request: root.form-list-focus-request;
-                                init => { if value-focus { self.focus(); root.form-value-focus-pending = false; } }
-                                changed value-focus => { if value-focus { self.focus(); root.form-value-focus-pending = false; } }
-                                changed request => { if value-focus { self.focus(); root.form-value-focus-pending = false; } }
-                                input-label: root.form-text.value_for + (root.form-label == "" ? root.form-text.selected_field : root.form-label);
-                                model: root.form-choice-labels; current-index <=> root.form-choice; enabled: root.form-editable && !root.file-busy;
-                                selected(value) => { root.action("form-choice"); }
-                                changed has-focus => { root.form-list-focus = self.has-focus; if !self.has-focus && !root.file-busy { root.form-focus-left-user(); } }
-                            }
-                            if root.form-value-kind==8: VerticalLayout {
-                                spacing: 6px;
-                                ToolButton { outlined: true; text: root.form-text.sign_add; accessible-label: root.form-text.sign_add; enabled: root.form-editable && !root.file-busy; clicked => {root.action("form-sign-type");} }
-                                ToolButton { outlined: true; tone: 2; text: root.form-text.sign_clear; accessible-label: root.form-text.sign_clear; enabled: root.form-editable && !root.file-busy && root.form-has-visual-signature; clicked => {root.action("form-sign-clear");} }
-                            }
-                            if root.form-value-kind==9 && root.form-signed: ToolButton { outlined: true; text: root.form-text.details_open; accessible-label: root.form-text.details_title; enabled: !root.file-busy; clicked => {root.action("form-signature-details");} }
-                            if root.form-value-kind==9 && root.dirty-document: Text { text: root.form-text.sign_save_first; wrap: word-wrap; color: Theme.warning; font-size: Theme.font-s; }
-                            if root.form-value-kind==9: ToolButton { outlined: true; text: root.form-text.sign_certificate; accessible-label: root.form-text.sign_certificate; enabled: root.form-signable && !root.file-busy && !root.dirty-document; clicked => {root.action("certificate-select");} }
-                                                        if root.digital-signing: ToolButton { outlined: true; text: root.form-text.cancel_signing; accessible-label: root.form-text.cancel_signing; clicked => { root.action("form-digital-stop"); } }
                         }
                     }
                     }

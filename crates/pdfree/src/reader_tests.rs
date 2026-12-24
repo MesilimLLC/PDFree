@@ -12401,3 +12401,67 @@ fn signing_dialog_long_output_path_scrolls_from_the_keyboard() {
     press_key(&ui, " ".into());
     assert_eq!(actions.borrow().as_slice(), ["form-digital-apply"]);
 }
+
+#[test]
+fn highlight_toggle_highlights_on_drag_and_stays_armed_until_stopped() {
+    let dir = std::env::temp_dir().join(format!(
+        "pdfree-highlight-toggle-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("office.pdf");
+    std::fs::copy(fixture("office.pdf"), &path).unwrap();
+    let (ui, state) = settings_harness(1180., 850.);
+    state.borrow_mut().open(&ui, path);
+    wait(&mut state.borrow_mut(), &ui, |state, u| {
+        u.get_ready() && state.tools.test_text(0).is_some()
+    });
+    assert!(!ui.get_highlight_mode());
+    ui.set_highlight_color(1); // green
+    ui.invoke_action("toggle-highlight".into());
+    assert!(ui.get_highlight_mode());
+
+    let page_rect = state.borrow().viewport.layout.pages[0];
+    let text = state.borrow().tools.test_text(0).unwrap();
+    let glyphs: Vec<_> = text
+        .glyphs
+        .iter()
+        .filter(|g| !g.ch.is_whitespace())
+        .take(8)
+        .collect();
+    let (a, b) = (glyphs[0].bounds, glyphs[3].bounds);
+    let to_doc = |x: f32, y: f32| (page_rect.x + x * 96.0 / 72.0, page_rect.y + y * 96.0 / 72.0);
+    let (x0, y0) = to_doc(a.left, (a.top + a.bottom) / 2.0);
+    let (x1, y1) = to_doc(b.right, (b.top + b.bottom) / 2.0);
+    state.borrow_mut().reader_pointer(&ui, x0, y0, 0);
+    state.borrow_mut().reader_pointer(&ui, x1, y1, 2);
+    wait_annotations(&state, &ui, 1);
+    assert!(
+        ui.get_highlight_mode(),
+        "highlight mode must stay on after releasing the first drag"
+    );
+
+    // Second drag immediately adds another highlight without re-toggling.
+    let (c, d) = (glyphs[4].bounds, glyphs[7].bounds);
+    let (x2, y2) = to_doc(c.left, (c.top + c.bottom) / 2.0);
+    let (x3, y3) = to_doc(d.right, (d.top + d.bottom) / 2.0);
+    state.borrow_mut().reader_pointer(&ui, x2, y2, 0);
+    state.borrow_mut().reader_pointer(&ui, x3, y3, 2);
+    wait_annotations(&state, &ui, 2);
+    assert!(ui.get_highlight_mode());
+
+    // Escape turns highlight mode off.
+    press_key(&ui, Key::Escape.into());
+    assert!(!ui.get_highlight_mode());
+
+    // Clicking Highlight again toggles it on, then off.
+    ui.invoke_action("toggle-highlight".into());
+    assert!(ui.get_highlight_mode());
+    ui.invoke_action("toggle-highlight".into());
+    assert!(!ui.get_highlight_mode());
+    let _ = std::fs::remove_dir_all(&dir);
+}
