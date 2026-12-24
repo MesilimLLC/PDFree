@@ -4,6 +4,10 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    ignore:
+      # The dtolnay/rust-toolchain action uses its git ref as the Rust toolchain
+      # version. Automatic bumps can target Rust versions that do not exist yet.
+      - dependency-name: "dtolnay/rust-toolchain"
     groups:
       actions:
         patterns: ["*"]
@@ -12,6 +16,13 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    ignore:
+      # x509-cert 0.3, der 0.8, and cms 0.3 are a coupled RustCrypto generation.
+      # cms 0.3 is only available as a pre-release; wait for stable before
+      # upgrading all three together.
+      - dependency-name: "x509-cert"
+      - dependency-name: "der"
+      - dependency-name: "cms"
     groups:
       minor-and-patch:
         update-types: ["minor", "patch"]
