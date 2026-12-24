@@ -332,11 +332,19 @@ component Wordmark inherits Rectangle {
 component CaptionDrag inherits TouchArea {
     callback begin-drag();
     callback toggle-maximize();
+    property <length> down-x;
+    property <length> down-y;
     property <bool> dragging;
     pointer-event(event) => {
         if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
-            self.dragging = true;
-            root.begin-drag();
+            self.down-x = self.mouse-x;
+            self.down-y = self.mouse-y;
+            self.dragging = false;
+        } else if event.kind == PointerEventKind.move && self.pressed && !self.dragging {
+            if abs(self.mouse-x - self.down-x) > 3px || abs(self.mouse-y - self.down-y) > 3px {
+                self.dragging = true;
+                root.begin-drag();
+            }
         } else if event.button == PointerEventButton.left && event.kind == PointerEventKind.up {
             self.dragging = false;
         }

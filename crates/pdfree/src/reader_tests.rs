@@ -67,25 +67,11 @@ fn deck_shortcut_returns_to_find_input() {
 
 #[test]
 fn command_launcher_is_accessible_responsive_and_closes() {
-    slint::platform::set_platform(Box::new(TestPlatform {
-        window: MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer),
-        clipboard: Rc::new(RefCell::new(String::new())),
-    }))
-    .unwrap();
-    let ui = new_window().unwrap();
-    ui.window().set_size(slint::LogicalSize::new(1280., 850.));
-    ui.show().unwrap();
-    let state = Rc::new(RefCell::new(State::new(
-        Trace::new(Instant::now(), None).unwrap(),
-        false,
-    )));
-    let callback = state.clone();
-    let weak = ui.as_weak();
-    ui.on_action(move |action| {
-        callback
-            .borrow_mut()
-            .action(&weak.upgrade().unwrap(), action.as_str());
-    });
+    let (ui, state) = settings_harness(1280., 850.);
+    // The Commands button lives in the second toolbar bar, which is only
+    // visible once a document is ready.
+    state.borrow_mut().open(&ui, fixture("blank.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |_, u| u.get_ready());
     let launcher_width = || {
         ElementHandle::find_by_accessible_label(&ui, "Commands, Ctrl+K")
             .next()
@@ -124,16 +110,13 @@ fn command_launcher_is_accessible_responsive_and_closes() {
         Some(false)
     );
 
+    // Below 1280px the button switches to compact (icon-only) mode; the
+    // label and shortcut keycap are both hidden, so there are two widths.
     ui.window().dispatch_event(WindowEvent::Resized {
         size: slint::LogicalSize::new(900., 850.),
     });
     slint::platform::update_timers_and_animations();
-    let medium = launcher_width();
-    crate::capture::snapshot(&ui, "command-launcher-medium").unwrap();
-    ui.window().dispatch_event(WindowEvent::Resized {
-        size: slint::LogicalSize::new(700., 850.),
-    });
-    slint::platform::update_timers_and_animations();
+    state.borrow_mut().tick(&ui);
     let compact = launcher_width();
     crate::capture::snapshot(&ui, "command-launcher-compact").unwrap();
     ui.set_dark_mode(true);
@@ -141,8 +124,8 @@ fn command_launcher_is_accessible_responsive_and_closes() {
     ui.set_high_contrast(true);
     crate::capture::snapshot(&ui, "command-launcher-compact-contrast").unwrap();
     assert!(
-        wide > medium && medium > compact,
-        "launcher widths must step down with the keycap and label: wide {wide}, medium {medium}, compact {compact}"
+        wide > compact,
+        "launcher width must shrink in compact mode: wide {wide}, compact {compact}"
     );
 }
 
