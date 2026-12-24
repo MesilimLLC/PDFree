@@ -11,7 +11,7 @@ viewer-core = { path = "../viewer-core" }
 mupdf = { version = "=0.8.0", default-features = false, features = ["base14-fonts", "bundled-fonts-droid"] }
 crossbeam-channel = "0.5"
 png = "0.18"
-x509-cert = "0.2"
+x509-cert = "0.3"
 cms = "0.2"
 der = "0.7"
 
