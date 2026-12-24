@@ -66,8 +66,17 @@ pub(crate) fn perform(
         *journal = Some(h);
         revision
     };
-    // Form edits keep the reader's view; the app restores the edited field.
-    let focus = (!matches!(command, EditCommand::Form(_))).then_some(focus);
+    // Form and annotation edits keep the reader's view; the app restores the
+    // exact scroll anchor instead of jumping to the top of the page.
+    let focus = (!matches!(
+        command,
+        EditCommand::Form(_)
+            | EditCommand::Add(_)
+            | EditCommand::UpdateNote { .. }
+            | EditCommand::Color { .. }
+            | EditCommand::DeleteAnnotation { .. }
+    ))
+    .then_some(focus);
     Ok((next, focus, revision))
 }
 pub(crate) fn serialize(doc: &PdfDocument) -> Result<Vec<u8>, String> {

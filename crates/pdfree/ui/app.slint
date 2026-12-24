@@ -332,20 +332,13 @@ component Wordmark inherits Rectangle {
 component CaptionDrag inherits TouchArea {
     callback begin-drag();
     callback toggle-maximize();
-    property <length> down-x;
-    property <length> down-y;
     property <bool> dragging;
     pointer-event(event) => {
         if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
-            self.down-x = self.mouse-x;
-            self.down-y = self.mouse-y;
-            self.dragging = false;
-        }
-    }
-    moved => {
-        if self.pressed && !self.dragging && (abs(self.mouse-x - self.down-x) > 3px || abs(self.mouse-y - self.down-y) > 3px) {
             self.dragging = true;
             root.begin-drag();
+        } else if event.button == PointerEventButton.left && event.kind == PointerEventKind.up {
+            self.dragging = false;
         }
     }
     double-clicked => { if !self.dragging { root.toggle-maximize(); } }
@@ -2136,10 +2129,6 @@ export component AppWindow inherits Window {
                             key-pressed(event) => { if event.text == Key.Escape { root.action("rename-cancel"); return accept; } return reject; }
                         }
                     }
-                    command-deck-btn := ToolButton { accessible-id: "pdfree.toolbar.command_deck"; text: "Commands"; icon: Icons.command; outlined: true; leading: true; font-size: Theme.font-s; compact: root.caption-compact; trailing-text: root.caption-show-shortcut ? "Ctrl+K" : ""; checkable: true; checked: root.deck-visible; hint: "Find commands, pages, and recent files (Ctrl+K)";
-                        accessible-label: "Commands, Ctrl+K"; enabled: !root.file-busy && !root.rename-active;
-                        clicked => { root.deck-from-toolbar = true; root.action("command-deck"); } }
-                    Rectangle { width: 1px; background: Theme.border; }
                     open-btn := ToolButton { accessible-id: "pdfree.toolbar.open"; text: "Open"; icon: Icons.open; compact: root.caption-compact; accessible-label: "Open PDF"; enabled: !root.file-busy && !root.rename-active; clicked => { root.action("open"); } }
                     Text { visible: root.dirty-document; text: root.caption-compact ? "Unsaved" : "Unsaved changes"; color: Theme.warning; vertical-alignment: center; font-size: Theme.font-s; }
                     save-btn := ToolButton { accessible-id: "pdfree.toolbar.save"; text: root.file-busy ? "Saving…" : "Save"; icon: Icons.save; compact: root.caption-compact; accessible-label: "Save"; enabled: root.ready && !root.file-busy && !root.rename-active; clicked => { root.action("save"); } }
@@ -2180,6 +2169,9 @@ export component AppWindow inherits Window {
                     redo-btn := ToolButton { accessible-id: "pdfree.toolbar.redo"; text: "Redo"; icon: Icons.redo; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } hint: "Redo (Ctrl+Y)"; accessible-label: "Redo"; enabled: root.can-redo && !root.file-busy; clicked => { root.action("redo"); } }
                     Text { horizontal-stretch: 1; min-width: 0px; overflow: elide; horizontal-alignment: right; text: ""; color: Theme.text-secondary; vertical-alignment: center; font-size: Theme.font-s; }
 
+                    command-deck-btn := ToolButton { accessible-id: "pdfree.toolbar.command_deck"; text: "Commands"; icon: Icons.command; outlined: true; leading: true; font-size: Theme.font-s; compact: !root.toolbar-labeled; trailing-text: root.caption-show-shortcut ? "Ctrl+K" : ""; checkable: true; checked: root.deck-visible; hint: "Find commands, pages, and recent files (Ctrl+K)";
+                        accessible-label: "Commands, Ctrl+K"; enabled: !root.file-busy && !root.rename-active;
+                        clicked => { root.deck-from-toolbar = true; root.action("command-deck"); } }
                     find-btn := ToolButton { accessible-id: "pdfree.toolbar.find"; text: "Find"; icon: Icons.find; checkable: true; checked: root.search-visible; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } hint: "Find (Ctrl+F)"; accessible-label: "Find in document"; enabled: root.ready; clicked => { root.action("find"); } }
                 }
             }
