@@ -907,6 +907,25 @@ mod platform {
     };
     use std::cmp::Ordering;
 
+    fn initialize_openssl() {
+        // Detached engine cleanup can still be running when the caller exits.
+        // OpenSSL's atexit cleanup frees global state under those threads and
+        // can abort the process after a successful report. The OS reclaims the
+        // process state at exit instead.
+        static INIT: std::sync::Once = std::sync::Once::new();
+        INIT.call_once(|| {
+            // SAFETY: null requests the default initialization settings, and
+            // `Once` serializes this process-wide initialization.
+            unsafe {
+                openssl_sys::OPENSSL_init_ssl(
+                    openssl_sys::OPENSSL_INIT_LOAD_SSL_STRINGS
+                        | openssl_sys::OPENSSL_INIT_NO_ATEXIT,
+                    std::ptr::null(),
+                );
+            }
+        });
+    }
+
     unsafe extern "C" {
         fn pdfree_pkcs12_private_key_count(
             der: *const u8,
@@ -944,6 +963,7 @@ mod platform {
     }
 
     pub(super) fn digest(bytes: &[u8]) -> Result<[u8; 32]> {
+        initialize_openssl();
         Ok(openssl::sha::sha256(bytes))
     }
 
@@ -956,6 +976,7 @@ mod platform {
 
     impl Signer {
         pub fn new(bytes: &[u8], password: &SecretPassword) -> Result<Self> {
+            initialize_openssl();
             let password_text = password.as_utf8()?;
             let count = unsafe {
                 pdfree_pkcs12_private_key_count(
@@ -1020,6 +1041,7 @@ mod platform {
     }
 
     pub(super) fn verify(cms_der: &[u8], data: &[&[u8]]) -> Result<String> {
+        initialize_openssl();
         let content = join(data)?;
         let mut cms = CmsContentInfo::from_der(cms_der).map_err(err)?;
         // NO_SIGNER_CERT_VERIFY keeps certificate-chain trust unevaluated (the
