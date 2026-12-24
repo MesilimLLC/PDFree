@@ -1,6 +1,7 @@
 use super::*;
 use crate::app::new_window;
 use i_slint_backend_testing::ElementHandle;
+use serial_test::serial;
 use slint::Model;
 use slint::platform::{
     Clipboard, Key, Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent,
@@ -8,7 +9,10 @@ use slint::platform::{
 };
 use std::{cell::RefCell, rc::Rc, time::Instant};
 
+// Every test needs `#[serial]`: setup and teardown create Slint windows and
+// native engines that interfere when tests overlap.
 #[test]
+#[serial]
 fn deck_shortcut_returns_to_find_input() {
     slint::platform::set_platform(Box::new(TestPlatform {
         window: MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer),
@@ -66,6 +70,7 @@ fn deck_shortcut_returns_to_find_input() {
 }
 
 #[test]
+#[serial]
 fn command_launcher_is_accessible_responsive_and_closes() {
     slint::platform::set_platform(Box::new(TestPlatform {
         window: MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer),
@@ -148,6 +153,7 @@ fn command_launcher_is_accessible_responsive_and_closes() {
 }
 
 #[test]
+#[serial]
 fn highlight_options_are_available_and_keyboard_usable_at_narrow_width() {
     slint::platform::set_platform(Box::new(TestPlatform {
         window: MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer),
@@ -343,6 +349,7 @@ fn highlight_options_are_available_and_keyboard_usable_at_narrow_width() {
 }
 
 #[test]
+#[serial]
 fn highlight_options_keep_keyboard_focus_after_a_form_blur_commit() {
     let (_window, ui, state) = browser_three_field_form(false);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
@@ -362,6 +369,7 @@ fn highlight_options_keep_keyboard_focus_after_a_form_blur_commit() {
 }
 
 #[test]
+#[serial]
 fn page_tools_keep_errors_local_and_clear_armed_note() {
     slint::platform::set_platform(Box::new(TestPlatform {
         window: MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer),
@@ -415,6 +423,7 @@ fn page_tools_keep_errors_local_and_clear_armed_note() {
 }
 
 #[test]
+#[serial]
 fn first_field_starts_at_page_one_and_scan_result_keeps_its_scope() {
     slint::platform::set_platform(Box::new(TestPlatform {
         window: MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer),
@@ -490,6 +499,7 @@ fn first_field_starts_at_page_one_and_scan_result_keeps_its_scope() {
 }
 
 #[test]
+#[serial]
 fn form_first_selects_a_field_from_an_uncached_page() {
     slint::platform::set_platform(Box::new(TestPlatform {
         window: MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer),
@@ -617,6 +627,7 @@ fn control(ui: &AppWindow, label: &str) -> ElementHandle {
 }
 
 #[test]
+#[serial]
 fn deck_groups_commands_in_two_columns_and_arrows_follow_them() {
     let (ui, state) = settings_harness(1280., 850.);
     state.borrow_mut().open(&ui, fixture("blank.pdf"));
@@ -696,6 +707,7 @@ fn deck_groups_commands_in_two_columns_and_arrows_follow_them() {
 }
 
 #[test]
+#[serial]
 fn settings_hold_behaviour_and_the_deck_opens_them_at_a_row() {
     let (ui, state) = settings_harness(680., 480.);
     for (query, label, row) in [
@@ -747,6 +759,7 @@ fn settings_hold_behaviour_and_the_deck_opens_them_at_a_row() {
 }
 
 #[test]
+#[serial]
 fn asking_for_settings_again_keeps_the_way_back_to_the_gear() {
     let (ui, _state) = settings_harness(1280., 850.);
     let gear = || control(&ui, "Settings").invoke_accessible_default_action();
@@ -761,6 +774,7 @@ fn asking_for_settings_again_keeps_the_way_back_to_the_gear() {
 }
 
 #[test]
+#[serial]
 fn shift_tab_stays_in_settings_however_it_arrives() {
     let (ui, _state) = settings_harness(1280., 850.);
     control(&ui, "Settings").invoke_accessible_default_action();
@@ -777,6 +791,7 @@ fn shift_tab_stays_in_settings_however_it_arrives() {
 }
 
 #[test]
+#[serial]
 fn the_gear_closes_an_open_deck() {
     let (ui, _state) = settings_harness(1280., 850.);
     ui.invoke_action("command-deck".into());
@@ -786,6 +801,7 @@ fn the_gear_closes_an_open_deck() {
 }
 
 #[test]
+#[serial]
 fn the_gear_behind_settings_keeps_the_way_back_to_find() {
     let (ui, state) = settings_harness(1280., 850.);
     state
@@ -805,6 +821,7 @@ fn the_gear_behind_settings_keeps_the_way_back_to_find() {
 }
 
 #[test]
+#[serial]
 fn a_settings_result_stays_put_while_a_message_is_showing() {
     let (ui, state) = settings_harness(1280., 850.);
     ui.invoke_action("command-deck".into());
@@ -815,6 +832,7 @@ fn a_settings_result_stays_put_while_a_message_is_showing() {
 }
 
 #[test]
+#[serial]
 fn settings_results_are_off_while_a_message_is_showing() {
     let (ui, state) = settings_harness(1280., 850.);
     ui.invoke_action("command-deck".into());
@@ -827,6 +845,7 @@ fn settings_results_are_off_while_a_message_is_showing() {
 }
 
 #[test]
+#[serial]
 fn opening_settings_closes_the_highlight_options() {
     let (ui, state) = settings_harness(1280., 850.);
     state.borrow_mut().open(&ui, fixture("blank.pdf"));
@@ -840,6 +859,7 @@ fn opening_settings_closes_the_highlight_options() {
 }
 
 #[test]
+#[serial]
 fn arrows_follow_the_columns_when_only_spaces_are_typed() {
     let (ui, _state) = settings_harness(1280., 850.);
     ui.invoke_action("command-deck".into());
@@ -860,6 +880,7 @@ fn arrows_follow_the_columns_when_only_spaces_are_typed() {
 }
 
 #[test]
+#[serial]
 fn settings_rows_stay_in_view_and_tab_wraps_at_minimum_size() {
     let (ui, _state) = settings_harness(680., 480.);
     ui.set_reduced_motion(false);
@@ -912,6 +933,7 @@ fn settings_rows_stay_in_view_and_tab_wraps_at_minimum_size() {
 }
 
 #[test]
+#[serial]
 fn agent_control_setting_is_chosen_from_the_deck() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -966,6 +988,7 @@ fn agent_control_setting_is_chosen_from_the_deck() {
 }
 
 #[test]
+#[serial]
 fn stepped_zoom_commits_before_preview_and_cancels_without_queueing() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -1038,6 +1061,7 @@ fn stepped_zoom_commits_before_preview_and_cancels_without_queueing() {
 }
 
 #[test]
+#[serial]
 fn scroll_refresh_reuses_layout_and_keeps_visible_tiles_current() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -1095,6 +1119,7 @@ fn scroll_refresh_reuses_layout_and_keeps_visible_tiles_current() {
 }
 
 #[test]
+#[serial]
 fn forms_drawing_filling_and_type_conversion_use_native_history() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -1483,6 +1508,7 @@ fn forms_drawing_filling_and_type_conversion_use_native_history() {
 }
 
 #[test]
+#[serial]
 fn invalid_form_drafts_do_not_resume_failed_close_or_open_requests() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -1565,6 +1591,7 @@ fn invalid_form_drafts_do_not_resume_failed_close_or_open_requests() {
 }
 
 #[test]
+#[serial]
 fn reopening_form_panel_keeps_current_page_and_selection_clear() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -1680,6 +1707,7 @@ fn reopening_form_panel_keeps_current_page_and_selection_clear() {
 }
 
 #[test]
+#[serial]
 fn focused_form_field_does_not_pull_the_view_back_after_scrolling() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -1786,6 +1814,7 @@ fn focused_form_field_does_not_pull_the_view_back_after_scrolling() {
 }
 
 #[test]
+#[serial]
 fn a_selected_field_outside_the_single_page_layout_has_no_editor() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -1857,6 +1886,7 @@ fn a_selected_field_outside_the_single_page_layout_has_no_editor() {
 }
 
 #[test]
+#[serial]
 fn switching_text_fields_commits_the_old_draft_to_the_old_field() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -1950,6 +1980,7 @@ fn switching_text_fields_commits_the_old_draft_to_the_old_field() {
 }
 
 #[test]
+#[serial]
 fn detect_fields_on_flat_printed_form_are_shown_and_fillable() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -2302,6 +2333,7 @@ fn detect_fields_on_flat_printed_form_are_shown_and_fillable() {
 }
 
 #[test]
+#[serial]
 fn detect_fields_on_operating_agreement_selected_pages_are_shown() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -2420,6 +2452,7 @@ fn detect_fields_on_operating_agreement_selected_pages_are_shown() {
 }
 
 #[test]
+#[serial]
 fn reopening_the_same_file_reuses_detection_cache() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -2474,6 +2507,7 @@ fn reopening_the_same_file_reuses_detection_cache() {
 }
 
 #[test]
+#[serial]
 fn new_app_session_reuses_saved_detection_page_results() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -2548,6 +2582,7 @@ fn new_app_session_reuses_saved_detection_page_results() {
 }
 
 #[test]
+#[serial]
 fn clear_cache_action_works_without_a_document_or_form_panel() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -2605,6 +2640,7 @@ fn clear_cache_action_works_without_a_document_or_form_panel() {
 }
 
 #[test]
+#[serial]
 fn spanish_panel_starts_detection_with_the_spanish_ocr_model() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -2661,6 +2697,7 @@ fn spanish_panel_starts_detection_with_the_spanish_ocr_model() {
 }
 
 #[test]
+#[serial]
 fn whole_document_detection_starts_when_the_document_has_more_than_100_pages() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -2709,6 +2746,7 @@ fn whole_document_detection_starts_when_the_document_has_more_than_100_pages() {
 }
 
 #[test]
+#[serial]
 fn multiline_field_has_a_clear_type_and_can_resize() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -2790,6 +2828,7 @@ fn multiline_field_has_a_clear_type_and_can_resize() {
 }
 
 #[test]
+#[serial]
 fn keyboard_moves_through_a_list_field_and_f6_returns_to_the_page() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -2967,6 +3006,7 @@ fn keyboard_moves_through_a_list_field_and_f6_returns_to_the_page() {
 }
 
 #[test]
+#[serial]
 fn undo_and_redo_of_a_form_value_keep_the_scrolled_view() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -3070,6 +3110,7 @@ fn undo_and_redo_of_a_form_value_keep_the_scrolled_view() {
 }
 
 #[test]
+#[serial]
 fn page_insert_and_delete_navigate_to_their_focus_page() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -3138,6 +3179,7 @@ fn page_insert_and_delete_navigate_to_their_focus_page() {
 }
 
 #[test]
+#[serial]
 fn undoing_a_page_inserted_at_the_end_keeps_the_view_valid() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -3183,6 +3225,7 @@ fn undoing_a_page_inserted_at_the_end_keeps_the_view_valid() {
 }
 
 #[test]
+#[serial]
 fn undo_and_redo_of_page_changes_keep_the_scrolled_view() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -3343,7 +3386,7 @@ fn wait(state: &mut State, ui: &AppWindow, condition: impl Fn(&State, &AppWindow
         }
         assert!(
             Instant::now() < deadline,
-            "Reader flow timed out: {} / {} / {} / page {} / form {} / forms: {} / browser: {} / checked {} / selected {} / records {} / mode {} / review {}",
+            "Reader flow timed out: {} / {} / {} / page {} / form {} / forms: {} / browser: {} / checked {} / selected {} / records {} / mode {} / review {} / ready {} / loading {} / busy {} / annotate {} / annotations {} / revision {}",
             ui.get_status(),
             ui.get_search_status(),
             ui.get_file_message(),
@@ -3355,13 +3398,20 @@ fn wait(state: &mut State, ui: &AppWindow, condition: impl Fn(&State, &AppWindow
             ui.get_form_selected(),
             state.forms.records.values().flatten().count(),
             ui.get_form_mode(),
-            ui.get_form_review_count()
+            ui.get_form_review_count(),
+            ui.get_ready(),
+            ui.get_loading(),
+            ui.get_file_busy(),
+            ui.get_can_annotate(),
+            annotation_count(state),
+            state.editor.revision
         );
         std::thread::sleep(Duration::from_millis(5));
     }
 }
 
 #[test]
+#[serial]
 fn reader_flows_use_real_native_text_pointer_events_and_a_mock_clipboard() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     let clipboard = Rc::new(RefCell::new("untouched".into()));
@@ -3756,6 +3806,7 @@ fn annotation_count(state: &State) -> usize {
     state.editor.notes.values().map(Vec::len).sum()
 }
 
+#[track_caller]
 fn wait_annotations(state: &Rc<RefCell<State>>, ui: &AppWindow, count: usize) {
     wait(&mut state.borrow_mut(), ui, |state, ui| {
         !ui.get_file_busy() && annotation_count(state) == count
@@ -4222,6 +4273,7 @@ fn editing_flows(state: &Rc<RefCell<State>>, ui: &AppWindow, window: &Rc<Minimal
 }
 
 #[test]
+#[serial]
 fn workbench_accessible_text_and_runnable_deck_selection() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -4356,6 +4408,7 @@ fn workbench_accessible_text_and_runnable_deck_selection() {
 }
 
 #[test]
+#[serial]
 fn zoom_keeps_the_scroll_in_a_page_gap_after_layout_refresh() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -4390,6 +4443,7 @@ fn zoom_keeps_the_scroll_in_a_page_gap_after_layout_refresh() {
 }
 
 #[test]
+#[serial]
 fn workbench_routes_large_document_navigation_guarded_close_and_local_recents() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -4539,6 +4593,7 @@ fn workbench_routes_large_document_navigation_guarded_close_and_local_recents() 
 }
 
 #[test]
+#[serial]
 fn print_waits_for_the_completion_check_and_each_issue_row_jumps_to_its_field() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -4665,6 +4720,7 @@ fn print_waits_for_the_completion_check_and_each_issue_row_jumps_to_its_field() 
 }
 
 #[test]
+#[serial]
 fn form_issue_rows_deduplicate_radio_groups_and_select_a_representative() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -4754,6 +4810,7 @@ fn form_issue_rows_deduplicate_radio_groups_and_select_a_representative() {
 }
 
 #[test]
+#[serial]
 fn a_late_check_result_does_not_reopen_a_closed_form_panel() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -4852,6 +4909,7 @@ fn a_late_check_result_does_not_reopen_a_closed_form_panel() {
 }
 
 #[test]
+#[serial]
 fn save_waits_for_the_completion_check_and_shows_the_count() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -5010,6 +5068,7 @@ fn save_waits_for_the_completion_check_and_shows_the_count() {
 }
 
 #[test]
+#[serial]
 fn unreadable_page_holds_save_print_and_sign() {
     let dir = std::env::temp_dir().join(format!(
         "pdfree-unreadable-page-gate-{}",
@@ -5147,6 +5206,7 @@ fn unreadable_page_holds_save_print_and_sign() {
 }
 
 #[test]
+#[serial]
 fn malformed_form_tree_holds_print_and_save() {
     let dir =
         std::env::temp_dir().join(format!("pdfree-malformed-tree-gate-{}", std::process::id()));
@@ -5217,6 +5277,7 @@ fn malformed_form_tree_holds_print_and_save() {
 }
 
 #[test]
+#[serial]
 fn a_running_completion_check_can_be_cancelled_before_its_action() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -5549,6 +5610,7 @@ fn open_saved_sign_form(
 }
 
 #[test]
+#[serial]
 fn an_open_note_blocks_signing_before_the_check() {
     let dir = std::env::temp_dir().join(format!("pdfree-note-sign-gate-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -5590,6 +5652,7 @@ fn an_open_note_blocks_signing_before_the_check() {
 }
 
 #[test]
+#[serial]
 fn sign_gate_holds_for_other_fields_and_cancel_releases_it() {
     let dir = std::env::temp_dir().join(format!("pdfree-sign-gate-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -5814,6 +5877,7 @@ fn sign_gate_holds_for_other_fields_and_cancel_releases_it() {
 }
 
 #[test]
+#[serial]
 fn signing_dialog_limit_disables_submit_and_matches_validation() {
     slint::platform::set_platform(Box::new(TestPlatform {
         window: MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer),
@@ -5925,6 +5989,7 @@ fn signing_dialog_limit_disables_submit_and_matches_validation() {
 }
 
 #[test]
+#[serial]
 fn signing_dialog_note_fields_sign_as_one_line_without_rewriting_them() {
     let clipboard = Rc::new(RefCell::new(String::new()));
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -5997,6 +6062,7 @@ fn signing_dialog_note_fields_sign_as_one_line_without_rewriting_them() {
 }
 
 #[test]
+#[serial]
 fn signing_dialog_details_height_grows_with_rows_and_stays_in_view() {
     slint::platform::set_platform(Box::new(TestPlatform {
         window: MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer),
@@ -6058,6 +6124,7 @@ fn signing_dialog_details_height_grows_with_rows_and_stays_in_view() {
 }
 
 #[test]
+#[serial]
 fn field_list_applies_and_repeats_a_table_layout() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -6240,6 +6307,7 @@ fn field_list_applies_and_repeats_a_table_layout() {
 }
 
 #[test]
+#[serial]
 fn empty_filter_hides_unchosen_members_of_an_answered_radio_group() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -6346,6 +6414,7 @@ fn empty_filter_hides_unchosen_members_of_an_answered_radio_group() {
 }
 
 #[test]
+#[serial]
 fn form_browser_radio_rows_use_field_identity() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -6564,6 +6633,7 @@ fn form_browser_radio_rows_use_field_identity() {
 }
 
 #[test]
+#[serial]
 fn values_file_round_trip_reports_unmatched_fields() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -6733,6 +6803,7 @@ fn values_file_round_trip_reports_unmatched_fields() {
 }
 
 #[test]
+#[serial]
 fn values_import_reports_a_read_only_field_from_the_engine() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -6822,6 +6893,7 @@ fn values_import_reports_a_read_only_field_from_the_engine() {
 }
 
 #[test]
+#[serial]
 fn window_starts_in_english_before_settings_replace_it() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -6847,6 +6919,7 @@ fn window_starts_in_english_before_settings_replace_it() {
 }
 
 #[test]
+#[serial]
 fn form_language_and_local_number_formats_are_wired() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -7123,6 +7196,7 @@ fn commit_browser_value(state: &Rc<RefCell<State>>, ui: &AppWindow, name: &str, 
 }
 
 #[test]
+#[serial]
 fn field_browser_rows_follow_a_value_edit_undo_and_redo() {
     let (_, ui, state) = browser_three_field_form(false);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
@@ -7178,6 +7252,7 @@ fn field_browser_rows_follow_a_value_edit_undo_and_redo() {
 }
 
 #[test]
+#[serial]
 fn field_browser_rows_follow_rename_delete_undo_and_redo() {
     let (_, ui, state) = browser_three_field_form(false);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
@@ -7281,6 +7356,7 @@ fn field_browser_rows_follow_rename_delete_undo_and_redo() {
 }
 
 #[test]
+#[serial]
 fn rebuilding_browser_rows_drops_a_stale_deferred_reveal() {
     let (_, ui, state) = browser_three_field_form(false);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
@@ -7294,6 +7370,7 @@ fn rebuilding_browser_rows_drops_a_stale_deferred_reveal() {
 }
 
 #[test]
+#[serial]
 fn field_browser_select_all_respects_the_current_filter() {
     let (_, ui, state) = browser_three_field_form(false);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
@@ -7319,6 +7396,7 @@ fn field_browser_select_all_respects_the_current_filter() {
 }
 
 #[test]
+#[serial]
 fn field_browser_deletes_checked_fields_in_one_undo_and_advances_review() {
     let (_, ui, state) = browser_three_field_form(true);
     wait(&mut state.borrow_mut(), &ui, |s, u| {
@@ -7455,6 +7533,7 @@ fn field_browser_deletes_checked_fields_in_one_undo_and_advances_review() {
 }
 
 #[test]
+#[serial]
 fn failed_single_field_delete_keeps_its_browser_check() {
     let (_window, ui, state) = browser_three_field_form(false);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
@@ -7536,6 +7615,7 @@ fn test_form_field(page: usize, review: bool) -> viewer_core::FormField {
 }
 
 #[test]
+#[serial]
 fn form_refresh_keeps_eighteen_active_pages_beside_pending_and_review_pages() {
     let (_, ui, state) = browser_three_field_form(false);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
@@ -7629,6 +7709,7 @@ fn form_refresh_keeps_eighteen_active_pages_beside_pending_and_review_pages() {
 }
 
 #[test]
+#[serial]
 fn form_refresh_keeps_sixty_four_active_pages() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -7726,6 +7807,7 @@ fn form_refresh_keeps_sixty_four_active_pages() {
 }
 
 #[test]
+#[serial]
 fn review_queue_suggests_types_and_confirms_high_confidence_fields() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -8024,6 +8106,7 @@ fn review_queue_suggests_types_and_confirms_high_confidence_fields() {
 }
 
 #[test]
+#[serial]
 fn confirming_a_review_field_outside_the_queue_front_advances_the_queue() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -8140,6 +8223,7 @@ fn confirming_a_review_field_outside_the_queue_front_advances_the_queue() {
 }
 
 #[test]
+#[serial]
 fn a_confirm_that_does_not_start_keeps_the_review_state() {
     let (_window, ui, state) = browser_three_field_form(true);
     wait(&mut state.borrow_mut(), &ui, |s, u| {
@@ -8181,6 +8265,7 @@ fn a_confirm_that_does_not_start_keeps_the_review_state() {
 }
 
 #[test]
+#[serial]
 fn field_browser_handles_a_large_catalog_with_accent_folded_search() {
     let (window, ui, state) = browser_three_field_form(false);
     // Let the form edit and its review scan finish before the test replaces the
@@ -8544,6 +8629,7 @@ fn field_browser_handles_a_large_catalog_with_accent_folded_search() {
 }
 
 #[test]
+#[serial]
 fn field_browser_keyboard_crosses_section_headings_and_scrolls_back() {
     let (window, ui, state) = browser_three_field_form(false);
     wait(&mut state.borrow_mut(), &ui, |s, u| {
@@ -8728,6 +8814,7 @@ fn field_browser_keyboard_crosses_section_headings_and_scrolls_back() {
 }
 
 #[test]
+#[serial]
 fn field_browser_keeps_keyboard_focus_after_select_and_check() {
     let (window, ui, state) = browser_three_field_form(false);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
@@ -8876,6 +8963,7 @@ fn field_browser_keeps_keyboard_focus_after_select_and_check() {
 }
 
 #[test]
+#[serial]
 fn form_reopen_resets_browser_scroll() {
     let (_, ui, state) = browser_three_field_form(false);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
@@ -8888,6 +8976,7 @@ fn form_reopen_resets_browser_scroll() {
 }
 
 #[test]
+#[serial]
 fn field_browser_searches_filters_groups_and_zooms_to_a_field() {
     let (_, ui, state) = browser_three_field_form(true);
     let rows = || {
@@ -9310,6 +9399,7 @@ fn field_browser_searches_filters_groups_and_zooms_to_a_field() {
 }
 
 #[test]
+#[serial]
 fn field_browser_filtered_empty_restores_constraints_and_search_focus() {
     let (window, ui, state) = browser_three_field_form(true);
     let kind_filter = |kind: viewer_core::FieldKind| {
@@ -9390,6 +9480,7 @@ fn field_browser_filtered_empty_restores_constraints_and_search_focus() {
 }
 
 #[test]
+#[serial]
 fn browser_checked_action_respects_the_measured_minimum_list_height() {
     let (window, ui, state) = browser_three_field_form(false);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
@@ -9440,6 +9531,7 @@ fn browser_checked_action_respects_the_measured_minimum_list_height() {
 }
 
 #[test]
+#[serial]
 fn form_help_toggle_reveals_and_hides_keyboard_help() {
     let (window, ui, state) = browser_three_field_form(false);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
@@ -9499,6 +9591,7 @@ fn form_help_toggle_reveals_and_hides_keyboard_help() {
 }
 
 #[test]
+#[serial]
 fn browser_keeps_catalog_fields_when_a_new_revision_starts() {
     let (_, ui, state) = browser_three_field_form(false);
     wait(&mut state.borrow_mut(), &ui, |s, u| {
@@ -9544,6 +9637,7 @@ fn browser_keeps_catalog_fields_when_a_new_revision_starts() {
 }
 
 #[test]
+#[serial]
 fn browser_selects_an_unloaded_field_after_saving_a_draft() {
     let (window, ui, state) = browser_three_field_form(false);
     wait(&mut state.borrow_mut(), &ui, |s, u| {
@@ -9682,6 +9776,7 @@ fn browser_selects_an_unloaded_field_after_saving_a_draft() {
 }
 
 #[test]
+#[serial]
 fn browser_applies_deferred_selection_and_focus_when_file_busy_clears() {
     let (window, ui, state) = browser_three_field_form(false);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
@@ -9750,6 +9845,7 @@ fn browser_applies_deferred_selection_and_focus_when_file_busy_clears() {
 }
 
 #[test]
+#[serial]
 fn browser_focus_returns_to_the_list_when_a_form_load_or_save_fails() {
     let (window, ui, state) = browser_three_field_form(false);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
@@ -9903,6 +9999,7 @@ fn browser_focus_returns_to_the_list_when_a_form_load_or_save_fails() {
 }
 
 #[test]
+#[serial]
 fn another_action_clears_the_chosen_confirmation_continuation() {
     let (_window, ui, state) = browser_three_field_form(false);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
@@ -9932,6 +10029,7 @@ fn another_action_clears_the_chosen_confirmation_continuation() {
 }
 
 #[test]
+#[serial]
 fn file_done_does_not_replay_navigation_before_the_page_loads() {
     let (_window, ui, state) = browser_three_field_form(false);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
@@ -10098,6 +10196,7 @@ fn load_three_review_pages(ui: &AppWindow, state: &Rc<RefCell<State>>) {
 }
 
 #[test]
+#[serial]
 fn file_done_does_not_replay_review_next_before_the_page_loads() {
     let (_window, ui, state) = browser_review_form_on_three_pages();
     select_browser_row(&state, &ui, "account_email");
@@ -10183,6 +10282,7 @@ fn file_done_does_not_replay_review_next_before_the_page_loads() {
 }
 
 #[test]
+#[serial]
 fn file_done_does_not_replay_review_previous_before_the_page_loads() {
     let (_window, ui, state) = browser_review_form_on_three_pages();
     select_browser_row(&state, &ui, "third_page_field");
@@ -10252,6 +10352,7 @@ fn file_done_does_not_replay_review_previous_before_the_page_loads() {
 }
 
 #[test]
+#[serial]
 fn changed_form_requests_the_page_a_review_step_still_needs() {
     let (_window, ui, state) = browser_review_form_on_three_pages();
     select_browser_row(&state, &ui, "account_email");
@@ -10364,6 +10465,7 @@ fn changed_form_requests_the_page_a_review_step_still_needs() {
 }
 
 #[test]
+#[serial]
 fn review_next_replaces_a_target_changed_left_unrequested() {
     let (_window, ui, state) = browser_review_form_on_three_pages();
     select_browser_row(&state, &ui, "account_email");
@@ -10452,6 +10554,7 @@ fn review_next_replaces_a_target_changed_left_unrequested() {
 }
 
 #[test]
+#[serial]
 fn form_focus_left_cancels_a_delayed_focus_restore() {
     let (_window, ui, state) = browser_three_field_form(false);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
@@ -10512,6 +10615,7 @@ fn form_focus_left_cancels_a_delayed_focus_restore() {
 }
 
 #[test]
+#[serial]
 fn find_clears_a_delayed_list_focus_restore() {
     let (_window, ui, state) = browser_three_field_form(false);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
@@ -10534,6 +10638,7 @@ fn find_clears_a_delayed_list_focus_restore() {
 }
 
 #[test]
+#[serial]
 fn programmatic_document_focus_keeps_a_pending_form_restore() {
     let (_window, ui, state) = browser_three_field_form(false);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
@@ -10565,6 +10670,7 @@ fn programmatic_document_focus_keeps_a_pending_form_restore() {
 }
 
 #[test]
+#[serial]
 fn form_review_clears_an_older_navigation_continuation() {
     let (_window, ui, state) = browser_review_form_on_three_pages();
     select_browser_row(&state, &ui, "account_email");
@@ -10594,6 +10700,7 @@ fn form_review_clears_an_older_navigation_continuation() {
 }
 
 #[test]
+#[serial]
 fn a_new_navigation_action_clears_a_queued_review() {
     let (_window, ui, state) = browser_review_form_on_three_pages();
 
@@ -10624,6 +10731,7 @@ fn a_new_navigation_action_clears_a_queued_review() {
 }
 
 #[test]
+#[serial]
 fn failed_review_queue_front_clears_main_review_continuation() {
     let (_window, ui, state) = browser_review_form_on_three_pages();
     {
@@ -10684,6 +10792,7 @@ fn failed_review_queue_front_clears_main_review_continuation() {
 }
 
 #[test]
+#[serial]
 fn form_refresh_clears_a_navigation_target_past_the_last_page() {
     let (_window, ui, state) = browser_review_form_on_three_pages();
     {
@@ -10707,6 +10816,7 @@ fn form_refresh_clears_a_navigation_target_past_the_last_page() {
 }
 
 #[test]
+#[serial]
 fn review_queue_drops_a_page_past_the_end_of_the_document() {
     let (_window, ui, state) = browser_review_form_on_three_pages();
     let last_valid = ui.get_page_count().max(1) as usize - 1;
@@ -10742,6 +10852,7 @@ fn review_queue_drops_a_page_past_the_end_of_the_document() {
 }
 
 #[test]
+#[serial]
 fn partial_review_scan_blocks_the_high_confidence_batch() {
     let (_window, ui, state) = browser_review_form_on_three_pages();
     {
@@ -10789,6 +10900,7 @@ fn partial_review_scan_blocks_the_high_confidence_batch() {
 }
 
 #[test]
+#[serial]
 fn truncated_review_catalog_confirms_only_current_page_records() {
     let (_window, ui, state) = browser_review_form_on_three_pages();
     wait(&mut state.borrow_mut(), &ui, |s, _| {
@@ -10853,6 +10965,7 @@ fn truncated_review_catalog_confirms_only_current_page_records() {
 }
 
 #[test]
+#[serial]
 fn detection_done_resumes_a_pending_review_step() {
     let (_window, ui, state) = browser_review_form_on_three_pages();
     select_browser_row(&state, &ui, "account_email");
@@ -10886,6 +10999,7 @@ fn detection_done_resumes_a_pending_review_step() {
 }
 
 #[test]
+#[serial]
 fn form_issues_done_resumes_a_pending_review_step() {
     let (_window, ui, state) = browser_review_form_on_three_pages();
     load_three_review_pages(&ui, &state);
@@ -10918,6 +11032,7 @@ fn form_issues_done_resumes_a_pending_review_step() {
 }
 
 #[test]
+#[serial]
 fn delete_clears_an_idless_pending_selection() {
     let (_window, ui, state) = browser_three_field_form(false);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
@@ -11000,6 +11115,7 @@ fn delete_clears_an_idless_pending_selection() {
 }
 
 #[test]
+#[serial]
 fn check_cancel_resumes_a_pending_review_step() {
     let (_window, ui, state) = browser_review_form_on_three_pages();
     load_three_review_pages(&ui, &state);
@@ -11024,6 +11140,7 @@ fn check_cancel_resumes_a_pending_review_step() {
 }
 
 #[test]
+#[serial]
 fn incomplete_check_resumes_a_pending_review_step() {
     let (_window, ui, state) = browser_review_form_on_three_pages();
     load_three_review_pages(&ui, &state);
@@ -11056,6 +11173,7 @@ fn incomplete_check_resumes_a_pending_review_step() {
 }
 
 #[test]
+#[serial]
 fn check_problems_resume_a_pending_review_step() {
     let (_window, ui, state) = browser_review_form_on_three_pages();
     load_three_review_pages(&ui, &state);
@@ -11098,6 +11216,7 @@ fn check_problems_resume_a_pending_review_step() {
 }
 
 #[test]
+#[serial]
 fn review_next_is_not_dropped_during_an_ordinary_page_load() {
     let (_window, ui, state) = browser_review_form_on_three_pages();
     select_browser_row(&state, &ui, "account_email");
@@ -11137,6 +11256,7 @@ fn review_next_is_not_dropped_during_an_ordinary_page_load() {
 }
 
 #[test]
+#[serial]
 fn selecting_a_browser_row_cancels_waiting_review_next() {
     let (_window, ui, state) = browser_review_form_on_three_pages();
     select_browser_row(&state, &ui, "account_email");
@@ -11175,6 +11295,7 @@ fn selecting_a_browser_row_cancels_waiting_review_next() {
 }
 
 #[test]
+#[serial]
 fn ordinary_next_field_skips_a_failed_form_page() {
     let (_window, ui, state) = browser_review_form_on_three_pages();
     // Finish every page read before simulating the failure: the app rightly
@@ -11227,6 +11348,7 @@ fn ordinary_next_field_skips_a_failed_form_page() {
 }
 
 #[test]
+#[serial]
 fn failed_page_read_is_removed_from_wanted_for_retry() {
     let (_window, ui, state) = browser_three_field_form(false);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
@@ -11292,6 +11414,7 @@ fn failed_page_read_is_removed_from_wanted_for_retry() {
 }
 
 #[test]
+#[serial]
 fn browser_focus_does_not_return_after_tab_or_a_shortcut_and_a_failure() {
     let (window, ui, state) = browser_three_field_form(false);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
@@ -11492,6 +11615,7 @@ fn browser_focus_does_not_return_after_tab_or_a_shortcut_and_a_failure() {
 }
 
 #[test]
+#[serial]
 fn browser_shows_a_prefilled_field_after_its_page_is_unloaded() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -11549,6 +11673,7 @@ fn browser_shows_a_prefilled_field_after_its_page_is_unloaded() {
 }
 
 #[test]
+#[serial]
 fn form_browser_handles_the_operating_agreement_at_a_narrow_size() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform {
@@ -11641,6 +11766,7 @@ fn form_browser_handles_the_operating_agreement_at_a_narrow_size() {
 }
 
 #[test]
+#[serial]
 fn browser_target_survives_an_unrelated_page_read_failure_during_save() {
     let (_, ui, state) = browser_three_field_form(false);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
@@ -11675,6 +11801,7 @@ fn browser_target_survives_an_unrelated_page_read_failure_during_save() {
 }
 
 #[test]
+#[serial]
 fn unrelated_form_response_does_not_resume_save_held_ordinary_next() {
     let (_, ui, state) = browser_three_field_form(false);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
@@ -11753,6 +11880,7 @@ fn unrelated_form_response_does_not_resume_save_held_ordinary_next() {
 }
 
 #[test]
+#[serial]
 fn review_next_clears_stale_save_held_ordinary_next() {
     let (_, ui, state) = browser_review_form_on_three_pages();
     select_browser_row(&state, &ui, "account_email");
@@ -11805,6 +11933,7 @@ fn review_next_clears_stale_save_held_ordinary_next() {
 }
 
 #[test]
+#[serial]
 fn navigation_waits_for_target_forms_and_abandons_failed_targets() {
     let (_, ui, state) = browser_three_field_form(false);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
@@ -11889,6 +12018,7 @@ fn navigation_waits_for_target_forms_and_abandons_failed_targets() {
 }
 
 #[test]
+#[serial]
 fn non_navigation_continuations_ignore_unrelated_navigation_waits() {
     let (_, ui, state) = browser_three_field_form(false);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
@@ -11951,6 +12081,7 @@ fn non_navigation_continuations_ignore_unrelated_navigation_waits() {
 }
 
 #[test]
+#[serial]
 fn failed_review_step_cancels_only_its_matching_page_continuation() {
     let (_, ui, state) = browser_three_field_form(false);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
@@ -11989,6 +12120,7 @@ fn failed_review_step_cancels_only_its_matching_page_continuation() {
 }
 
 #[test]
+#[serial]
 fn reopening_and_form_first_retry_failed_pages() {
     let (_, ui, state) = browser_three_field_form(false);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
@@ -12037,6 +12169,7 @@ fn reopening_and_form_first_retry_failed_pages() {
 }
 
 #[test]
+#[serial]
 fn failed_browser_page_restores_review_hint_and_can_be_retried() {
     let (_, ui, state) = browser_three_field_form(true);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
@@ -12126,6 +12259,7 @@ fn failed_browser_page_restores_review_hint_and_can_be_retried() {
 }
 
 #[test]
+#[serial]
 fn selecting_loaded_browser_row_clears_failed_page_marker() {
     let (_, ui, state) = browser_three_field_form(true);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
@@ -12155,6 +12289,7 @@ fn selecting_loaded_browser_row_clears_failed_page_marker() {
 }
 
 #[test]
+#[serial]
 fn find_does_not_focus_an_issue_field_that_loads_later() {
     let (_, ui, state) = browser_three_field_form(true);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
@@ -12189,6 +12324,7 @@ fn find_does_not_focus_an_issue_field_that_loads_later() {
 }
 
 #[test]
+#[serial]
 fn late_successful_forms_response_clears_failed_page_state() {
     let (_, ui, state) = browser_three_field_form(false);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
@@ -12251,6 +12387,7 @@ fn late_successful_forms_response_clears_failed_page_state() {
 }
 
 #[test]
+#[serial]
 fn signature_dialogs_localize_the_certificate_note_and_word_the_overage() {
     slint::platform::set_platform(Box::new(TestPlatform {
         window: MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer),
@@ -12288,6 +12425,7 @@ fn signature_dialogs_localize_the_certificate_note_and_word_the_overage() {
 }
 
 #[test]
+#[serial]
 fn signing_dialog_long_output_path_keeps_controls_on_screen() {
     slint::platform::set_platform(Box::new(TestPlatform {
         window: MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer),
@@ -12315,6 +12453,7 @@ fn signing_dialog_long_output_path_keeps_controls_on_screen() {
 }
 
 #[test]
+#[serial]
 fn signing_dialog_long_output_path_scrolls_from_the_keyboard() {
     slint::platform::set_platform(Box::new(TestPlatform {
         window: MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer),
@@ -12404,6 +12543,7 @@ fn signing_dialog_long_output_path_scrolls_from_the_keyboard() {
 }
 
 #[test]
+#[serial]
 fn highlight_toggle_highlights_on_drag_and_stays_armed_until_stopped() {
     let dir = std::env::temp_dir().join(format!(
         "pdfree-highlight-toggle-{}",
@@ -12468,6 +12608,7 @@ fn highlight_toggle_highlights_on_drag_and_stays_armed_until_stopped() {
 }
 
 #[test]
+#[serial]
 fn highlight_eraser_deletes_highlights_on_click_and_drag() {
     let dir = std::env::temp_dir().join(format!(
         "pdfree-highlight-eraser-{}",
