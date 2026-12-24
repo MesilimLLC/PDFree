@@ -134,17 +134,21 @@ fn command_launcher_is_accessible_responsive_and_closes() {
         size: slint::LogicalSize::new(900., 850.),
     });
     slint::platform::update_timers_and_animations();
+    let medium = launcher_width();
+    crate::capture::snapshot(&ui, "command-launcher-medium").unwrap();
+    ui.window().dispatch_event(WindowEvent::Resized {
+        size: slint::LogicalSize::new(700., 850.),
+    });
+    slint::platform::update_timers_and_animations();
     let compact = launcher_width();
     crate::capture::snapshot(&ui, "command-launcher-compact").unwrap();
     ui.set_dark_mode(true);
     crate::capture::snapshot(&ui, "command-launcher-compact-dark").unwrap();
     ui.set_high_contrast(true);
     crate::capture::snapshot(&ui, "command-launcher-compact-contrast").unwrap();
-    // Below 1280px the button is compact (icon-only); both the label and the
-    // shortcut keycap are hidden, so there are two distinct widths.
     assert!(
-        wide > compact,
-        "launcher width must shrink in compact mode: wide {wide}, compact {compact}"
+        wide > medium && medium > compact,
+        "launcher widths must step down with the keycap and label: wide {wide}, medium {medium}, compact {compact}"
     );
 }
 
