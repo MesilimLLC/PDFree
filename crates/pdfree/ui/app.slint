@@ -1069,7 +1069,7 @@ component SettingsScreen inherits Rectangle {
             scroll := ScrollView {
                 vertical-stretch: 1;
                 content := VerticalLayout {
-                    padding-right: 12px; spacing: 6px;
+                    padding-right: 12px; padding-bottom: 12px; spacing: 6px;
                     SettingsHeading { text: "Appearance"; }
                     SettingsRow {
                         label: "Dark mode";
@@ -1461,6 +1461,9 @@ export component AppWindow inherits Window {
     in-out property <bool> document-signed: false;
     in-out property <bool> form-has-visual-signature: false;
     callback form-select(int);
+    callback form-hit(float, float);
+    pure callback form-field-at(float, float) -> int;
+    property <int> form-gesture-index: -1;
     callback form-option(int,bool);
     callback form-drag(int,float,float,int,bool);
     callback form-key-move(int,float,float,bool);
@@ -2150,11 +2153,11 @@ export component AppWindow inherits Window {
                     }
                 }
             }
-            Rectangle { visible: root.ready; height: 1px; background: Theme.border; }
+            Rectangle { visible: root.ready; height: root.ready ? 1px : 0px; background: Theme.border; }
             // Bar 2 of 2: panels, form, and contextual editing groups.
             Rectangle {
                 visible: root.ready;
-                height: 38px;
+                height: root.ready ? 38px : 0px;
                 background: Theme.surface;
                 HorizontalLayout {
                     padding-left: Theme.space-m; padding-right: Theme.space-m; padding-top: 4px; padding-bottom: 4px; spacing: 6px;
@@ -2182,7 +2185,7 @@ export component AppWindow inherits Window {
                     find-btn := ToolButton { accessible-id: "pdfree.toolbar.find"; text: "Find"; icon: Icons.find; checkable: true; checked: root.search-visible; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } hint: "Find (Ctrl+F)"; accessible-label: "Find in document"; enabled: root.ready; clicked => { root.action("find"); } }
                 }
             }
-            Rectangle { visible: root.ready; height: 1px; background: Theme.border; }
+            Rectangle { visible: root.ready; height: root.ready ? 1px : 0px; background: Theme.border; }
             HorizontalLayout {
                 spacing: 0px;
                 vertical-stretch: 1;
@@ -3064,8 +3067,8 @@ export component AppWindow inherits Window {
                             background: Theme.review; border-radius: Theme.radius-s;
                             Text { width: 100%; height: 100%; text: root.form-text.review_badge; color: Theme.review-text; font-size: Theme.font-s; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
                         }
-                        if field.locked && !field.review: Rectangle {
-                            x: -2px; y: -18px; width: 62px; height: 16px;
+                        if field.locked && !field.review && (field.selected || field.w >= 64): Rectangle {
+                            x: max(1px, parent.width - 64px); y: 1px; width: min(62px, parent.width - 2px); height: min(16px, parent.height - 2px);
                             background: Theme.surface-alt; border-radius: Theme.radius-s; border-width: 1px; border-color: Theme.border;
                             Text { width: 100%; height: 100%; text: root.form-text.read_only; color: Theme.text-primary; font-size: Theme.font-s; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
                         }
@@ -3073,19 +3076,42 @@ export component AppWindow inherits Window {
                             x: -4px; y: -4px; width: parent.width + 8px; height: parent.height + 8px;
                             mouse-cursor: pointer;
                             accessible-role: AccessibleRole.none;
-                            clicked => { root.form-select(field.index); }
+                            property <float> page-x: field.x + self.mouse-x / 1px - 4;
+                            property <float> page-y: field.y + self.mouse-y / 1px - 4;
+                            clicked => {
+                                // Pointer down already resolved the field. A
+                                // release must not re-hit and cancel a drag.
+                                if root.form-gesture-index < 0 {
+                                    root.form-hit(self.page-x, self.page-y);
+                                }
+                            }
                             pointer-event(event) => {
                                 if event.button == PointerEventButton.right && event.kind == PointerEventKind.down {
-                                    root.form-select(field.index);
+                                    let hit = root.form-field-at(self.page-x, self.page-y);
+                                    root.form-select(hit >= 0 ? hit : field.index);
                                     root.context-x = (self.absolute-position.x + self.mouse-x) / 1px;
                                     root.context-y = (self.absolute-position.y + self.mouse-y) / 1px;
                                     root.context-visible = true;
                                 }
-                                if event.button==PointerEventButton.left {
-                                if event.kind==PointerEventKind.down {root.form-drag(field.index,self.mouse-x / 1px+field.x - 4,self.mouse-y / 1px+field.y - 4,0,false);}
-                                if event.kind==PointerEventKind.up {root.form-drag(field.index,self.mouse-x / 1px+field.x - 4,self.mouse-y / 1px+field.y - 4,2,false);}
-                            } }
-                            moved => {if self.pressed {root.form-drag(field.index,self.mouse-x / 1px+field.x - 4,self.mouse-y / 1px+field.y - 4,1,false);} }
+                                if event.button == PointerEventButton.left {
+                                    if event.kind == PointerEventKind.down {
+                                        let hit = root.form-field-at(self.page-x, self.page-y);
+                                        root.form-gesture-index = hit >= 0 ? hit : field.index;
+                                        root.form-drag(root.form-gesture-index, self.page-x, self.page-y, 0, false);
+                                    }
+                                    if event.kind == PointerEventKind.up {
+                                        let target = root.form-gesture-index >= 0 ? root.form-gesture-index : field.index;
+                                        root.form-drag(target, self.page-x, self.page-y, 2, false);
+                                        root.form-gesture-index = -1;
+                                    }
+                                }
+                            }
+                            moved => {
+                                if self.pressed {
+                                    let target = root.form-gesture-index >= 0 ? root.form-gesture-index : field.index;
+                                    root.form-drag(target, self.page-x, self.page-y, 1, false);
+                                }
+                            }
                         }
                     }
                     // The selected field's editor is a stable sibling of the
@@ -3101,14 +3127,14 @@ export component AppWindow inherits Window {
                         editor-x: root.form-edit-x * 1px;
                         editor-y: root.form-edit-y * 1px;
                         editor-w: root.form-edit-w * 1px;
-                        editor-h: max(root.form-edit-h * 1px, 22px);
+                        editor-h: max(root.form-edit-h * 1px, 16px);
                     }
                     if root.form-mode>0 && root.form-selected && root.form-edit-index>=0 && root.form-editable && (root.form-value-kind==0 || root.form-value-kind==2 || root.form-value-kind==3): page-field-input := WorkbenchLine {
                         input-id: "pdfree.form.page_value";
                         x: root.form-edit-x * 1px;
                         y: root.form-edit-y * 1px;
                         width: root.form-edit-w * 1px;
-                        height: max(root.form-edit-h * 1px, 22px);
+                        height: max(root.form-edit-h * 1px, 16px);
                         min-height: 0px;
                         font-size: max(11px, min(16px, root.form-edit-h * 0.62px));
                         init => { if root.form-edit-focus-pending { root.form-edit-focus-pending = false; self.focus(); } }
@@ -3135,14 +3161,14 @@ export component AppWindow inherits Window {
                         editor-x: root.form-edit-x * 1px;
                         editor-y: root.form-edit-y * 1px;
                         editor-w: root.form-edit-w * 1px;
-                        editor-h: max(root.form-edit-h * 1px, 22px);
+                        editor-h: max(root.form-edit-h * 1px, 16px);
                     }
                     if root.form-mode>0 && root.form-selected && root.form-edit-index>=0 && root.form-editable && root.form-value-kind==1: TextEdit {
                         accessible-label: root.form-text.value_for + (root.form-label == "" ? root.form-text.selected_field : root.form-label);
                         x: root.form-edit-x * 1px;
                         y: root.form-edit-y * 1px;
                         width: root.form-edit-w * 1px;
-                        height: max(root.form-edit-h * 1px, 22px);
+                        height: max(root.form-edit-h * 1px, 16px);
                         init => { if root.form-edit-focus-pending { root.form-edit-focus-pending = false; self.focus(); } }
                         property <int> focus-sequence: root.form-focus;
                         // A recreated editor can receive the current sequence
@@ -3772,7 +3798,7 @@ export component AppWindow inherits Window {
             y: self.origin-y + (80px - self.origin-y) * self.arrival;
             opacity: self.arrival;
             width: min(root.deck-visible ? 720px : 560px, parent.width - 40px);
-            height: min(root.settings-visible ? 640px : root.deck-visible ? 136px + root.deck-content-height * 1px : 365px, parent.height - 106px);
+            height: min(root.settings-visible ? (Theme.high-contrast ? 680px : 640px) : root.deck-visible ? 136px + root.deck-content-height * 1px : 365px, parent.height - 106px);
             background: Theme.surface; border-radius: Theme.radius; border-width: 1px; border-color: Theme.border;
             FocusScope {
                 key-pressed(event) => {

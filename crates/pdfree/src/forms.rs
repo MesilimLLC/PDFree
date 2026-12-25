@@ -4099,6 +4099,23 @@ impl State {
         // after an edit must not move the document or take focus back.
         self.form_select_inner(ui, index, true, true);
     }
+
+    /// Choose the field under a page click. Expanded hit boxes can overlap, so
+    /// a point inside a field wins over a neighbour's padding.
+    pub fn form_hit(&mut self, ui: &AppWindow, x: f32, y: f32) {
+        let index = self.form_field_at(ui, x, y);
+        if index >= 0 {
+            self.form_select(ui, index);
+        }
+    }
+
+    /// Field index under a page point, or -1. Later surfaces paint above
+    /// earlier ones, so the last containing rectangle wins.
+    pub fn form_field_at(&self, ui: &AppWindow, x: f32, y: f32) -> i32 {
+        let surfaces = ui.get_form_surfaces();
+        let rows = (0..surfaces.row_count()).filter_map(|index| surfaces.row_data(index));
+        form_surface_at(rows, x, y).unwrap_or(-1)
+    }
     fn form_select_inner(&mut self, ui: &AppWindow, index: i32, reveal: bool, focus: bool) {
         if ui.get_file_busy() {
             return;
@@ -4135,8 +4152,13 @@ impl State {
                     focus,
                     handle_focus: None,
                 });
+                return;
             }
-            return;
+            // A refused draft stays on the current field. A commit that did
+            // not start an edit can still move to the field the person chose.
+            if self.form_draft_pending(ui) {
+                return;
+            }
         }
         if changed {
             self.forms.drag = None;
@@ -6132,9 +6154,72 @@ impl State {
     }
 }
 
+/// Resolve a page point to a field. A point inside a field wins over padding.
+/// Later surfaces paint on top, so the last containing rectangle wins.
+fn form_surface_at(surfaces: impl IntoIterator<Item = FormSurface>, x: f32, y: f32) -> Option<i32> {
+    let mut inside = None;
+    let mut padded = None;
+    let mut padded_distance = f32::MAX;
+    for field in surfaces {
+        let left = field.x;
+        let top = field.y;
+        let right = field.x + field.w;
+        let bottom = field.y + field.h;
+        if x >= left && x <= right && y >= top && y <= bottom {
+            inside = Some(field.index);
+            continue;
+        }
+        if x >= left - 4.0 && x <= right + 4.0 && y >= top - 4.0 && y <= bottom + 4.0 {
+            let cx = (left + right) * 0.5;
+            let cy = (top + bottom) * 0.5;
+            let distance = (x - cx).hypot(y - cy);
+            if distance < padded_distance {
+                padded_distance = distance;
+                padded = Some(field.index);
+            }
+        }
+    }
+    inside.or(padded)
+}
+
 #[cfg(test)]
 mod field_map_tests {
     use super::*;
+
+    fn surface(index: i32, x: f32, y: f32, w: f32, h: f32) -> FormSurface {
+        FormSurface {
+            index,
+            x,
+            y,
+            w,
+            h,
+            label: "".into(),
+            selected: false,
+            review: false,
+            locked: false,
+            kind: 0,
+        }
+    }
+
+    #[test]
+    fn form_surface_at_prefers_the_topmost_containing_field() {
+        let fields = [
+            surface(0, 40.0, 40.0, 100.0, 20.0),
+            surface(1, 80.0, 40.0, 100.0, 20.0),
+        ];
+        assert_eq!(form_surface_at(fields.clone(), 90.0, 50.0), Some(1));
+        assert_eq!(form_surface_at(fields, 50.0, 50.0), Some(0));
+    }
+
+    #[test]
+    fn form_surface_at_keeps_an_interior_click_off_a_neighbours_padding() {
+        let fields = [
+            surface(0, 40.0, 40.0, 80.0, 20.0),
+            surface(1, 122.0, 40.0, 16.0, 16.0),
+        ];
+        // Two pixels inside the text field, and inside the checkbox padding.
+        assert_eq!(form_surface_at(fields, 118.0, 48.0), Some(0));
+    }
 
     #[test]
     fn export_destination_cannot_replace_the_open_pdf_or_use_the_wrong_type() {

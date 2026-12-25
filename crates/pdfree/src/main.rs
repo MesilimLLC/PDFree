@@ -512,6 +512,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             form_state.borrow_mut().form_select(&ui, index);
         }
     });
+    let hit_state = state.clone();
+    let hit_ui = ui.as_weak();
+    ui.on_form_hit(move |x, y| {
+        if let Some(ui) = hit_ui.upgrade() {
+            hit_state.borrow_mut().form_hit(&ui, x, y);
+        }
+    });
+    let field_at_state = state.clone();
+    let field_at_ui = ui.as_weak();
+    ui.on_form_field_at(move |x, y| {
+        field_at_ui
+            .upgrade()
+            .map(|ui| field_at_state.borrow().form_field_at(&ui, x, y))
+            .unwrap_or(-1)
+    });
     let browser_state = state.clone();
     let browser_ui = ui.as_weak();
     ui.on_form_browser_select(move |page, field, widget| {
