@@ -6,7 +6,7 @@
 
 desktop
 
-Native Windows 11 x64 application (Rust + Slint UI, MuPDF rendering). Recorded as `desktop` per the user's answer; the schema's enumerated values (`web`, `ios`, `android`, `adaptive`) do not cover it. Mobile and web design guidance does not apply.
+Native desktop application for Windows 11 x64 and Linux x86-64 (Rust + Slint UI, MuPDF rendering). Recorded as `desktop` per the user's answer; the schema's enumerated values (`web`, `ios`, `android`, `adaptive`) do not cover it. Mobile and web design guidance does not apply.
 
 ## Users
 
@@ -26,8 +26,8 @@ Offline and private by design: no network services, no telemetry, no JavaScript 
 
 - Distributed as a portable ZIP from GitHub Releases, with a SHA-256 checksum and provenance attestation.
 - Registered per Windows account with `register-pdfree.ps1`, without admin rights or changing the current default.
-- Opens PDFs from disk, via the command line, or through the native Open dialog. Print hands the copy to the Windows printer through `ShellExecuteW`.
-- Built from source with Rust 1.97.1 MSVC and Visual Studio C++ Build Tools.
+- Opens PDFs from disk, via the command line, or through the native Open dialog. Print hands the copy to the Windows printer through `ShellExecuteW`, or to CUPS on Linux.
+- Built from source with Rust 1.97.1. Windows uses MSVC and Visual Studio C++ Build Tools; Linux uses the packages listed in CI.
 
 ## Capabilities and Constraints
 
@@ -35,9 +35,10 @@ Offline and private by design: no network services, no telemetry, no JavaScript 
 - Annotation and history: highlights (yellow, green, blue, pink) and sticky notes; shared undo and redo (200 commands, 128 MiB of snapshots); Save as an in-place commit; Save As to a new file only.
 - Pages: rotate, move, delete, insert blank, insert or merge up to 16 unpassworded PDFs, extract, and split. Editing supports up to 100,000 pages.
 - Forms: existing AcroForm filling; manual form authoring; date and number fields; offline automatic field detection (English or Spanish OCR, following the panel language, the whole document in 100-page chunks); visual signatures; digital signatures (Windows, one signer, trust not evaluated).
-- Out of scope in the prototype: secure redaction, searchable-text OCR, compression, conversion, and a PDFium fallback.
+- Searchable OCR reads sparse or image-only pages in the open session, so Find, selection, copy, and Read page text can use that text. **Make searchable copy** writes a new PDF with an invisible text layer. The original scan stays unchanged.
+- Out of scope in the prototype: secure redaction, compression, conversion, and a PDFium fallback.
 - Terminology to keep consistent: "Extract" and "Split" are not secure redaction. Page extraction and deletion can leave content in metadata or other references.
-- Undecided: whether any non-Windows build is planned. Print is Windows-only; other platforms report printing as unsupported.
+- Linux packages target Ubuntu 24.04 LTS and Debian 13. Print uses the Windows default PDF handler or CUPS on Linux.
 - Undecided: accessibility requirements have not been captured.
 
 ## Brand Commitments

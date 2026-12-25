@@ -773,7 +773,7 @@ impl State {
                         "Highlight eraser on — click or drag over highlights to erase. Click Erase or press Esc to stop.".into(),
                     );
                     ui.invoke_focus_document();
-                } else if !self.apply_selected_highlight(ui) {
+                } else {
                     ui.set_note_placement(false);
                     ui.set_note_anchor_visible(false);
                     ui.set_highlight_mode(true);
@@ -1055,18 +1055,30 @@ impl State {
                 ui.set_note_anchor_visible(false);
                 ui.set_highlight_visible(false);
                 if self.editor.page_tool_operation.take() == Some(*operation) {
-                    let message = self
-                        .editor
-                        .page_tool_summary
-                        .take()
-                        .unwrap_or_else(|| "Change applied. Ctrl+S to save.".into());
+                    let message = self.editor.page_tool_summary.take().unwrap_or_else(|| {
+                        if *dirty {
+                            "Change applied. Ctrl+S to save.".into()
+                        } else {
+                            String::new()
+                        }
+                    });
                     self.page_tool_notice(ui, message, false);
                 } else {
                     self.editor.page_tool_summary = None;
                     if ui.get_page_tools_visible() {
-                        self.page_tool_notice(ui, "Change applied. Ctrl+S to save.", false);
-                    } else {
-                        ui.set_file_message("Change applied. Ctrl+S to save.".into());
+                        self.page_tool_notice(
+                            ui,
+                            if *dirty {
+                                "Change applied. Ctrl+S to save."
+                            } else {
+                                ""
+                            },
+                            false,
+                        );
+                    } else if matches!(ui.get_file_message().as_str(), "Applying change…" | "")
+                        || ui.get_file_message().contains("Ctrl+S")
+                    {
+                        ui.set_file_message("".into());
                     }
                 }
                 self.viewport.generation = self.viewport.generation.max(*generation);
@@ -1232,7 +1244,13 @@ impl State {
                 continue;
             };
             let label = match &a.annotation {
-                Annotation::Highlight { .. } => "Highlight".to_string(),
+                Annotation::Highlight { rgb, opacity, .. } => {
+                    format!(
+                        "Highlight · {} · {}%",
+                        highlight_color_name(*rgb),
+                        (opacity * 100.0).round() as i32
+                    )
+                }
                 Annotation::Note { x, y, text, .. } => {
                     surfaces.push(AnnotationSurface {
                         x: page.x + x * scale,
@@ -1313,6 +1331,16 @@ fn highlight_rgb(index: i32) -> [f32; 3] {
         2 => [0.3, 0.6, 1.0],
         3 => [1.0, 0.4, 0.7],
         _ => HIGHLIGHT_DEFAULT_RGB,
+    }
+}
+
+fn highlight_color_name(rgb: [f32; 3]) -> &'static str {
+    match highlight_index(rgb) {
+        1 => "green",
+        2 => "blue",
+        3 => "pink",
+        0 => "yellow",
+        _ => "custom",
     }
 }
 

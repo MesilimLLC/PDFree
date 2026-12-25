@@ -42,6 +42,7 @@ pub fn run(cli: Cli) -> Outcome {
         Command::Extract(args) => mutate::extract(args),
         Command::Split(args) => mutate::split(args),
         Command::DetectForms(args) => advanced::detect_forms(args),
+        Command::MakeSearchable(args) => mutate::make_searchable(args),
         Command::Sign(args) => advanced::sign(args),
         Command::Verify(args) => advanced::verify(args),
         Command::Print(args) => advanced::print(args),

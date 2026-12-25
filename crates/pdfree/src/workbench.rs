@@ -27,6 +27,7 @@ const ACTIONS: &[(&str, &str, &str, &str)] = &[
     ("Close document", "close-document", "Ctrl+W", "File"),
     ("Undo", "undo", "Ctrl+Z", "Edit"),
     ("Redo", "redo", "Ctrl+Y", "Edit"),
+    ("Highlight", "toggle-highlight", "", ""),
     ("Highlight selection", "annotate-highlight", "", "Edit"),
     ("Add note", "annotate-note", "", "Edit"),
     ("Notes and highlights", "annotation-list", "", "Edit"),
@@ -35,6 +36,7 @@ const ACTIONS: &[(&str, &str, &str, &str)] = &[
     ("Find in document", "find", "Ctrl+F", "Go to"),
     ("Go to page", "page-picker", "", "Go to"),
     ("Read page text", "read-page-text", "", "Go to"),
+    ("Make searchable copy", "make-searchable", "", ""),
     ("Pages", "thumbnails", "", "Go to"),
     ("Bookmarks", "bookmarks", "", "Go to"),
     ("Zoom in", "zoom-in", "Ctrl++", "View"),
@@ -143,7 +145,9 @@ impl State {
             "close-document" if self.document.path.is_some() => "",
             _ if !ui.get_ready() => "Open a PDF first",
             "page-tools" if !ui.get_can_assemble() => "Page editing not permitted",
-            "annotate-note" | "annotate-highlight" if !ui.get_can_annotate() => {
+            "annotate-note" | "annotate-highlight" | "toggle-highlight"
+                if !ui.get_can_annotate() =>
+            {
                 "Annotations not permitted"
             }
             "annotate-highlight"
@@ -151,6 +155,7 @@ impl State {
             {
                 "Select text on one page"
             }
+            "make-searchable" if !ui.get_can_copy() => "Copying is not permitted",
             "undo" if !ui.get_can_undo() => "Nothing to undo",
             "redo" if !ui.get_can_redo() => "Nothing to redo",
             _ => "",
@@ -163,6 +168,11 @@ impl State {
                 if ui.get_ready() && !self.workbench_blocked(ui) {
                     self.show_page_text(ui, (ui.get_current_page_number() - 1).max(0) as usize);
                     ui.invoke_focus_page_text();
+                }
+            }
+            "make-searchable" => {
+                if ui.get_ready() && !self.workbench_blocked(ui) {
+                    self.make_searchable_copy(ui);
                 }
             }
             "page-text-previous" | "page-text-next" => {
@@ -192,6 +202,7 @@ impl State {
                     ui.set_deck_query("".into());
                     self.update_deck(ui, "");
                     ui.set_deck_visible(true);
+                    ui.set_deck_focus_pending(true);
                     ui.invoke_focus_deck();
                 } else {
                     ui.set_deck_from_toolbar(false);
@@ -633,6 +644,94 @@ impl State {
             }
         }
         ui.set_map_ticks(ModelRc::new(VecModel::from(ticks)));
+    }
+
+    fn make_searchable_copy(&mut self, ui: &AppWindow) {
+        let Some(path) = self.document.path.clone() else {
+            ui.set_file_message("Open a PDF first.".into());
+            return;
+        };
+        let stem = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("document");
+        let output = path.with_file_name(format!("{stem}-searchable.pdf"));
+        if output.exists() {
+            ui.set_file_message(
+                format!(
+                    "{} already exists. Choose another name or move that file.",
+                    output.display()
+                )
+                .into(),
+            );
+            return;
+        }
+        if !ui.get_can_copy() {
+            ui.set_file_message("Copying is not permitted.".into());
+            return;
+        }
+        if self.searchable_rx.is_some() || ui.get_file_busy() {
+            ui.set_file_message("A file operation is already running. Try again.".into());
+            return;
+        }
+        let language =
+            crate::i18n::ocr_language(crate::i18n::locale_for_index(ui.get_form_locale()));
+        self.engine.set_ocr_language(language);
+        ui.set_file_busy(true);
+        ui.set_file_message("Recognizing sparse pages…".into());
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker_cancel = cancel.clone();
+        let worker_path = path.clone();
+        let worker_output = output.clone();
+        let language = language.to_string();
+        std::thread::spawn(move || {
+            let result = pdfree_automation::write_searchable_copy_with_cancel(
+                &worker_path,
+                &worker_output,
+                &language,
+                None,
+                &worker_cancel,
+            )
+            .map(|pages| (worker_output, pages));
+            let _ = tx.send(result);
+        });
+        self.searchable_cancel = Some(cancel);
+        self.searchable_rx = Some(rx);
+    }
+
+    pub(super) fn finish_searchable_copy(&mut self, ui: &AppWindow) {
+        let Some(rx) = self.searchable_rx.as_ref() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Ok((output, pages))) => {
+                self.searchable_rx = None;
+                self.searchable_cancel = None;
+                ui.set_file_busy(false);
+                ui.set_file_message(
+                    format!(
+                        "Wrote {} with a searchable text layer on {pages} page{}.",
+                        output.display(),
+                        if pages == 1 { "" } else { "s" }
+                    )
+                    .into(),
+                );
+            }
+            Ok(Err(error)) => {
+                self.searchable_rx = None;
+                self.searchable_cancel = None;
+                ui.set_file_busy(false);
+                ui.set_file_message(error.into());
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.searchable_rx = None;
+                self.searchable_cancel = None;
+                ui.set_file_busy(false);
+                ui.set_file_message("Searchable copy failed.".into());
+            }
+        }
     }
 
     pub fn zoom_at(&mut self, ui: &AppWindow, zoom_in: bool, x: f32, y: f32) {

@@ -72,12 +72,12 @@ fn ocr_runtime(language: &str) -> Result<OcrRuntime> {
 }
 
 #[derive(Clone, Debug)]
-struct Word {
-    text: String,
-    rect: TextRect,
+pub(crate) struct Word {
+    pub text: String,
+    pub rect: TextRect,
     confidence: f32,
 }
-struct PageInput {
+pub(crate) struct PageInput {
     page: usize,
     width: u32,
     height: u32,
@@ -483,7 +483,7 @@ impl DetectionRun {
         Ok(true)
     }
 }
-fn snapshot(doc: &PdfDocument, page: usize, name_prefix: String) -> Result<PageInput> {
+pub(crate) fn snapshot(doc: &PdfDocument, page: usize, name_prefix: String) -> Result<PageInput> {
     let native = doc.load_page(page as i32).map_err(err)?;
     let bounds = native.bounds().map_err(err)?;
     let scale = (crate::constants::OCR_SOURCE_DPI / crate::constants::PDF_STANDARD_DPI)
@@ -885,7 +885,7 @@ fn ocr_scratch_directories_are_private_at_creation() {
     assert_eq!(mode & 0o077, 0);
 }
 
-fn ocr(
+pub(crate) fn ocr(
     input: &PageInput,
     factor: u32,
     psm: &str,

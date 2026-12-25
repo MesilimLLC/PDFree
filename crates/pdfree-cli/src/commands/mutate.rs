@@ -1,7 +1,9 @@
 //! Commands that write files. Output rules are checked before the document is
 //! opened, so a rejected command has no effect.
 
-use crate::cli::{EditArgs, ExtractArgs, RenameArgs, RenderArgs, SaveAsArgs, SplitArgs};
+use crate::cli::{
+    EditArgs, ExtractArgs, MakeSearchableArgs, RenameArgs, RenderArgs, SaveAsArgs, SplitArgs,
+};
 use crate::input::{Source, absolute, load_ops, select_pages};
 use crate::reporting::{Done, Failure, Outcome, respond};
 use pdfree_automation::{AutoError, MutationResult, OutputResult, validate_new_output};
@@ -98,6 +100,29 @@ fn edited_but_not_saved(
         result: Some(serde_json::json!({ "partial": mutation })),
         diagnostics,
     }
+}
+
+pub fn make_searchable(args: MakeSearchableArgs) -> Outcome {
+    respond("make-searchable", Some(&args.common.source.input), || {
+        pdfree_automation::validate_ocr_language(&args.language)?;
+        let source = Source::try_from(&args.common)?;
+        let output = new_output(&args.output, "pdf")?;
+        let pages = pdfree_automation::write_searchable_copy_with_cancel(
+            source.path(),
+            &output,
+            &args.language,
+            source.password(),
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .map_err(AutoError::engine)?;
+        Ok(Done {
+            output: Some(output.clone()),
+            result: serde_json::json!({
+                "pages_with_text_layer": pages,
+                "language": args.language,
+            }),
+        })
+    })
 }
 
 pub fn save_as(args: SaveAsArgs) -> Outcome {

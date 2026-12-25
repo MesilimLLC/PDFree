@@ -257,6 +257,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Restore remembered sidebar layout and colour scheme before first show.
     let saved_settings = std::rc::Rc::new(std::cell::RefCell::new(settings::load()));
     settings::apply(&ui, &saved_settings.borrow());
+    state
+        .borrow()
+        .engine
+        .set_ocr_language(crate::i18n::ocr_language(crate::i18n::locale_for_index(
+            ui.get_form_locale(),
+        )));
     let settings_saved_at = std::rc::Rc::new(std::cell::RefCell::new(std::time::Instant::now()));
     let notifier_trace = trace.clone();
     let notifier = ui.window().set_rendering_notifier(move |state, _| {
@@ -550,6 +556,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let form_focus_left_state = state.clone();
     ui.on_form_focus_left(move || {
         form_focus_left_state.borrow_mut().form_focus_left();
+    });
+    let form_draft_state = state.clone();
+    let form_draft_ui = ui.as_weak();
+    ui.on_form_draft_preview(move || {
+        if let Some(ui) = form_draft_ui.upgrade() {
+            form_draft_state.borrow().form_draft_preview(&ui);
+        }
     });
     let form_state = state.clone();
     let form_ui = ui.as_weak();

@@ -8,12 +8,14 @@ mod digital_signatures;
 mod editing;
 mod files;
 mod forms;
+mod ocr_text;
 mod signature_cert;
 mod visual_signatures;
 pub use digital_signatures::{
     SecretPassword, SignatureDetails, SignatureIntegrity, SigningDetails, SigningRequest,
     verify_signature,
 };
+pub use ocr_text::{write_searchable_copy, write_searchable_copy_with_cancel};
 pub use signature_cert::CertificateInfo;
 mod navigation;
 mod page_raster;
@@ -462,6 +464,8 @@ struct Shared {
     active: AtomicBool,
     generation: AtomicU64,
     search: AtomicU64,
+    ocr_language: Mutex<String>,
+    ocr_cancel: AtomicBool,
     stopping: AtomicBool,
     file_busy: AtomicBool,
     event_wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
@@ -536,6 +540,7 @@ impl Engine {
     /// Asks the coordinator to stop without waiting for it to exit.
     pub fn request_shutdown(&self) {
         self.shared.stopping.store(true, Ordering::Release);
+        self.shared.ocr_cancel.store(true, Ordering::Release);
         let _ = self.wake.try_send(());
     }
 
@@ -558,6 +563,8 @@ impl Engine {
             active: AtomicBool::new(false),
             generation: AtomicU64::new(0),
             search: AtomicU64::new(0),
+            ocr_language: Mutex::new("eng".into()),
+            ocr_cancel: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
             file_busy: AtomicBool::new(false),
             event_wake: Mutex::new(None),
@@ -608,6 +615,7 @@ impl Engine {
     ) {
         let mut desired = self.shared.desired.lock().unwrap();
         self.shared.active.store(false, Ordering::Release);
+        self.shared.ocr_cancel.store(true, Ordering::Release);
         self.shared.document.store(document, Ordering::Release);
         self.shared.generation.store(generation, Ordering::Release);
         if path.is_some() {
@@ -691,6 +699,17 @@ impl Engine {
     /// Request a single page for the text reader without replacing the resident selection batch.
     pub fn reading_text(&self, document: u64, page: usize) {
         self.shared.desired.lock().unwrap().reading_text = Some((document, page));
+        let _ = self.wake.try_send(());
+    }
+
+    /// OCR language for sparse-page search, selection, and copy: "eng" or "spa".
+    pub fn set_ocr_language(&self, language: &str) {
+        let language = if language == "spa" { "spa" } else { "eng" };
+        *self
+            .shared
+            .ocr_language
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = language.into();
         let _ = self.wake.try_send(());
     }
 
@@ -991,6 +1010,7 @@ impl Engine {
             query.clear();
         }
         self.shared.search.store(search, Ordering::Release);
+        self.shared.ocr_cancel.store(true, Ordering::Release);
         self.shared.desired.lock().unwrap().search = Some((document, search, query));
         let _ = self.wake.try_send(());
     }
@@ -1055,6 +1075,8 @@ mod request_tests {
                 active: AtomicBool::new(true),
                 generation: AtomicU64::new(1),
                 search: AtomicU64::new(0),
+                ocr_language: Mutex::new("eng".into()),
+                ocr_cancel: AtomicBool::new(false),
                 stopping: AtomicBool::new(false),
                 file_busy: AtomicBool::new(false),
                 event_wake: Mutex::new(None),
