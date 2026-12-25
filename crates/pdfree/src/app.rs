@@ -283,10 +283,19 @@ impl State {
             return;
         }
         if let Some((page, x, y)) = self.viewport.reader_position(x, y, false) {
+            // Links stay clickable after they are highlighted. A plain click
+            // that hits neither a link nor a highlight clears the nearest-glyph
+            // selection that pointer-up created, so a margin click cannot arm
+            // the highlight bar.
+            if self.activate_link(ui, page, x, y) {
+                return;
+            }
             if self.open_highlight_at(ui, page, x, y) {
                 return;
             }
-            self.activate_link(ui, page, x, y);
+            self.tools.clear_selection(ui);
+            self.tools
+                .overlays(ui, &self.viewport.layout, self.viewport.zoom);
         }
     }
 

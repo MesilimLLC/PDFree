@@ -13363,3 +13363,202 @@ fn commands_search_for_highlight_prefers_the_highlight_tool() {
     assert_eq!(first.label, "Highlight");
     assert!(first.available);
 }
+
+#[test]
+#[serial]
+fn clicking_a_highlighted_link_follows_the_link() {
+    let dir = std::env::temp_dir().join(format!(
+        "pdfree-highlight-link-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("navigation.pdf");
+    std::fs::copy(fixture("navigation.pdf"), &path).unwrap();
+    let (ui, state) = settings_harness(1180., 850.);
+    state.borrow_mut().open(&ui, path);
+    wait(&mut state.borrow_mut(), &ui, |state, ui| {
+        ui.get_ready()
+            && ui.get_can_annotate()
+            && state.navigation.test_links(0).is_some()
+            && state.tools.test_text(0).is_some()
+    });
+    let internal = state
+        .borrow()
+        .navigation
+        .test_links(0)
+        .unwrap()
+        .into_iter()
+        .find(|link| {
+            matches!(
+                link.destination,
+                viewer_core::LinkDestination::Internal { page: 1, .. }
+            )
+        })
+        .unwrap();
+    state.borrow_mut().submit_edit(
+        &ui,
+        pdf_engine::EditCommand::Add(viewer_core::Annotation::Highlight {
+            page: 0,
+            rects: vec![internal.bounds],
+            rgb: [1.0, 0.85, 0.0],
+            opacity: 0.4,
+        }),
+    );
+    wait_annotations(&state, &ui, 1);
+    wait(&mut state.borrow_mut(), &ui, |state, ui| {
+        ui.get_ready() && state.navigation.test_links(0).is_some()
+    });
+    let page = state.borrow().viewport.layout.pages[0];
+    let scale = state.borrow().viewport.zoom * 96. / 72.;
+    let cx = page.x + (internal.bounds.left + internal.bounds.right) / 2. * scale;
+    let cy = page.y + (internal.bounds.top + internal.bounds.bottom) / 2. * scale;
+    state.borrow_mut().reader_click(&ui, cx, cy);
+    assert_eq!(
+        ui.get_page_entry(),
+        "2",
+        "a highlighted link must still navigate"
+    );
+    assert!(
+        !ui.get_highlight_visible(),
+        "following a highlighted link must leave the highlight dialog closed"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[serial]
+fn highlight_bar_stays_inside_the_visible_viewport() {
+    let (ui, state) = settings_harness(900., 700.);
+    state.borrow_mut().open(&ui, fixture("text.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |state, ui| {
+        ui.get_ready() && state.tools.test_text(0).is_some()
+    });
+    for _ in 0..6 {
+        ui.invoke_action("zoom-in".into());
+        wait(&mut state.borrow_mut(), &ui, |state, ui| {
+            ui.get_ready() && state.tools.test_text(0).is_some()
+        });
+    }
+    assert!(
+        ui.get_document_width() > ui.get_view_width(),
+        "the zoomed page must be wider than the viewport"
+    );
+    ui.invoke_action("select-all".into());
+    wait(&mut state.borrow_mut(), &ui, |_, ui| {
+        !ui.get_selection_text().is_empty() && ui.get_highlight_bar_visible()
+    });
+    let vis_left = (-ui.get_scroll_x()).max(0.);
+    let vis_top = (-ui.get_scroll_y()).max(0.);
+    let vis_right = vis_left + ui.get_view_width();
+    let vis_bottom = vis_top + ui.get_view_height();
+    assert!(ui.get_highlight_bar_x() >= vis_left - 0.5);
+    assert!(ui.get_highlight_bar_x() + 134. <= vis_right + 0.5);
+    assert!(ui.get_highlight_bar_y() >= vis_top - 0.5);
+    assert!(ui.get_highlight_bar_y() + 38. <= vis_bottom + 0.5);
+
+    let max_scroll = (ui.get_document_width() - ui.get_view_width()).max(0.);
+    ui.set_scroll_x(-max_scroll);
+    ui.invoke_action("select-all".into());
+    wait(&mut state.borrow_mut(), &ui, |_, ui| {
+        ui.get_highlight_bar_visible()
+    });
+    let vis_left = (-ui.get_scroll_x()).max(0.);
+    let vis_right = vis_left + ui.get_view_width();
+    assert!(ui.get_highlight_bar_x() >= vis_left - 0.5);
+    assert!(ui.get_highlight_bar_x() + 134. <= vis_right + 0.5);
+}
+
+#[test]
+#[serial]
+fn clicking_a_blank_margin_does_not_arm_the_highlight_bar() {
+    let (ui, state) = settings_harness(1180., 850.);
+    state.borrow_mut().open(&ui, fixture("text.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |state, ui| {
+        ui.get_ready() && state.tools.test_text(0).is_some()
+    });
+    let page = state.borrow().viewport.layout.pages[0];
+    let x = page.x + 8.;
+    let y = page.y + 8.;
+    state.borrow_mut().reader_pointer(&ui, x, y, 0);
+    state.borrow_mut().reader_pointer(&ui, x, y, 2);
+    state.borrow_mut().reader_click(&ui, x, y);
+    assert!(
+        ui.get_selection_text().is_empty(),
+        "a plain click must not keep a nearest-glyph selection"
+    );
+    assert!(
+        !ui.get_highlight_bar_visible(),
+        "a plain click must not show the highlight colors"
+    );
+
+    let text = state.borrow().tools.test_text(0).unwrap();
+    let glyphs: Vec<_> = text
+        .glyphs
+        .iter()
+        .filter(|g| !g.ch.is_whitespace())
+        .take(4)
+        .collect();
+    let scale = state.borrow().viewport.zoom * 96.0 / 72.0;
+    let (x0, y0) = (
+        page.x + glyphs[0].bounds.left * scale,
+        page.y + (glyphs[0].bounds.top + glyphs[0].bounds.bottom) / 2.0 * scale,
+    );
+    let (x1, y1) = (
+        page.x + glyphs[3].bounds.right * scale,
+        page.y + (glyphs[3].bounds.top + glyphs[3].bounds.bottom) / 2.0 * scale,
+    );
+    state.borrow_mut().reader_pointer(&ui, x0, y0, 0);
+    state.borrow_mut().reader_pointer(&ui, x1, y1, 2);
+    assert!(!ui.get_selection_text().is_empty());
+    assert!(ui.get_highlight_bar_visible());
+}
+
+#[test]
+#[serial]
+fn highlight_clears_armed_note_placement() {
+    let (ui, state) = settings_harness(1180., 850.);
+    state.borrow_mut().open(&ui, fixture("text.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |state, ui| {
+        ui.get_ready() && ui.get_can_annotate() && state.tools.test_text(0).is_some()
+    });
+    ui.invoke_action("annotate-note".into());
+    assert!(ui.get_note_placement());
+    ui.invoke_action("toggle-highlight".into());
+    assert!(
+        !ui.get_note_placement(),
+        "choosing Highlight must leave note placement"
+    );
+    assert_eq!(
+        ui.get_file_message(),
+        "Select text on a page, then choose Highlight."
+    );
+
+    let page = state.borrow().viewport.layout.pages[0];
+    let text = state.borrow().tools.test_text(0).unwrap();
+    let glyphs: Vec<_> = text
+        .glyphs
+        .iter()
+        .filter(|g| !g.ch.is_whitespace())
+        .take(4)
+        .collect();
+    let scale = state.borrow().viewport.zoom * 96.0 / 72.0;
+    let (x0, y0) = (
+        page.x + glyphs[0].bounds.left * scale,
+        page.y + (glyphs[0].bounds.top + glyphs[0].bounds.bottom) / 2.0 * scale,
+    );
+    let (x1, y1) = (
+        page.x + glyphs[3].bounds.right * scale,
+        page.y + (glyphs[3].bounds.top + glyphs[3].bounds.bottom) / 2.0 * scale,
+    );
+    state.borrow_mut().reader_pointer(&ui, x0, y0, 0);
+    state.borrow_mut().reader_pointer(&ui, x1, y1, 2);
+    assert!(
+        !ui.get_selection_text().is_empty(),
+        "after Highlight, dragging must select text"
+    );
+    assert!(!ui.get_note_visible());
+}

@@ -447,13 +447,23 @@ impl ReaderTools {
             ui.set_highlight_bar_visible(false);
             return;
         };
+        // Overlay coordinates are document pixels. The viewport clips that
+        // surface, so keep the bar inside the visible region rather than the
+        // full document.
+        let vis_left = (-ui.get_scroll_x()).max(0.);
+        let vis_top = (-ui.get_scroll_y()).max(0.);
+        let vis_right = (vis_left + ui.get_view_width().max(1.)).min(ui.get_document_width());
+        let vis_bottom = (vis_top + ui.get_view_height().max(1.)).min(ui.get_document_height());
         let mut x = last.x + last.w + 8.;
-        if x + BAR_W > ui.get_document_width() {
-            x = (last.x - BAR_W - 8.).max(0.);
+        if x + BAR_W > vis_right {
+            x = last.x - BAR_W - 8.;
         }
-        let y = (last.y + (last.h - BAR_H) / 2.)
-            .max(0.)
-            .min((ui.get_document_height() - BAR_H).max(0.));
+        let min_x = vis_left;
+        let max_x = (vis_right - BAR_W).max(min_x);
+        x = x.clamp(min_x, max_x);
+        let min_y = vis_top;
+        let max_y = (vis_bottom - BAR_H).max(min_y);
+        let y = (last.y + (last.h - BAR_H) / 2.).clamp(min_y, max_y);
         ui.set_highlight_bar_x(x);
         ui.set_highlight_bar_y(y);
         ui.set_highlight_bar_visible(true);

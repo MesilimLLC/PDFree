@@ -736,6 +736,8 @@ impl State {
                 ui.invoke_focus_document();
             }
             "toggle-highlight" | "annotate-highlight" if ui.get_can_annotate() => {
+                ui.set_note_placement(false);
+                ui.set_note_anchor_visible(false);
                 if !self.apply_selected_highlight(ui) {
                     ui.set_file_message("Select text on a page, then choose Highlight.".into());
                 }
