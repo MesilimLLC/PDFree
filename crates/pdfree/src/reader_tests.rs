@@ -12724,18 +12724,13 @@ fn undo_to_a_clean_revision_clears_the_save_banner() {
     state.borrow_mut().reader_pointer(&ui, x1, y1, 2);
     wait_annotations(&state, &ui, 1);
     assert!(ui.get_dirty_document());
-    assert!(
-        ui.get_file_message().contains("Ctrl+S"),
-        "a highlight must ask the reader to save: {}",
-        ui.get_file_message()
-    );
     edit_action(&state, &ui, "undo");
     wait_annotations(&state, &ui, 0);
     assert!(!ui.get_dirty_document());
     assert_eq!(
         ui.get_file_message(),
         "",
-        "undoing the last edit must clear the save banner"
+        "undoing the last edit must leave no leftover save reminder"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

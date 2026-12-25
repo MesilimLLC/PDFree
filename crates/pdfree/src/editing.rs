@@ -1065,15 +1065,20 @@ impl State {
                     self.page_tool_notice(ui, message, false);
                 } else {
                     self.editor.page_tool_summary = None;
-                    let message = if *dirty {
-                        "Change applied. Ctrl+S to save."
-                    } else {
-                        ""
-                    };
                     if ui.get_page_tools_visible() {
-                        self.page_tool_notice(ui, message, false);
-                    } else {
-                        ui.set_file_message(message.into());
+                        self.page_tool_notice(
+                            ui,
+                            if *dirty {
+                                "Change applied. Ctrl+S to save."
+                            } else {
+                                ""
+                            },
+                            false,
+                        );
+                    } else if matches!(ui.get_file_message().as_str(), "Applying change…" | "")
+                        || ui.get_file_message().contains("Ctrl+S")
+                    {
+                        ui.set_file_message("".into());
                     }
                 }
                 self.viewport.generation = self.viewport.generation.max(*generation);

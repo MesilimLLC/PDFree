@@ -2137,7 +2137,7 @@ export component AppWindow inherits Window {
                         }
                     }
                     open-btn := ToolButton { accessible-id: "pdfree.toolbar.open"; text: "Open"; icon: Icons.open; compact: root.caption-compact; accessible-label: "Open PDF"; enabled: !root.file-busy && !root.rename-active; clicked => { root.action("open"); } }
-                    Text { visible: root.dirty-document; text: root.caption-compact ? "Unsaved" : "Unsaved changes"; color: Theme.warning; vertical-alignment: center; font-size: Theme.font-s; }
+                    Text { visible: root.dirty-document; text: root.caption-compact ? "Unsaved" : "Unsaved · Ctrl+S"; color: Theme.warning; vertical-alignment: center; font-size: Theme.font-s; }
                     save-btn := ToolButton { accessible-id: "pdfree.toolbar.save"; text: root.file-busy ? "Saving…" : "Save"; icon: Icons.save; compact: root.caption-compact; accessible-label: "Save"; enabled: root.ready && !root.file-busy && !root.rename-active; clicked => { root.action("save"); } }
                     save-as-btn := ToolButton { accessible-id: "pdfree.toolbar.save_as"; text: "Save as…"; icon: Icons.save-as; compact: root.caption-compact; accessible-label: "Save as"; enabled: root.ready && !root.file-busy && !root.rename-active; clicked => { root.action("save-as"); } }
                     settings-btn := ToolButton { accessible-id: "pdfree.toolbar.settings"; text: "Settings"; icon: Icons.settings; compact: root.caption-compact; hint: "Settings"; hover-hint(value) => { root.tool-hint = value; } checkable: true; checked: root.settings-visible; accessible-label: "Settings"; enabled: !root.file-busy && !root.rename-active; clicked => { if !root.settings-visible { root.settings-return-gear = true; } root.settings-requested(0); } }
@@ -2183,12 +2183,6 @@ export component AppWindow inherits Window {
                 }
             }
             Rectangle { visible: root.ready; height: 1px; background: Theme.border; }
-            Rectangle {
-                visible: root.rename-active || root.file-message != "";
-                height: self.visible ? clamp(file-notice.preferred-height + 12px, 30px, 80px) : 0px;
-                background: Theme.warning-background;
-                file-notice := Text { x: 16px; width: parent.width - 32px; height: 100%; text: root.file-message != "" ? root.file-message : "Enter to save and rename • Esc to cancel"; color: Theme.warning; wrap: word-wrap; overflow: elide; vertical-alignment: center; font-size: Theme.font-s; }
-            }
             HorizontalLayout {
                 spacing: 0px;
                 vertical-stretch: 1;
@@ -3555,7 +3549,7 @@ export component AppWindow inherits Window {
                     page-count-text := ToolButton { accessible-id: "pdfree.navigation.page_count"; text: root.ready ? "Page \{root.current-page-number} of \{root.page-count}" : "No document"; font-size: Theme.font-s; accessible-label: "Choose page"; hint: "Choose page"; hover-hint(value) => { root.tool-hint = value; } enabled: root.ready; clicked => { root.show-page-picker(); } }
                     next-page-btn := ToolButton { accessible-id: "pdfree.navigation.next_page"; width: 30px; icon: Icons.chevron-right; compact: true; accessible-label: "Next page"; enabled: root.ready; clicked => { root.action("next"); } }
                     Rectangle { width: 1px; background: Theme.border; }
-                    Text { text: map-rail.scrub-page > 0 ? "Go to page " + map-rail.scrub-page : map-rail.hovering ? "Blue: Find matches · Amber: notes and highlights on checked pages" : root.tool-hint != "" ? root.tool-hint : root.render-message != "" ? root.render-message : root.search-visible && small-search.small && root.search-status != "" ? root.search-status : ""; color: Theme.text-secondary; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; min-width: 0px; overflow: elide; }
+                    Text { text: root.rename-active ? "Enter to save and rename • Esc to cancel" : root.file-message != "" ? root.file-message : map-rail.scrub-page > 0 ? "Go to page " + map-rail.scrub-page : map-rail.hovering ? "Blue: Find matches · Amber: notes and highlights on checked pages" : root.tool-hint != "" ? root.tool-hint : root.render-message != "" ? root.render-message : root.search-visible && small-search.small && root.search-status != "" ? root.search-status : ""; color: root.rename-active || root.file-message != "" ? Theme.warning : Theme.text-secondary; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; min-width: 0px; overflow: elide; accessible-role: AccessibleRole.text; accessible-live-region: AccessibleLiveness.polite; }
                     // Compact zoom and view controls live in the status bar.
                     Rectangle { width: 1px; background: Theme.border; }
                     zoom-out-btn := ToolButton { accessible-id: "pdfree.view.zoom_out"; width: 30px; icon: Icons.zoom-out; compact: true; accessible-label: "Zoom out"; enabled: root.ready; clicked => { root.action("zoom-out"); } }
