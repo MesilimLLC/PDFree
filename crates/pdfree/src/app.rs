@@ -577,11 +577,11 @@ impl State {
         self.form_search_tick(ui);
         self.form_blur(ui);
         if ui.get_ready() && !self.viewport.layout.pages.is_empty() {
-            let page = self
+            let page = *self
                 .viewport
                 .layout
-                .page_at(-ui.get_scroll_y() + 30.0)
-                .min(self.viewport.sizes.len().saturating_sub(1));
+                .visible_pages(self.current_view(ui))
+                .start();
             if self.viewport.current_page != page {
                 self.viewport.current_page = page;
                 ui.set_current_page_number((page + 1) as i32);

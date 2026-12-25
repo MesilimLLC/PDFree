@@ -465,6 +465,7 @@ struct Shared {
     generation: AtomicU64,
     search: AtomicU64,
     ocr_language: Mutex<String>,
+    ocr_cancel: AtomicBool,
     stopping: AtomicBool,
     file_busy: AtomicBool,
     event_wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
@@ -539,6 +540,7 @@ impl Engine {
     /// Asks the coordinator to stop without waiting for it to exit.
     pub fn request_shutdown(&self) {
         self.shared.stopping.store(true, Ordering::Release);
+        self.shared.ocr_cancel.store(true, Ordering::Release);
         let _ = self.wake.try_send(());
     }
 
@@ -562,6 +564,7 @@ impl Engine {
             generation: AtomicU64::new(0),
             search: AtomicU64::new(0),
             ocr_language: Mutex::new("eng".into()),
+            ocr_cancel: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
             file_busy: AtomicBool::new(false),
             event_wake: Mutex::new(None),
@@ -612,6 +615,7 @@ impl Engine {
     ) {
         let mut desired = self.shared.desired.lock().unwrap();
         self.shared.active.store(false, Ordering::Release);
+        self.shared.ocr_cancel.store(true, Ordering::Release);
         self.shared.document.store(document, Ordering::Release);
         self.shared.generation.store(generation, Ordering::Release);
         if path.is_some() {
@@ -1006,6 +1010,7 @@ impl Engine {
             query.clear();
         }
         self.shared.search.store(search, Ordering::Release);
+        self.shared.ocr_cancel.store(true, Ordering::Release);
         self.shared.desired.lock().unwrap().search = Some((document, search, query));
         let _ = self.wake.try_send(());
     }
@@ -1071,6 +1076,7 @@ mod request_tests {
                 generation: AtomicU64::new(1),
                 search: AtomicU64::new(0),
                 ocr_language: Mutex::new("eng".into()),
+                ocr_cancel: AtomicBool::new(false),
                 stopping: AtomicBool::new(false),
                 file_busy: AtomicBool::new(false),
                 event_wake: Mutex::new(None),

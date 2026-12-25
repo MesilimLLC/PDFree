@@ -2,10 +2,7 @@ use crate::{Event, Shared};
 use mupdf::{Document, Quad, TextPageFlags, pdf::PdfDocument, text_page::SearchHitResponse};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, atomic::Ordering},
 };
 use viewer_core::{PageText, PixelTile, SearchHit, TextGlyph, TextRect, TileKey};
 
@@ -107,7 +104,10 @@ impl Reader {
                 });
             }
             let result = if can_copy {
-                page_text(self, doc, page, shared)
+                match page_text(self, doc, page, shared) {
+                    Ok(text) => Ok(text),
+                    Err(_) => extract(doc, page).map_err(|error| error.to_string()),
+                }
             } else {
                 Ok(PageText::default())
             };
@@ -151,8 +151,25 @@ impl Reader {
                 .unwrap_or(true);
             if sparse {
                 match page_text(self, doc, page, shared) {
-                    Ok(text) => hits.extend(crate::ocr_text::search_page(page, &text, &query)),
-                    Err(_) => errors += 1,
+                    Ok(text) => {
+                        let remaining = crate::constants::MAX_HITS.saturating_sub(hits_so_far);
+                        hits.extend(
+                            crate::ocr_text::search_page(page, &text, &query)
+                                .into_iter()
+                                .take(remaining),
+                        );
+                    }
+                    Err(_) => {
+                        errors += 1;
+                        if let Ok(text) = native {
+                            let remaining = crate::constants::MAX_HITS.saturating_sub(hits_so_far);
+                            hits.extend(
+                                crate::ocr_text::search_page(page, &text, &query)
+                                    .into_iter()
+                                    .take(remaining),
+                            );
+                        }
+                    }
                 }
             } else {
                 let result = doc.load_page(page as i32).and_then(|p| {
@@ -250,14 +267,13 @@ fn page_text(
     if let Some(cached) = reader.ocr_cache.get(&page) {
         return Ok(crate::ocr_text::merge_text(native, (**cached).clone()));
     }
-    let cancel = AtomicBool::new(false);
-    match crate::ocr_text::recognize_page(doc, page, &language, &cancel) {
+    match crate::ocr_text::recognize_page(doc, page, &language, &_shared.ocr_cancel) {
         Ok(ocr) => {
             let ocr = Arc::new(ocr);
             reader.ocr_cache.insert(page, ocr.clone());
             Ok(crate::ocr_text::merge_text(native, (*ocr).clone()))
         }
-        Err(_) => Ok(native),
+        Err(error) => Err(error),
     }
 }
 

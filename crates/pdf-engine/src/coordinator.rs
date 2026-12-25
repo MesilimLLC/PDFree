@@ -675,6 +675,7 @@ pub(super) fn run(
                 };
                 match load() {
                     Ok((doc, info)) if shared.current(open.document, open.generation) => {
+                        shared.ocr_cancel.store(false, Ordering::Release);
                         can_copy = info.can_copy;
                         geometry = vec![None; info.pages];
                         geometry[0] = Some(info.first_page);
@@ -1790,6 +1791,7 @@ pub(super) fn run(
         if let Some((id, search, query)) = desired.search
             && id == document_id
         {
+            shared.ocr_cancel.store(false, Ordering::Release);
             reader.search(search, query);
         }
         if let Some(view) = desired.view

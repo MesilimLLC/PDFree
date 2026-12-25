@@ -5900,6 +5900,7 @@ impl State {
         }
         self.viewport.fit_width = true;
         self.viewport.last_view_width = ui.get_view_width();
+        ui.set_fit_page(false);
         if let Some(zoom) = self.viewport.compute_zoom(ui, "fit-width")
             && (zoom - self.viewport.zoom).abs() > 0.001
         {
@@ -5909,7 +5910,6 @@ impl State {
                 ui.get_view_width() / 2.0,
                 ui.get_view_height() / 2.0,
             );
-            ui.set_fit_page(false);
         }
     }
 
@@ -5942,6 +5942,25 @@ impl State {
         }
         if changed {
             ui.set_form_browser_rows(ModelRc::new(VecModel::from(rows)));
+            let mut visible = ui
+                .get_form_browser_visible_rows()
+                .iter()
+                .collect::<Vec<_>>();
+            let mut visible_changed = false;
+            for row in &mut visible {
+                if row.kind == 1
+                    && row.field == id.field
+                    && row.widget == id.widget
+                    && row.page == id.page as i32
+                {
+                    row.value = value.clone().into();
+                    row.blank = blank;
+                    visible_changed = true;
+                }
+            }
+            if visible_changed {
+                ui.set_form_browser_visible_rows(ModelRc::new(VecModel::from(visible)));
+            }
             update_browser_window(ui);
         }
     }

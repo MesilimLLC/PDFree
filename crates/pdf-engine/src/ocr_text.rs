@@ -22,9 +22,16 @@ fn page_has_image(doc: &PdfDocument, page: usize) -> bool {
     let Ok(page) = doc.find_page(page as i32) else {
         return false;
     };
-    let Ok(Some(resources)) = page.get_dict("Resources") else {
+    let Ok(Some(resources)) = page.get_dict_inheritable("Resources") else {
         return false;
     };
+    resources_have_image(&resources, 0)
+}
+
+fn resources_have_image(resources: &mupdf::pdf::PdfObject, depth: usize) -> bool {
+    if depth > 4 {
+        return false;
+    }
     let Ok(Some(xobjects)) = resources.get_dict("XObject") else {
         return false;
     };
@@ -32,13 +39,23 @@ fn page_has_image(doc: &PdfDocument, page: usize) -> bool {
         return false;
     };
     (0..len).any(|index| {
-        xobjects
-            .get_dict_val(index as i32)
+        let Some(object) = xobjects.get_dict_val(index as i32).ok().flatten() else {
+            return false;
+        };
+        let subtype = object
+            .get_dict("Subtype")
             .ok()
             .flatten()
-            .and_then(|object| object.get_dict("Subtype").ok().flatten())
-            .and_then(|subtype| subtype.as_name().ok())
-            .is_some_and(|subtype| subtype == b"Image")
+            .and_then(|subtype| subtype.as_name().ok());
+        match subtype.as_deref() {
+            Some(b"Image") => true,
+            Some(b"Form") => object
+                .get_dict("Resources")
+                .ok()
+                .flatten()
+                .is_some_and(|nested| resources_have_image(&nested, depth + 1)),
+            _ => false,
+        }
     })
 }
 
@@ -57,20 +74,49 @@ pub(crate) fn merge_text(native: PageText, ocr: PageText) -> PageText {
     if native.glyphs.is_empty() {
         return ocr;
     }
+    let native_glyphs = native.glyphs.clone();
     let mut merged = native;
-    let line = merged
-        .glyphs
-        .last()
-        .map(|glyph| glyph.line + 1)
-        .unwrap_or(0);
-    for mut glyph in ocr.glyphs {
-        if overlaps_native(&merged, glyph.bounds) {
+    for glyph in ocr.glyphs {
+        if overlaps_native_glyphs(&native_glyphs, glyph.bounds) {
             continue;
         }
-        glyph.line += line;
         merged.glyphs.push(glyph);
     }
+    order_glyphs(&mut merged);
     merged
+}
+
+pub(crate) fn ocr_additions(native: &PageText, ocr: PageText) -> PageText {
+    PageText {
+        glyphs: ocr
+            .glyphs
+            .into_iter()
+            .filter(|glyph| !overlaps_native(native, glyph.bounds))
+            .collect(),
+        truncated: ocr.truncated,
+    }
+}
+
+fn order_glyphs(text: &mut PageText) {
+    text.glyphs.sort_by(|left, right| {
+        left.bounds
+            .top
+            .total_cmp(&right.bounds.top)
+            .then(left.bounds.left.total_cmp(&right.bounds.left))
+    });
+    let mut line = 0usize;
+    let mut previous: Option<TextRect> = None;
+    for glyph in &mut text.glyphs {
+        if let Some(prev) = previous {
+            let same_line =
+                (glyph.bounds.top - prev.top).abs() < (prev.bottom - prev.top).max(1.0) * 0.6;
+            if !same_line {
+                line += 1;
+            }
+        }
+        glyph.line = line;
+        previous = Some(glyph.bounds);
+    }
 }
 
 pub(crate) fn search_page(page: usize, text: &PageText, query: &str) -> Vec<SearchHit> {
@@ -214,11 +260,11 @@ pub fn write_searchable_copy_with_cancel(
             continue;
         }
         let ocr = recognize_page(&doc, page, language, cancel)?;
-        let text = merge_text(native, ocr);
-        if text.glyphs.is_empty() {
+        let additions = ocr_additions(&native, ocr);
+        if additions.glyphs.is_empty() {
             continue;
         }
-        append_invisible_text(&mut doc, page, &text)?;
+        append_invisible_text(&mut doc, page, &additions)?;
         written += 1;
     }
     let staging = output.with_file_name(format!(
@@ -327,37 +373,50 @@ fn append_invisible_text(
         .dict_put("Resources", resources)
         .map_err(|error| error.to_string())?;
 
-    let mut content = String::from("q BT 3 Tr /PDFreeOCR 1 Tf\n");
-    let mut line = None;
-    let mut cursor = (0.0, 0.0);
-    for glyph in &text.glyphs {
-        if glyph.ch.is_control() {
+    let mut content = String::from("q BT 3 Tr\n");
+    let mut index = 0;
+    while index < text.glyphs.len() {
+        let glyph = &text.glyphs[index];
+        if glyph.ch.is_control() || glyph.ch.is_whitespace() {
+            index += 1;
             continue;
         }
-        let size = (glyph.bounds.bottom - glyph.bounds.top).clamp(4.0, 72.0);
-        let x = bounds.x0 + glyph.bounds.left;
-        let y = bounds.y1 - glyph.bounds.bottom;
-        if line != Some(glyph.line) {
-            content.push_str(&format!("{size:.2} Tf 1 0 0 1 {x:.2} {y:.2} Tm\n"));
-            line = Some(glyph.line);
-            cursor = (x, y);
-        } else if (x - cursor.0).abs() > 0.4 || (y - cursor.1).abs() > 0.4 {
-            content.push_str(&format!("1 0 0 1 {x:.2} {y:.2} Tm\n"));
-            cursor = (x, y);
+        let start = index;
+        let mut end = index + 1;
+        while end < text.glyphs.len()
+            && text.glyphs[end].line == glyph.line
+            && !text.glyphs[end].ch.is_whitespace()
+            && !text.glyphs[end].ch.is_control()
+        {
+            end += 1;
         }
-        content.push('(');
-        for ch in glyph.ch.to_string().chars() {
-            match ch {
-                '(' | ')' | '\\' => {
-                    content.push('\\');
-                    content.push(ch);
+        let first = &text.glyphs[start];
+        let size = (first.bounds.bottom - first.bounds.top).clamp(4.0, 72.0);
+        let x = bounds.x0 + first.bounds.left;
+        let y = bounds.y1 - first.bounds.bottom;
+        content.push_str(&format!(
+            "/PDFreeOCR {size:.2} Tf 1 0 0 1 {x:.2} {y:.2} Tm\n("
+        ));
+        for item in &text.glyphs[start..end] {
+            for ch in item.ch.to_string().chars() {
+                match ch {
+                    '(' | ')' | '\\' => {
+                        content.push('\\');
+                        content.push(ch);
+                    }
+                    c if c.is_ascii() => content.push(c),
+                    c => {
+                        if let Some(byte) = winansi(c) {
+                            content.push_str(&format!("\\{byte:03o}"));
+                        } else {
+                            content.push('?');
+                        }
+                    }
                 }
-                c if c.is_ascii() => content.push(c),
-                _ => content.push('?'),
             }
         }
         content.push_str(") Tj\n");
-        cursor.0 += glyph.bounds.right - glyph.bounds.left;
+        index = end;
     }
     content.push_str("ET Q\n");
     let stream = doc
@@ -439,11 +498,50 @@ fn page_resources(
 }
 
 fn overlaps_native(native: &PageText, bounds: TextRect) -> bool {
-    native.glyphs.iter().any(|glyph| {
+    overlaps_native_glyphs(&native.glyphs, bounds)
+}
+
+fn overlaps_native_glyphs(glyphs: &[TextGlyph], bounds: TextRect) -> bool {
+    glyphs.iter().any(|glyph| {
         let overlap_w = glyph.bounds.right.min(bounds.right) - glyph.bounds.left.max(bounds.left);
         let overlap_h = glyph.bounds.bottom.min(bounds.bottom) - glyph.bounds.top.max(bounds.top);
         overlap_w > 0.0 && overlap_h > 0.0
     })
+}
+
+fn winansi(ch: char) -> Option<u8> {
+    match ch {
+        ' '..='~' => Some(ch as u8),
+        '\u{00A0}'..='\u{00FF}' => Some(ch as u8),
+        '€' => Some(0x80),
+        '‚' => Some(0x82),
+        'ƒ' => Some(0x83),
+        '„' => Some(0x84),
+        '…' => Some(0x85),
+        '†' => Some(0x86),
+        '‡' => Some(0x87),
+        'ˆ' => Some(0x88),
+        '‰' => Some(0x89),
+        'Š' => Some(0x8A),
+        '‹' => Some(0x8B),
+        'Œ' => Some(0x8C),
+        'Ž' => Some(0x8E),
+        '‘' => Some(0x91),
+        '’' => Some(0x92),
+        '“' => Some(0x93),
+        '”' => Some(0x94),
+        '•' => Some(0x95),
+        '–' => Some(0x96),
+        '—' => Some(0x97),
+        '˜' => Some(0x98),
+        '™' => Some(0x99),
+        'š' => Some(0x9A),
+        '›' => Some(0x9B),
+        'œ' => Some(0x9C),
+        'ž' => Some(0x9E),
+        'Ÿ' => Some(0x9F),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -481,5 +579,35 @@ mod tests {
         assert_eq!(accented.len(), 1);
         assert_eq!(accented[0].rects.len(), 4);
         assert!((accented[0].rects[0].left - 0.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn merge_keeps_a_native_footer_after_the_ocr_body() {
+        let native = PageText {
+            glyphs: vec![TextGlyph {
+                ch: '1',
+                line: 0,
+                bounds: TextRect {
+                    left: 0.0,
+                    top: 20.0,
+                    right: 1.0,
+                    bottom: 21.0,
+                },
+            }],
+            truncated: false,
+        };
+        let ocr = PageText {
+            glyphs: "Body"
+                .chars()
+                .enumerate()
+                .map(|(index, ch)| glyph(ch, 0, index as f32))
+                .collect(),
+            truncated: false,
+        };
+        let merged = merge_text(native, ocr);
+        let text: String = merged.glyphs.iter().map(|glyph| glyph.ch).collect();
+        assert_eq!(text, "Body1");
+        assert_eq!(merged.glyphs.last().unwrap().ch, '1');
+        assert!(merged.glyphs[0].line < merged.glyphs.last().unwrap().line);
     }
 }
