@@ -628,7 +628,29 @@ fn snapshot(doc: &PdfDocument, page: usize, name_prefix: String) -> Result<PageI
             && r.right >= 0.95 * bounds.width()
             && r.bottom >= 0.95 * bounds.height()
     };
-    let scan_dominated = images.iter().any(covers_page);
+    // Some scanners and PDF optimizers store one scanned page as several
+    // image tiles, so no tile alone covers the page. Treat the page as a
+    // scan when substantial images together cover it the way one scan image
+    // would: most of the area, spanning the full page.
+    let mut tiled_area = 0f32;
+    let (mut span_left, mut span_top) = (f32::MAX, f32::MAX);
+    let (mut span_right, mut span_bottom) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
+    for r in &images {
+        let area = (r.right - r.left).max(0.) * (r.bottom - r.top).max(0.);
+        if area >= 0.20 * page_area {
+            tiled_area += area;
+            span_left = span_left.min(r.left);
+            span_top = span_top.min(r.top);
+            span_right = span_right.max(r.right);
+            span_bottom = span_bottom.max(r.bottom);
+        }
+    }
+    let tiled_scan = tiled_area >= 0.75 * page_area
+        && span_left <= 0.05 * bounds.width()
+        && span_top <= 0.05 * bounds.height()
+        && span_right >= 0.95 * bounds.width()
+        && span_bottom >= 0.95 * bounds.height();
+    let scan_dominated = images.iter().any(covers_page) || tiled_scan;
     let supplement_ocr = scan_dominated && words.len() <= 5 && native_chars <= 24;
     // A control-sized bitmap is exempt from the artwork block only when its
     // interior is mostly white. Hollow and checkmarked checkbox bitmaps are;

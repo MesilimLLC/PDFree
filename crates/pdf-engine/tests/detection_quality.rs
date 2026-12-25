@@ -2014,3 +2014,93 @@ fn scan_with_ocr_text_layer_keeps_its_checkbox() {
         "the scanned checkbox must survive its OCR text layer: {fields:#?}"
     );
 }
+
+/// Some scanners and PDF optimizers store one scanned page as several image
+/// tiles rather than a single page-covering image. No tile alone covers the
+/// page, so single-image scan detection misses the page and the text-ink
+/// mask erases scanned control strokes under OCR-layer words.
+#[test]
+fn tiled_scan_with_ocr_text_layer_keeps_its_checkbox() {
+    let (width, height) = (440., 620.);
+    let scale = 3.;
+    let (tile_w, tile_h) = ((width * scale) as i32, (height * scale / 2.) as i32);
+    // The scan ink: a hollow checkbox in the top half of the page, drawn
+    // straight into tile pixels. Box outline at PDF (60,488)-(72,500).
+    let mut top =
+        mupdf::Pixmap::new_with_w_h(&Colorspace::device_gray(), tile_w, tile_h, false).unwrap();
+    top.clear_with(255).unwrap();
+    // PDF y 488-500 is 120-132 pt below the visual page top: rows 360-396.
+    // Columns 180-216, stroke width 3 px like a 1 pt pen at this scale.
+    for col in 180..216 {
+        for row in [360, 361, 362, 393, 394, 395] {
+            top.set_pixel(col, row, mupdf::Pixel::gray(0)).unwrap();
+        }
+    }
+    for row in 360..396 {
+        for col in [180, 181, 182, 213, 214, 215] {
+            top.set_pixel(col, row, mupdf::Pixel::gray(0)).unwrap();
+        }
+    }
+    let mut bottom =
+        mupdf::Pixmap::new_with_w_h(&Colorspace::device_gray(), tile_w, tile_h, false).unwrap();
+    bottom.clear_with(255).unwrap();
+    let top_image = Image::from_pixmap(&top).unwrap();
+    let bottom_image = Image::from_pixmap(&bottom).unwrap();
+
+    let mut scan = PdfDocument::new();
+    scan.new_page((width, height)).unwrap();
+    let font = scan
+        .new_object_from_str("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+        .unwrap();
+    let font = scan.add_object(&font).unwrap();
+    let mut fonts = scan.new_dict().unwrap();
+    fonts.dict_put("F1", font).unwrap();
+    let top_image = scan.add_image(&top_image).unwrap();
+    let bottom_image = scan.add_image(&bottom_image).unwrap();
+    let mut xobjects = scan.new_dict().unwrap();
+    xobjects.dict_put("ScanTop", top_image).unwrap();
+    xobjects.dict_put("ScanBottom", bottom_image).unwrap();
+    let mut resources = scan.new_dict().unwrap();
+    resources.dict_put("Font", fonts).unwrap();
+    resources.dict_put("XObject", xobjects).unwrap();
+    let mut page = scan.find_page(0).unwrap();
+    page.dict_put("Resources", resources).unwrap();
+    drop(page);
+    // Two tiles reassemble the page. The invisible OCR text layer carries an
+    // alphanumeric token beside the box: its estimate overlaps the box's
+    // right edge enough for masking to erode the stroke, but little enough
+    // that word blocking does not apply.
+    let half = height / 2.;
+    let content = format!(
+        "q {width} 0 0 {half} 0 {half} cm /ScanTop Do Q \
+         q {width} 0 0 {half} 0 0 cm /ScanBottom Do Q \
+         BT /F1 10 Tf 3 Tr 71 {} Td (Off) Tj ET \
+         BT /F1 9 Tf 3 Tr 80 {} Td (Yes, keep me informed) Tj ET ",
+        height - 131.,
+        height - 129.
+    );
+    let stream = scan
+        .add_stream(
+            &Buffer::from_bytes(content.as_bytes()).unwrap(),
+            None,
+            false,
+        )
+        .unwrap();
+    let mut page = scan.find_page(0).unwrap();
+    page.dict_put("Contents", stream).unwrap();
+    drop(page);
+    let path = temp_pdf("scan-tiled-ocr-layer");
+    scan.save(path.to_str().unwrap()).unwrap();
+    drop(scan);
+
+    let fields = detect_page(&path, 0);
+    remove_temp_pdf(&path);
+    let boxes = fields
+        .iter()
+        .filter(|f| matches!(f.spec.kind, FieldKind::Checkbox))
+        .count();
+    assert_eq!(
+        boxes, 1,
+        "a tiled scan is still a scan: the checkbox must survive its OCR text layer: {fields:#?}"
+    );
+}
