@@ -732,9 +732,10 @@ fn snapshot(doc: &PdfDocument, page: usize, name_prefix: String) -> Result<PageI
                 if scan_dominated && scan_content.contains(index) {
                     return false;
                 }
-                // A duplicated scan strip is the same content as the kept
-                // copy. Blocking the repeat would suppress every control in
-                // that band, even though the kept copy is unblocked.
+                // A duplicated scan strip, or one image that reprints
+                // several kept strips, is the same content as the kept
+                // copies. Blocking that reprint would suppress every
+                // control in the reprinted region.
                 if scan_dominated {
                     let clamped = TextRect {
                         left: r.left.max(0.),
@@ -742,10 +743,7 @@ fn snapshot(doc: &PdfDocument, page: usize, name_prefix: String) -> Result<PageI
                         right: r.right.min(bounds.width()),
                         bottom: r.bottom.min(bounds.height()),
                     };
-                    if kept_scan_rects
-                        .iter()
-                        .any(|kept| nearly_same_rect(clamped, *kept))
-                    {
+                    if reprints_kept_scan(clamped, &kept_scan_rects) {
                         return false;
                     }
                 }
@@ -1073,6 +1071,23 @@ fn piece_area(r: TextRect) -> f32 {
 }
 fn nearly_same_rect(a: TextRect, b: TextRect) -> bool {
     overlap(a, b) >= 0.99 && overlap(b, a) >= 0.99
+}
+/// A redundant image is still scan content when it reprints one kept scan
+/// piece, or when kept pieces that sit inside it reconstruct the same
+/// rectangle. An overlay is covered by the scan without containing those
+/// pieces, so it stays blocked.
+fn reprints_kept_scan(piece: TextRect, kept: &[TextRect]) -> bool {
+    if kept.iter().any(|other| nearly_same_rect(piece, *other)) {
+        return true;
+    }
+    let contained = kept
+        .iter()
+        .copied()
+        .filter(|other| overlap(*other, piece) >= 0.99)
+        .collect::<Vec<_>>();
+    contained.len() >= 2
+        && piece_area(piece) > 0.
+        && union_area(&contained) >= 0.99 * piece_area(piece)
 }
 /// A piece is redundant when it contributes almost none of its own area.
 /// Unique coverage, including a thin strip, is kept; a duplicate or an
@@ -9282,5 +9297,43 @@ mod tests {
         ];
         let redundant = redundant_pieces(&tiles);
         assert_eq!(redundant, vec![false, false]);
+    }
+
+    #[test]
+    fn reprints_kept_scan_matches_a_duplicate_or_a_reassembled_band() {
+        let strip = TextRect {
+            left: 0.,
+            top: 420.,
+            right: 440.,
+            bottom: 450.,
+        };
+        let next = TextRect {
+            left: 0.,
+            top: 390.,
+            right: 440.,
+            bottom: 420.,
+        };
+        let combined = TextRect {
+            left: 0.,
+            top: 390.,
+            right: 440.,
+            bottom: 450.,
+        };
+        let watermark = TextRect {
+            left: 0.,
+            top: 400.,
+            right: 440.,
+            bottom: 430.,
+        };
+        let kept = [strip, next];
+        assert!(reprints_kept_scan(strip, &kept));
+        assert!(
+            reprints_kept_scan(combined, &kept),
+            "two kept strips redrawn as one image are still scan content"
+        );
+        assert!(
+            !reprints_kept_scan(watermark, &kept),
+            "an overlay covered by the scan is not a reprint of the kept pieces"
+        );
     }
 }
