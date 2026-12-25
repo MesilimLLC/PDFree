@@ -638,32 +638,53 @@ fn snapshot(doc: &PdfDocument, page: usize, name_prefix: String) -> Result<PageI
             || height >= 0.95 * bounds.height()
             || width * height >= 0.20 * page_area
     };
-    let clamped = images
+    // Clamping an off-page image can invert its rectangle; the empty
+    // intersection must be dropped or the union would measure coverage that
+    // does not exist.
+    let pieces = images
         .iter()
-        .map(|r| TextRect {
-            left: r.left.max(0.),
-            top: r.top.max(0.),
-            right: r.right.min(bounds.width()),
-            bottom: r.bottom.min(bounds.height()),
+        .enumerate()
+        .map(|(index, r)| {
+            (
+                index,
+                TextRect {
+                    left: r.left.max(0.),
+                    top: r.top.max(0.),
+                    right: r.right.min(bounds.width()),
+                    bottom: r.bottom.min(bounds.height()),
+                },
+            )
         })
-        .filter(scan_piece)
+        .filter(|(_, r)| r.left < r.right && r.top < r.bottom)
+        .filter(|(_, r)| scan_piece(r))
         .collect::<Vec<_>>();
-    let coverage = union_area(&clamped) / page_area.max(1.);
+    let rects = pieces.iter().map(|(_, r)| *r).collect::<Vec<_>>();
+    let coverage = union_area(&rects) / page_area.max(1.);
     let (mut span_left, mut span_top) = (f32::MAX, f32::MAX);
     let (mut span_right, mut span_bottom) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
-    for r in &clamped {
+    for r in &rects {
         span_left = span_left.min(r.left);
         span_top = span_top.min(r.top);
         span_right = span_right.max(r.right);
         span_bottom = span_bottom.max(r.bottom);
     }
-    let scan_dominated = !clamped.is_empty()
+    let scan_dominated = !rects.is_empty()
         && coverage >= 0.75
         && span_left <= 0.05 * bounds.width()
         && span_top <= 0.05 * bounds.height()
         && span_right >= 0.95 * bounds.width()
         && span_bottom >= 0.95 * bounds.height();
     let supplement_ocr = scan_dominated && words.len() <= 5 && native_chars <= 24;
+    // An overlay stamp is structurally identical to a scan strip — full
+    // width, thin — but it adds no coverage the genuine pieces do not already
+    // have, and its artwork is not scan content.
+    let redundant = redundant_pieces(&rects, page_area);
+    let scan_content = pieces
+        .iter()
+        .zip(&redundant)
+        .filter(|(_, repeat)| !**repeat)
+        .map(|((index, _), _)| *index)
+        .collect::<std::collections::HashSet<_>>();
     // A control-sized bitmap is exempt from the artwork block only when its
     // interior is mostly white. Hollow and checkmarked checkbox bitmaps are;
     // a solid bitmap is a bullet or ornament whose solid fill the raster pass
@@ -690,27 +711,35 @@ fn snapshot(doc: &PdfDocument, page: usize, name_prefix: String) -> Result<PageI
         }
         dark as f32 / total as f32
     };
-    blocked.extend(images.into_iter().filter(|r| {
-        // Scan pieces are the document content itself: strip and tile scans
-        // are cut into pieces small enough for the artwork filter, so
-        // blocking them would suppress every control the scan contains.
-        // Overlaid artwork — a seal or signature pasted over a scan or a
-        // certificate background — is not structural and stays blocked, as
-        // does every image on a page that is not scan-dominated at all.
-        if scan_dominated && scan_piece(r) {
-            return false;
-        }
-        let (width, height) = (r.right - r.left, r.bottom - r.top);
-        let area = width.max(0.) * height.max(0.);
-        // A checkbox can be a tiny bitmap in a born-digital page. An image no
-        // larger than a control in either dimension keeps its chance at
-        // detection; bigger artwork (seals, photos, logos) only produces
-        // convincing noise boxes under raster analysis.
-        let control_sized = width <= crate::constants::MAX_CHECKBOX_SIZE
-            && height <= crate::constants::MAX_CHECKBOX_SIZE;
-        let exempt = control_sized && interior_dark(r) < crate::constants::MAX_BOX_INTERIOR_DARK;
-        area > 0. && area <= 0.20 * page_area && !exempt
-    }));
+    blocked.extend(
+        images
+            .into_iter()
+            .enumerate()
+            .filter(|(index, r)| {
+                // Scan pieces are the document content itself: strip and
+                // tile scans are cut into pieces small enough for the
+                // artwork filter, so blocking them would suppress every
+                // control the scan contains. Overlaid artwork — a seal,
+                // signature, or watermark stamp pasted over the scan — adds
+                // no coverage of its own and stays blocked, as does every
+                // image on a page that is not scan-dominated at all.
+                if scan_dominated && scan_content.contains(index) {
+                    return false;
+                }
+                let (width, height) = (r.right - r.left, r.bottom - r.top);
+                let area = width.max(0.) * height.max(0.);
+                // A checkbox can be a tiny bitmap in a born-digital page. An image no
+                // larger than a control in either dimension keeps its chance at
+                // detection; bigger artwork (seals, photos, logos) only produces
+                // convincing noise boxes under raster analysis.
+                let control_sized = width <= crate::constants::MAX_CHECKBOX_SIZE
+                    && height <= crate::constants::MAX_CHECKBOX_SIZE;
+                let exempt =
+                    control_sized && interior_dark(r) < crate::constants::MAX_BOX_INTERIOR_DARK;
+                area > 0. && area <= 0.20 * page_area && !exempt
+            })
+            .map(|(_, r)| r),
+    );
     Ok(PageInput {
         page,
         width,
@@ -971,7 +1000,14 @@ fn overlap(a: TextRect, b: TextRect) -> f32 {
 /// Exact union area of axis-aligned rectangles by an x-edge sweep. Scan
 /// coverage needs the union, not the sum: overlapping images must not count
 /// twice, and strip pieces too small for any per-image cutoff still add up.
+/// Degenerate rectangles — including inverted ones, which clamping an
+/// off-page image can produce — contribute nothing.
 fn union_area(rects: &[TextRect]) -> f32 {
+    let rects = rects
+        .iter()
+        .filter(|r| r.left < r.right && r.top < r.bottom)
+        .copied()
+        .collect::<Vec<_>>();
     let mut xs = rects
         .iter()
         .flat_map(|r| [r.left, r.right])
@@ -1008,6 +1044,30 @@ fn union_area(rects: &[TextRect]) -> f32 {
         area += (x1 - x0) * covered;
     }
     area
+}
+/// Which scan pieces add no coverage of their own, in stream order. A piece
+/// fully inside what the pieces before and after it already cover is an
+/// overlay — a stamp or watermark pasted over the scan — not scan content,
+/// so the artwork block still applies to it. Greedy accumulation keeps the
+/// first copy of a duplicated strip and flags only the repeat.
+fn redundant_pieces(rects: &[TextRect], page_area: f32) -> Vec<bool> {
+    let mut kept: Vec<TextRect> = Vec::new();
+    let mut covered = 0f32;
+    rects
+        .iter()
+        .map(|r| {
+            let mut candidate = kept.clone();
+            candidate.push(*r);
+            let gain = union_area(&candidate) - covered;
+            if gain < 0.01 * page_area {
+                true
+            } else {
+                kept.push(*r);
+                covered += gain;
+                false
+            }
+        })
+        .collect()
 }
 fn duplicate_ocr(native: &Word, ocr: &Word) -> bool {
     overlap(native.rect, ocr.rect) > 0.5 || overlap(ocr.rect, native.rect) > 0.5
@@ -9001,5 +9061,112 @@ mod tests {
             (union - 10_000.).abs() < 1.,
             "a nested rect adds nothing: {union}"
         );
+    }
+    #[test]
+    fn union_area_skips_inverted_rects() {
+        // The reviewer's scenario: full-width bands at y 0-20 and y 380-400
+        // of a 400x400 page, plus what clamping an off-page image at
+        // y -400..-350 produces — an inverted rectangle that must not count.
+        let bands = [
+            TextRect {
+                left: 0.,
+                top: 0.,
+                right: 400.,
+                bottom: 20.,
+            },
+            TextRect {
+                left: 0.,
+                top: 380.,
+                right: 400.,
+                bottom: 400.,
+            },
+            TextRect {
+                left: 0.,
+                top: 0.,
+                right: 400.,
+                bottom: -350.,
+            },
+        ];
+        let union = union_area(&bands);
+        assert!(
+            (union - 16_000.).abs() < 1.,
+            "only the two real bands cover anything: {union}"
+        );
+    }
+
+    #[test]
+    fn redundant_pieces_flags_only_the_repeat_of_a_duplicated_strip() {
+        let strip = TextRect {
+            left: 0.,
+            top: 0.,
+            right: 440.,
+            bottom: 60.,
+        };
+        let next = TextRect {
+            left: 0.,
+            top: 60.,
+            right: 440.,
+            bottom: 120.,
+        };
+        let redundant = redundant_pieces(&[strip, strip, next], 440. * 480.);
+        assert_eq!(
+            redundant,
+            vec![false, true, false],
+            "the first copy is scan content, the repeat is redundant"
+        );
+    }
+
+    #[test]
+    fn redundant_pieces_flags_an_overlay_inside_scan_coverage() {
+        // A scan in two half-page tiles plus a full-width watermark band
+        // pasted across the middle: the band is artwork, not scan content.
+        let tiles = [
+            TextRect {
+                left: 0.,
+                top: 0.,
+                right: 440.,
+                bottom: 310.,
+            },
+            TextRect {
+                left: 0.,
+                top: 310.,
+                right: 440.,
+                bottom: 620.,
+            },
+            TextRect {
+                left: 0.,
+                top: 200.,
+                right: 440.,
+                bottom: 260.,
+            },
+        ];
+        let redundant = redundant_pieces(&tiles, 440. * 620.);
+        assert_eq!(
+            redundant,
+            vec![false, false, true],
+            "the watermark adds no coverage the tiles do not already have"
+        );
+    }
+
+    #[test]
+    fn redundant_pieces_keeps_overlapping_scan_tiles() {
+        // Scanner tiling artifacts overlap neighboring tiles slightly; each
+        // still owns most of its band and must not be flagged.
+        let tiles = [
+            TextRect {
+                left: 0.,
+                top: 0.,
+                right: 440.,
+                bottom: 320.,
+            },
+            TextRect {
+                left: 0.,
+                top: 300.,
+                right: 440.,
+                bottom: 620.,
+            },
+        ];
+        let redundant = redundant_pieces(&tiles, 440. * 620.);
+        assert_eq!(redundant, vec![false, false]);
     }
 }
