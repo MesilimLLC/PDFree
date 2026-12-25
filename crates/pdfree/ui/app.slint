@@ -2178,14 +2178,18 @@ export component AppWindow inherits Window {
             }
             Rectangle { visible: root.ready; height: 1px; background: Theme.border; }
             Rectangle {
+                vertical-stretch: 1;
+            Rectangle {
                 visible: root.rename-active || root.file-message != "";
+                x: 0px; y: 0px; width: 100%;
                 height: self.visible ? clamp(file-notice.preferred-height + 12px, 30px, 80px) : 0px;
                 background: Theme.warning-background;
                 file-notice := Text { x: 16px; width: parent.width - 32px; height: 100%; text: root.file-message != "" ? root.file-message : "Enter to save and rename • Esc to cancel"; color: Theme.warning; wrap: word-wrap; overflow: elide; vertical-alignment: center; font-size: Theme.font-s; }
             }
             HorizontalLayout {
                 spacing: 0px;
-                vertical-stretch: 1;
+                width: 100%;
+                height: 100%;
                 if root.bookmarks-visible && root.ready: Rectangle {
                     width: root.bookmarks-width; background: Theme.surface-alt;
                     opacity: root.calm-motion > 0ms ? root.bookmarks-reveal : 1;
@@ -3631,6 +3635,7 @@ export component AppWindow inherits Window {
                 }
             }
         }
+            }
     }
     Rectangle {
         visible: root.page-menu-visible;
@@ -3694,7 +3699,7 @@ export component AppWindow inherits Window {
             }
         }
         Rectangle {
-            width: 204px; height: highlight-options-content.preferred-height;
+            width: 248px; height: highlight-options-content.preferred-height;
             x: max(8px, min(parent.width - self.width - 8px,
                 highlight-options-btn.absolute-position.x - parent.absolute-position.x));
             y: max(8px, highlight-options-btn.absolute-position.y - parent.absolute-position.y + highlight-options-btn.height + 5px);
@@ -3727,9 +3732,10 @@ export component AppWindow inherits Window {
                             highlight-blue := HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #4d99ff; hint: "Highlight color: blue"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 2; clicked => { root.highlight-options-last-row = 0; root.highlight-color = 2; if root.highlight-mode { root.file-message = "Highlighter on — drag across text to highlight. Click Highlight or press Esc to stop."; } root.dismiss-highlight-options(); } }
                             highlight-pink := HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #ff66b3; hint: "Highlight color: pink"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 3; clicked => { root.highlight-options-last-row = 0; root.highlight-color = 3; if root.highlight-mode { root.file-message = "Highlighter on — drag across text to highlight. Click Highlight or press Esc to stop."; } root.dismiss-highlight-options(); } }
                         }
-                        highlight-eraser := HighlightSwatch { icon: Icons.eraser; hint: "Highlight eraser"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 4; clicked => { root.highlight-options-last-row = 0; root.highlight-color = 4; root.highlight-mode = false; root.dismiss-highlight-options(); root.action("toggle-highlight"); } }
+                        highlight-eraser := HighlightSwatch { icon: Icons.eraser; hint: "Highlight eraser"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 4; clicked => { root.highlight-options-last-row = 0; root.highlight-color = 4; root.highlight-mode = true; root.file-message = "Highlight eraser on — click or drag over highlights to erase. Click Erase or press Esc to stop."; root.dismiss-highlight-options(); root.focus-document(); } }
+                        Text { text: "Eraser"; color: Theme.text-secondary; font-size: Theme.font-s; vertical-alignment: center; }
                     }
-                    Text { text: "Strength"; color: Theme.text-secondary; font-size: Theme.font-s; }
+                    Text { text: "Strength · " + [25, 40, 60, 100][root.highlight-opacity] + "%"; color: Theme.text-secondary; font-size: Theme.font-s; }
                     HorizontalLayout {
                         alignment: start;
                         strength-slider := StrengthSlider {
@@ -4093,6 +4099,9 @@ export component AppWindow inherits Window {
                         spacing: 6px;
                         for item in root.annotation-items: ToolButton {
                             text: item.label + (item.editable ? "" : " (read-only)");
+                            outlined: true;
+                            leading: true;
+                            horizontal-stretch: 1;
                             enabled: !root.file-busy;
                             clicked => { root.annotation-click(item.index); }
                         }

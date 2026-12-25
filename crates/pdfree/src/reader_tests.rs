@@ -12876,6 +12876,45 @@ fn draw_form_window(window: &MinimalSoftwareWindow) {
 
 #[test]
 #[serial]
+fn highlight_toolbar_toggles_the_tool_even_when_text_is_selected() {
+    let (ui, state) = settings_harness(1180., 850.);
+    let dir = std::env::temp_dir().join(format!(
+        "pdfree-highlight-toggle-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("text.pdf");
+    std::fs::copy(fixture("text.pdf"), &path).unwrap();
+    state.borrow_mut().open(&ui, path);
+    wait(&mut state.borrow_mut(), &ui, |state, ui| {
+        ui.get_ready() && state.tools.test_text(0).is_some()
+    });
+    ui.invoke_action("select-all".into());
+    wait(&mut state.borrow_mut(), &ui, |_, ui| {
+        !ui.get_selection_text().is_empty()
+    });
+    ui.invoke_action("toggle-highlight".into());
+    assert!(
+        ui.get_highlight_mode(),
+        "Highlight must turn the drag tool on"
+    );
+    assert_eq!(
+        annotation_count(&state.borrow()),
+        0,
+        "the toolbar button must not consume the current selection"
+    );
+    ui.invoke_action("annotate-highlight".into());
+    wait_annotations(&state, &ui, 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[serial]
 fn commands_search_for_highlight_prefers_the_highlight_tool() {
     let (ui, state) = settings_harness(1180., 850.);
     state.borrow_mut().open(&ui, fixture("text.pdf"));

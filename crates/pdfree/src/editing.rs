@@ -773,7 +773,7 @@ impl State {
                         "Highlight eraser on — click or drag over highlights to erase. Click Erase or press Esc to stop.".into(),
                     );
                     ui.invoke_focus_document();
-                } else if !self.apply_selected_highlight(ui) {
+                } else {
                     ui.set_note_placement(false);
                     ui.set_note_anchor_visible(false);
                     ui.set_highlight_mode(true);
@@ -1239,7 +1239,13 @@ impl State {
                 continue;
             };
             let label = match &a.annotation {
-                Annotation::Highlight { .. } => "Highlight".to_string(),
+                Annotation::Highlight { rgb, opacity, .. } => {
+                    format!(
+                        "Highlight · {} · {}%",
+                        highlight_color_name(*rgb),
+                        (opacity * 100.0).round() as i32
+                    )
+                }
                 Annotation::Note { x, y, text, .. } => {
                     surfaces.push(AnnotationSurface {
                         x: page.x + x * scale,
@@ -1320,6 +1326,16 @@ fn highlight_rgb(index: i32) -> [f32; 3] {
         2 => [0.3, 0.6, 1.0],
         3 => [1.0, 0.4, 0.7],
         _ => HIGHLIGHT_DEFAULT_RGB,
+    }
+}
+
+fn highlight_color_name(rgb: [f32; 3]) -> &'static str {
+    match highlight_index(rgb) {
+        1 => "green",
+        2 => "blue",
+        3 => "pink",
+        0 => "yellow",
+        _ => "custom",
     }
 }
 
