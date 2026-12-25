@@ -246,10 +246,7 @@ static ACTIONS: &[ActionSpec] = &[
     ),
     full("split-pdf", "Split the PDF through a native dialog"),
     full("thumbnails", "Show or hide page thumbnails"),
-    full(
-        "toggle-highlight",
-        "Toggle continuous drag-to-highlight mode",
-    ),
+    full("toggle-highlight", "Highlight the selected text"),
     full("toggle-recents", "Turn the recent files list on or off"),
     full("undo", "Undo the last edit"),
     safe("up", "Scroll up"),

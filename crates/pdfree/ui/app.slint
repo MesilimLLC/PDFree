@@ -1484,11 +1484,18 @@ export component AppWindow inherits Window {
     in-out property <string> move-to;
     in-out property <bool> annotation-list-visible: false;
     in-out property <bool> highlight-visible: false;
-    in-out property <bool> highlight-mode: false;
     // Palette index of the open highlight, or -1 when it has a custom color.
     in-out property <int> highlight-current: -1;
     // Color for new highlights: 0 yellow, 1 green, 2 blue, 3 pink.
     in-out property <int> highlight-color: 0;
+    in-out property <bool> highlight-bar-visible: false;
+    in-out property <float> highlight-bar-x: 0;
+    in-out property <float> highlight-bar-y: 0;
+    property <bool> highlight-bar-blocked: root.pending-open || root.note-visible || root.note-placement
+        || root.page-tools-visible || root.annotation-list-visible || root.highlight-visible
+        || root.signature-visible || root.digital-visible || root.signature-details-visible
+        || root.page-text-visible || root.settings-visible || root.highlight-options-visible
+        || root.deck-visible || root.help-title != "" || root.context-visible || root.form-mode > 0;
     // Opacity for new highlights: 0 = 25%, 1 = 40% (default), 2 = 60%, 3 = 100%.
     in-out property <int> highlight-opacity: 1;
     in-out property <bool> highlight-options-visible: false;
@@ -1809,7 +1816,8 @@ export component AppWindow inherits Window {
         {action: "Save", keys: "Ctrl+S"}, {action: "Save a copy", keys: "Ctrl+Shift+S"}, {action: "Print", keys: "Ctrl+P"},
         {action: "Find & navigation", keys: ""}, {action: "Find", keys: "Ctrl+F"}, {action: "Commands", keys: "Ctrl+K"},
         {action: "Previous / next page", keys: "Page Up / Page Down"}, {action: "First / last page", keys: "Home / End"},
-        {action: "Editing & zoom", keys: ""}, {action: "Copy selection", keys: "Ctrl+C"}, {action: "Undo / Redo", keys: "Ctrl+Z / Ctrl+Y"},
+        {action: "Editing & zoom", keys: ""}, {action: "Copy selection", keys: "Ctrl+C"}, {action: "Highlight selection", keys: "Ctrl+Shift+H"},
+        {action: "Undo / Redo", keys: "Ctrl+Z / Ctrl+Y"},
         {action: "Zoom in / out", keys: "Ctrl++ / Ctrl+-"}, {action: "Fit width", keys: "Ctrl+0"}
     ];
     in-out property <bool> deck-visible;
@@ -1886,7 +1894,6 @@ export component AppWindow inherits Window {
         if highlight-green.has-focus { return 1; }
         if highlight-blue.has-focus { return 2; }
         if highlight-pink.has-focus { return 3; }
-        if highlight-eraser.has-focus { return 4; }
         return 0;
     }
     function highlight-option-row() -> int {
@@ -1899,7 +1906,6 @@ export component AppWindow inherits Window {
             if column == 1 { highlight-green.focus-swatch(); }
             else if column == 2 { highlight-blue.focus-swatch(); }
             else if column == 3 { highlight-pink.focus-swatch(); }
-            else if column == 4 { highlight-eraser.focus-swatch(); }
             else { highlight-yellow.focus-swatch(); }
         } else {
             strength-slider.focus-slider();
@@ -1907,12 +1913,12 @@ export component AppWindow inherits Window {
     }
     function move-highlight-option-horizontal(delta: int) {
         if root.highlight-option-row() == 0 {
-            root.move-highlight-option(0, Math.mod(root.highlight-option-column() + delta + 5, 5));
+            root.move-highlight-option(0, Math.mod(root.highlight-option-column() + delta + 4, 4));
         }
     }
     function move-highlight-option-vertical() {
         if root.highlight-option-row() == 0 {
-            if root.highlight-color != 4 { root.move-highlight-option(1, 0); }
+            root.move-highlight-option(1, 0);
         } else {
             root.move-highlight-option(0, root.highlight-color);
         }
@@ -1923,7 +1929,7 @@ export component AppWindow inherits Window {
     }
     public function focus-highlight-options() {
         if root.highlight-options-visible {
-            if root.highlight-options-last-row == 1 && root.highlight-color != 4 {
+            if root.highlight-options-last-row == 1 {
                 root.move-highlight-option(1, 0);
             } else {
                 root.move-highlight-option(0, root.highlight-color);
@@ -2057,7 +2063,6 @@ export component AppWindow inherits Window {
                 return accept;
             }
             if event.text == Key.Escape && root.note-placement { root.action("cancel-note"); return accept; }
-            if event.text == Key.Escape && root.highlight-mode { root.highlight-mode = false; root.file-message = ""; return accept; }
             if root.form-check-action != "" && event.text == Key.Escape { root.action("form-check-cancel"); return accept; }
             if event.text == Key.Escape && root.page-tools-visible { root.action("close-page-tools"); return accept; }
                 // F6 moves between the page and the form panel without trapping Tab.
@@ -2087,6 +2092,7 @@ export component AppWindow inherits Window {
                 if root.form-mode > 0 && (event.text == "c" || event.text == "C") && event.modifiers.shift { if !root.file-busy && !root.form-checking && root.form-check-action == "" { root.action("form-check"); } return accept; }
                 if event.text == "c" || event.text == "C" { root.copy-selection(); return accept; }
                 if event.text == "a" || event.text == "A" { if root.ready { root.action("select-all"); } return accept; }
+                if event.modifiers.shift && (event.text == "h" || event.text == "H") { if root.can-annotate && !root.file-busy { root.action("annotate-highlight"); } return accept; }
                 if event.text == "+" || event.text == "=" { root.action("zoom-in"); return accept; }
                 if event.text == "-" { root.action("zoom-out"); return accept; }
                 if event.text == "0" { root.action("fit-width"); return accept; }
@@ -2166,7 +2172,7 @@ export component AppWindow inherits Window {
                     Rectangle { width: 1px; background: Theme.border; }
                     HorizontalLayout {
                         horizontal-stretch: 0; spacing: 2px;
-                        highlight-btn := ToolButton { accessible-id: "pdfree.toolbar.highlight"; text: root.highlight-color == 4 ? "Erase" : "Highlight"; icon: root.highlight-color == 4 ? Icons.eraser : Icons.highlight; swatch: root.highlight-color == 4 ? transparent : [#ffd900, #4dff4d, #4d99ff, #ff66b3][max(0, min(3, root.highlight-color))]; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } hint: root.highlight-color == 4 ? (root.highlight-mode ? "Highlight eraser on — click or drag over highlights (Esc to stop)" : "Erase highlights (click or drag over highlights)") : (root.highlight-mode ? "Highlighter on — drag across text (Esc to stop)" : "Highlight text (toggle on to drag-highlight)"); accessible-label: root.highlight-color == 4 ? (root.highlight-mode ? "Stop erasing highlights" : "Erase highlights") : (root.highlight-mode ? "Stop highlighting" : "Highlight"); checkable: true; checked: root.highlight-mode; enabled: root.can-annotate && !root.file-busy; clicked => { root.action("toggle-highlight"); } }
+                        highlight-btn := ToolButton { accessible-id: "pdfree.toolbar.highlight"; text: "Highlight"; icon: Icons.highlight; swatch: [#ffd900, #4dff4d, #4d99ff, #ff66b3][max(0, min(3, root.highlight-color))]; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } hint: "Highlight the selected text (Ctrl+Shift+H)"; accessible-label: "Highlight"; enabled: root.can-annotate && !root.file-busy; clicked => { root.action("toggle-highlight"); } }
                         highlight-options-btn := ToolButton { accessible-id: "pdfree.toolbar.highlight_options"; text: "Options"; trailing-icon: Icons.chevron-down; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } hint: "Highlight options"; accessible-label: "Highlight options"; checkable: true; checked: root.highlight-options-visible; enabled: root.can-annotate && !root.file-busy; clicked => { root.toggle-highlight-options(); } }
                     }
                     note-btn := ToolButton { accessible-id: "pdfree.toolbar.note"; text: root.note-placement ? "Cancel note" : "Add note"; checkable: true; checked: root.note-placement; icon: root.note-placement ? Icons.close : Icons.add-note; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: root.note-placement ? "Cancel note" : "Add note"; enabled: root.can-annotate && !root.file-busy; clicked => { if root.note-placement { root.action("cancel-note"); } else { root.action("annotate-note"); } } }
@@ -2981,8 +2987,8 @@ export component AppWindow inherits Window {
                         property <float> start-x;
                         property <float> start-y;
                         property <bool> dragged: false;
-                        clicked => { if !self.dragged && !root.note-placement && !(root.highlight-mode && root.highlight-color == 4) { root.reader-click(self.mouse-x / 1px,self.mouse-y / 1px); } }
-                        mouse-cursor: root.note-placement || root.form-draw || (root.highlight-mode && root.highlight-color == 4) ? crosshair : root.link-hover ? pointer : text;
+                        clicked => { if !self.dragged && !root.note-placement { root.reader-click(self.mouse-x / 1px,self.mouse-y / 1px); } }
+                        mouse-cursor: root.note-placement || root.form-draw ? crosshair : root.link-hover ? pointer : text;
                         pointer-event(event) => {
                             if event.kind == PointerEventKind.cancel { root.reader-pointer(0,0,3); }
                             if event.button == PointerEventButton.right && event.kind == PointerEventKind.down {
@@ -3014,15 +3020,6 @@ export component AppWindow inherits Window {
                             if self.pressed && !root.note-placement && !root.note-visible { root.reader-pointer(self.mouse-x / 1px,self.mouse-y / 1px,1); }
                         }
                     }
-                    if doc-touch.pressed && root.highlight-mode && root.highlight-color == 4: Rectangle {
-                        x: min(doc-touch.start-x, doc-touch.mouse-x / 1px) * 1px;
-                        y: min(doc-touch.start-y, doc-touch.mouse-y / 1px) * 1px;
-                        width: abs(doc-touch.mouse-x / 1px - doc-touch.start-x) * 1px;
-                        height: abs(doc-touch.mouse-y / 1px - doc-touch.start-y) * 1px;
-                        background: Theme.warning.with-alpha(0.18);
-                        border-width: 1px;
-                        border-color: Theme.warning;
-                    }
                     for annotation in root.annotations: Rectangle {
                         visible: annotation.kind != 0;
                         x: annotation.x * 1px; y: annotation.y * 1px;
@@ -3033,11 +3030,25 @@ export component AppWindow inherits Window {
             property <length> entrance: self.visible ? 0px : -8px;
             animate entrance { duration: root.calm-motion; easing: ease-out; } }
                         if annotation.kind != 0: TouchArea {
-                            enabled: !root.note-placement && !root.highlight-mode;
+                            enabled: !root.note-placement;
                             mouse-cursor: pointer;
                             accessible-role: AccessibleRole.button;
                             accessible-label: annotation.label;
                             clicked => { root.annotation-click(annotation.index); }
+                        }
+                    }
+                    highlight-bar := Rectangle {
+                        visible: root.highlight-bar-visible && root.selection-single-page && root.selection-text != ""
+                            && root.can-annotate && !root.file-busy && !root.highlight-bar-blocked;
+                        x: root.highlight-bar-x * 1px; y: root.highlight-bar-y * 1px;
+                        width: 134px; height: 38px;
+                        background: Theme.surface; border-width: 1px; border-color: Theme.border; border-radius: Theme.radius;
+                        HorizontalLayout {
+                            padding: 6px; spacing: 6px;
+                            HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #ffd900; hint: "Highlight selection yellow"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 0; clicked => { root.highlight-color = 0; root.action("annotate-highlight"); } }
+                            HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #4dff4d; hint: "Highlight selection green"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 1; clicked => { root.highlight-color = 1; root.action("annotate-highlight"); } }
+                            HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #4d99ff; hint: "Highlight selection blue"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 2; clicked => { root.highlight-color = 2; root.action("annotate-highlight"); } }
+                            HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #ff66b3; hint: "Highlight selection pink"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 3; clicked => { root.highlight-color = 3; root.action("annotate-highlight"); } }
                         }
                     }
                     for field in root.form-surfaces: Rectangle {
@@ -3728,7 +3739,7 @@ export component AppWindow inherits Window {
             }
         }
         Rectangle {
-            width: 248px; height: highlight-options-content.preferred-height;
+            width: 168px; height: highlight-options-content.preferred-height;
             x: max(8px, min(parent.width - self.width - 8px,
                 highlight-options-btn.absolute-position.x - parent.absolute-position.x));
             y: max(8px, highlight-options-btn.absolute-position.y - parent.absolute-position.y + highlight-options-btn.height + 5px);
@@ -3756,13 +3767,11 @@ export component AppWindow inherits Window {
                         height: 26px; spacing: 10px;
                         HorizontalLayout {
                             width: 144px; height: 26px; alignment: space-between;
-                            highlight-yellow := HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #ffd900; hint: "Highlight color: yellow"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 0; clicked => { root.highlight-options-last-row = 0; root.highlight-color = 0; if root.highlight-mode { root.file-message = "Highlighter on — drag across text to highlight. Click Highlight or press Esc to stop."; } root.dismiss-highlight-options(); } }
-                            highlight-green := HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #4dff4d; hint: "Highlight color: green"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 1; clicked => { root.highlight-options-last-row = 0; root.highlight-color = 1; if root.highlight-mode { root.file-message = "Highlighter on — drag across text to highlight. Click Highlight or press Esc to stop."; } root.dismiss-highlight-options(); } }
-                            highlight-blue := HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #4d99ff; hint: "Highlight color: blue"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 2; clicked => { root.highlight-options-last-row = 0; root.highlight-color = 2; if root.highlight-mode { root.file-message = "Highlighter on — drag across text to highlight. Click Highlight or press Esc to stop."; } root.dismiss-highlight-options(); } }
-                            highlight-pink := HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #ff66b3; hint: "Highlight color: pink"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 3; clicked => { root.highlight-options-last-row = 0; root.highlight-color = 3; if root.highlight-mode { root.file-message = "Highlighter on — drag across text to highlight. Click Highlight or press Esc to stop."; } root.dismiss-highlight-options(); } }
+                            highlight-yellow := HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #ffd900; hint: "Highlight color: yellow"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 0; clicked => { root.highlight-options-last-row = 0; root.highlight-color = 0; root.dismiss-highlight-options(); } }
+                            highlight-green := HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #4dff4d; hint: "Highlight color: green"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 1; clicked => { root.highlight-options-last-row = 0; root.highlight-color = 1; root.dismiss-highlight-options(); } }
+                            highlight-blue := HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #4d99ff; hint: "Highlight color: blue"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 2; clicked => { root.highlight-options-last-row = 0; root.highlight-color = 2; root.dismiss-highlight-options(); } }
+                            highlight-pink := HighlightSwatch { fill-percent: [25, 40, 60, 100][root.highlight-opacity]; swatch: #ff66b3; hint: "Highlight color: pink"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 3; clicked => { root.highlight-options-last-row = 0; root.highlight-color = 3; root.dismiss-highlight-options(); } }
                         }
-                        highlight-eraser := HighlightSwatch { icon: Icons.eraser; hint: "Highlight eraser"; enabled: root.can-annotate && !root.file-busy; checked: root.highlight-color == 4; clicked => { root.highlight-options-last-row = 0; root.highlight-color = 4; root.note-placement = false; root.highlight-mode = true; root.file-message = "Highlight eraser on — click or drag over highlights to erase. Click Erase or press Esc to stop."; root.dismiss-highlight-options(); root.focus-document(); } }
-                        Text { text: "Eraser"; color: Theme.text-secondary; font-size: Theme.font-s; vertical-alignment: center; }
                     }
                     Text { text: "Strength · " + [25, 40, 60, 100][root.highlight-opacity] + "%"; color: Theme.text-secondary; font-size: Theme.font-s; }
                     HorizontalLayout {
@@ -3770,7 +3779,7 @@ export component AppWindow inherits Window {
                         strength-slider := StrengthSlider {
                             width: 144px;
                             value <=> root.highlight-opacity;
-                            enabled: root.can-annotate && !root.file-busy && root.highlight-color != 4;
+                            enabled: root.can-annotate && !root.file-busy;
                             focused => { root.highlight-options-last-row = 1; }
                             changed => { root.highlight-options-last-row = 1; }
                             commit => { root.highlight-options-last-row = 1; root.dismiss-highlight-options(); }
@@ -3798,7 +3807,7 @@ export component AppWindow inherits Window {
             y: self.origin-y + (80px - self.origin-y) * self.arrival;
             opacity: self.arrival;
             width: min(root.deck-visible ? 720px : 560px, parent.width - 40px);
-            height: min(root.settings-visible ? (Theme.high-contrast ? 680px : 640px) : root.deck-visible ? 136px + root.deck-content-height * 1px : 365px, parent.height - 106px);
+            height: min(root.settings-visible ? (Theme.high-contrast ? 680px : 640px) : root.deck-visible ? 136px + root.deck-content-height * 1px : 390px, parent.height - 106px);
             background: Theme.surface; border-radius: Theme.radius; border-width: 1px; border-color: Theme.border;
             FocusScope {
                 key-pressed(event) => {
