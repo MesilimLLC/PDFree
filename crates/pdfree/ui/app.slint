@@ -1075,7 +1075,7 @@ component SettingsScreen inherits Rectangle {
                         label: "Dark mode";
                         dark := ToolButton {
                             accessible-id: "pdfree.settings.dark_mode"; accessible-label: "Dark mode";
-                            width: 80px; outlined: true; checkable: true; checked: root.dark-mode; text: root.dark-mode ? "On" : "Off";
+                            width: 96px; outlined: true; checkable: true; checked: root.dark-mode; text: root.dark-mode ? "Dark" : "Light";
                             clicked => { root.dark-mode = !root.dark-mode; }
                             changed has-focus => { if self.has-focus { root.reveal(self.absolute-position.y, self.height); } }
                         }
@@ -1084,10 +1084,14 @@ component SettingsScreen inherits Rectangle {
                         label: "High contrast";
                         contrast := ToolButton {
                             accessible-id: "pdfree.settings.high_contrast"; accessible-label: "High contrast";
-                            width: 80px; outlined: true; checkable: true; checked: root.high-contrast; text: root.high-contrast ? "On" : "Off";
+                            width: 96px; outlined: true; checkable: true; checked: root.high-contrast; text: root.high-contrast ? "On" : "Off";
                             clicked => { root.high-contrast = !root.high-contrast; }
                             changed has-focus => { if self.has-focus { root.reveal(self.absolute-position.y, self.height); } }
                         }
+                    }
+                    if root.high-contrast: Text {
+                        text: "High contrast uses its own black-and-white colors. Dark mode stays saved and returns when high contrast is off.";
+                        wrap: word-wrap; font-size: Theme.font-s; color: Theme.text-secondary;
                     }
                     SettingsRow {
                         label: "Animations";
@@ -2170,7 +2174,7 @@ export component AppWindow inherits Window {
                     Rectangle { width: 1px; background: Theme.border; }
                     undo-btn := ToolButton { accessible-id: "pdfree.toolbar.undo"; text: "Undo"; icon: Icons.undo; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } hint: "Undo (Ctrl+Z)"; accessible-label: "Undo"; enabled: root.can-undo && !root.file-busy; clicked => { root.action("undo"); } }
                     redo-btn := ToolButton { accessible-id: "pdfree.toolbar.redo"; text: "Redo"; icon: Icons.redo; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } hint: "Redo (Ctrl+Y)"; accessible-label: "Redo"; enabled: root.can-redo && !root.file-busy; clicked => { root.action("redo"); } }
-                    Text { horizontal-stretch: 1; min-width: 0px; overflow: elide; horizontal-alignment: right; text: ""; color: Theme.text-secondary; vertical-alignment: center; font-size: Theme.font-s; }
+                    Text { horizontal-stretch: 1; min-width: 0px; overflow: elide; horizontal-alignment: right; text: root.ready ? "Page " + root.current-page-number + " of " + root.page-count + " · " + root.zoom-percent + "%" : ""; color: Theme.text-secondary; vertical-alignment: center; font-size: Theme.font-s; }
 
                     command-deck-btn := ToolButton { accessible-id: "pdfree.toolbar.command_deck"; text: "Commands"; icon: Icons.command; outlined: true; leading: true; font-size: Theme.font-s; compact: root.caption-compact; trailing-text: root.caption-show-shortcut ? "Ctrl+K" : ""; checkable: true; checked: root.deck-visible; hint: "Find commands, pages, and recent files (Ctrl+K)";
                         accessible-label: "Commands, Ctrl+K"; enabled: !root.file-busy && !root.rename-active;

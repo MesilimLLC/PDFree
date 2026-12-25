@@ -551,8 +551,11 @@ impl State {
 
     fn go_to_hit(&mut self, ui: &AppWindow, page: usize, top: f32) {
         self.navigate(ui, page);
+        // Keep the active match below the floating find bar.
+        let clearance = if ui.get_search_visible() { 88.0 } else { 60.0 };
         ui.set_scroll_y(
-            -(self.viewport.layout.pages[page].y + top * self.viewport.zoom * 96.0 / 72.0 - 60.0)
+            -(self.viewport.layout.pages[page].y + top * self.viewport.zoom * 96.0 / 72.0
+                - clearance)
                 .clamp(
                     0.0,
                     (self.viewport.layout.height - ui.get_view_height()).max(0.0),
@@ -565,6 +568,18 @@ impl State {
     pub fn tick(&mut self, ui: &AppWindow) {
         self.form_search_tick(ui);
         self.form_blur(ui);
+        if ui.get_ready() && !self.viewport.layout.pages.is_empty() {
+            let page = self
+                .viewport
+                .layout
+                .page_at(-ui.get_scroll_y() + 30.0)
+                .min(self.viewport.sizes.len().saturating_sub(1));
+            if self.viewport.current_page != page {
+                self.viewport.current_page = page;
+                ui.set_current_page_number((page + 1) as i32);
+                ui.set_page_entry((page + 1).to_string().into());
+            }
+        }
         let mut changed = false;
         for _ in 0..64 {
             let Ok(event) = self.engine.events.try_recv() else {
