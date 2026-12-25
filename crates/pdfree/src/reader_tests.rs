@@ -187,6 +187,16 @@ fn highlight_options_are_available_and_keyboard_usable_at_narrow_width() {
     assert_eq!(trigger.accessible_enabled(), Some(true));
     ui.invoke_toggle_highlight_options();
     assert!(ui.get_highlight_options_visible());
+    press_key(&ui, Key::Escape.into());
+    assert!(!ui.get_highlight_options_visible());
+    // Right-click leaves focus on Options. Escape must close the page menu.
+    ui.set_context_visible(true);
+    press_key(&ui, Key::Escape.into());
+    assert!(
+        !ui.get_context_visible(),
+        "Escape must close the page context menu while Options still has focus"
+    );
+    ui.invoke_toggle_highlight_options();
     crate::capture::snapshot(&ui, "highlight-options-compact").unwrap();
     press_key(&ui, Key::RightArrow.into());
     press_key(&ui, Key::Return.into());
@@ -334,10 +344,16 @@ fn highlight_options_are_available_and_keyboard_usable_at_narrow_width() {
         "Shift+Tab must leave the popover instead of trapping keyboard focus"
     );
 
+    ui.set_highlight_color(2);
     ui.invoke_toggle_highlight_options();
     state.borrow_mut().open(&ui, fixture("blank.pdf"));
     assert!(!ui.get_highlight_options_visible());
     wait(&mut state.borrow_mut(), &ui, |_, ui| ui.get_ready());
+    assert_eq!(
+        ui.get_highlight_color(),
+        2,
+        "opening another PDF must keep the chosen highlight color"
+    );
 
     ui.invoke_toggle_highlight_options();
     ui.window().dispatch_event(WindowEvent::KeyPressed {
@@ -369,6 +385,258 @@ fn highlight_options_keep_keyboard_focus_after_a_form_blur_commit() {
     press_key(&ui, Key::Return.into());
     assert_eq!(ui.get_highlight_color(), 1);
     assert!(!ui.get_highlight_options_visible());
+
+    let selected = ui.get_form_name();
+    ui.invoke_toggle_highlight_options();
+    press_key(&ui, Key::Escape.into());
+    assert!(!ui.get_highlight_options_visible());
+    ui.set_context_visible(true);
+    press_key(&ui, Key::Escape.into());
+    assert!(
+        !ui.get_context_visible(),
+        "Escape must close the page context menu after Highlight Options returns focus"
+    );
+    press_key(&ui, Key::Tab.into());
+    assert_eq!(
+        ui.get_form_name(),
+        selected,
+        "Tab after closing Highlight Options must stay in the toolbar"
+    );
+}
+
+#[test]
+#[serial]
+fn form_pointer_resolves_the_field_under_the_cursor() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window: window.clone(),
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = new_window().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180., 850.));
+    ui.show().unwrap();
+    let state = Rc::new(RefCell::new(State::new(
+        Trace::new(Instant::now(), None).unwrap(),
+        false,
+    )));
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_action(move |action| {
+        callback
+            .borrow_mut()
+            .action(&weak.upgrade().unwrap(), action.as_str());
+    });
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_form_select(move |index| {
+        callback
+            .borrow_mut()
+            .form_select(&weak.upgrade().unwrap(), index);
+    });
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_form_hit(move |x, y| {
+        callback
+            .borrow_mut()
+            .form_hit(&weak.upgrade().unwrap(), x, y);
+    });
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_form_field_at(move |x, y| {
+        callback
+            .borrow()
+            .form_field_at(&weak.upgrade().unwrap(), x, y)
+    });
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_form_drag(move |index, x, y, phase, resize| {
+        callback
+            .borrow_mut()
+            .form_drag(&weak.upgrade().unwrap(), index, x, y, phase, resize);
+    });
+    state.borrow_mut().open(&ui, fixture("blank.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |_, ui| ui.get_ready());
+    state.borrow_mut().action(&ui, "form-fill");
+    let field =
+        |name: &str, kind, left: f32, top: f32, right: f32, bottom: f32| viewer_core::FieldSpec {
+            page: 0,
+            name: name.into(),
+            label: name.into(),
+            kind,
+            rect: viewer_core::TextRect {
+                left,
+                top,
+                right,
+                bottom,
+            },
+            required: false,
+            read_only: false,
+            options: vec![],
+            group: String::new(),
+            review: false,
+            date_format: "YYYY-MM-DD".into(),
+            number_format: "1,234.56".into(),
+            currency: String::new(),
+            decimals: 2,
+        };
+    state.borrow_mut().submit_edit(
+        &ui,
+        pdf_engine::EditCommand::Form(viewer_core::FormEdit::Create(vec![
+            field("text_a", viewer_core::FieldKind::Text, 40., 40., 120., 60.),
+            field(
+                "check_b",
+                viewer_core::FieldKind::Checkbox,
+                122.,
+                42.,
+                138.,
+                58.,
+            ),
+            field("under", viewer_core::FieldKind::Text, 40., 80., 140., 100.),
+            field("over", viewer_core::FieldKind::Text, 110., 80., 210., 100.),
+            field(
+                "sig_a",
+                viewer_core::FieldKind::VisualSignature,
+                40.,
+                120.,
+                140.,
+                160.,
+            ),
+            field(
+                "sig_b",
+                viewer_core::FieldKind::VisualSignature,
+                142.,
+                120.,
+                242.,
+                160.,
+            ),
+        ])),
+    );
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy()
+            && s.forms.records.values().flatten().count() == 6
+            && u.get_form_surfaces().row_count() == 6
+    });
+    let draw = |window: &MinimalSoftwareWindow| {
+        state.borrow_mut().tick(&ui);
+        let mut buffer = vec![slint::Rgb8Pixel::default(); 1180 * 850];
+        window.draw_if_needed(|renderer| {
+            renderer.render(&mut buffer, 1180);
+        });
+    };
+    // Creating fields can reveal a selection and leave the page scrolled.
+    // Reset the viewport so the new widgets sit inside the document view.
+    ui.set_scroll_x(0.0);
+    ui.set_scroll_y(0.0);
+    draw(&window);
+    draw(&window);
+    let point = |x: f32, y: f32| {
+        slint::LogicalPosition::new(
+            ui.get_view_x() + x + ui.get_scroll_x(),
+            ui.get_view_y() + y + ui.get_scroll_y(),
+        )
+    };
+    let surface_named = |name: &str| {
+        let index = state
+            .borrow()
+            .forms
+            .records
+            .values()
+            .flatten()
+            .position(|field| field.spec.name == name)
+            .unwrap();
+        ui.get_form_surfaces().row_data(index).unwrap()
+    };
+    let click = |position: slint::LogicalPosition| {
+        ui.window().dispatch_event(WindowEvent::PointerPressed {
+            position,
+            button: PointerEventButton::Left,
+        });
+        ui.window().dispatch_event(WindowEvent::PointerReleased {
+            position,
+            button: PointerEventButton::Left,
+        });
+        draw(&window);
+    };
+
+    let text = surface_named("text_a");
+    let check_before = state
+        .borrow()
+        .forms
+        .records
+        .values()
+        .flatten()
+        .find(|field| field.spec.name == "check_b")
+        .map(|field| field.value.text().to_string())
+        .unwrap();
+    // One pixel inside the text field, and inside the checkbox padding.
+    click(point(text.x + text.w - 1.0, text.y + text.h / 2.0));
+    assert_eq!(ui.get_form_name(), "text_a");
+    let check_after = state
+        .borrow()
+        .forms
+        .records
+        .values()
+        .flatten()
+        .find(|field| field.spec.name == "check_b")
+        .map(|field| field.value.text().to_string())
+        .unwrap();
+    assert_eq!(
+        check_after, check_before,
+        "a click inside the text field must not toggle the neighbouring checkbox"
+    );
+
+    ui.set_scroll_x(0.0);
+    ui.set_scroll_y(0.0);
+    draw(&window);
+    let under = surface_named("under");
+    let over = surface_named("over");
+    click(point(
+        (under.x + under.w).min(over.x + over.w) - 4.0,
+        under.y + under.h / 2.0,
+    ));
+    assert_eq!(
+        ui.get_form_name(),
+        "over",
+        "a click in an overlap must select the field painted on top"
+    );
+
+    ui.set_scroll_x(0.0);
+    ui.set_scroll_y(0.0);
+    draw(&window);
+    let sig = surface_named("sig_a");
+    click(point(sig.x + sig.w / 2.0, sig.y + sig.h / 2.0));
+    assert_eq!(ui.get_form_name(), "sig_a");
+    let before = state
+        .borrow()
+        .forms
+        .records
+        .values()
+        .flatten()
+        .find(|field| field.spec.name == "sig_a")
+        .map(|field| field.spec.rect)
+        .unwrap();
+    let sig = surface_named("sig_a");
+    let start = point(sig.x + sig.w - 1.0, sig.y + sig.h / 2.0);
+    let end = point(sig.x + sig.w + 3.0, sig.y + sig.h / 2.0);
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position: start,
+        button: PointerEventButton::Left,
+    });
+    ui.window()
+        .dispatch_event(WindowEvent::PointerMoved { position: end });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position: end,
+        button: PointerEventButton::Left,
+    });
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy()
+            && s.forms
+                .records
+                .values()
+                .flatten()
+                .any(|field| field.spec.name == "sig_a" && field.spec.rect.left > before.left)
+    });
 }
 
 #[test]
@@ -1157,6 +1425,20 @@ fn forms_drawing_filling_and_type_conversion_use_native_history() {
         callback
             .borrow_mut()
             .form_select(&weak.upgrade().unwrap(), i)
+    });
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_form_hit(move |x, y| {
+        callback
+            .borrow_mut()
+            .form_hit(&weak.upgrade().unwrap(), x, y)
+    });
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_form_field_at(move |x, y| {
+        callback
+            .borrow()
+            .form_field_at(&weak.upgrade().unwrap(), x, y)
     });
     let callback = state.clone();
     let weak = ui.as_weak();
@@ -2014,6 +2296,20 @@ fn detect_fields_on_flat_printed_form_are_shown_and_fillable() {
     });
     let callback = state.clone();
     let weak = ui.as_weak();
+    ui.on_form_hit(move |x, y| {
+        callback
+            .borrow_mut()
+            .form_hit(&weak.upgrade().unwrap(), x, y)
+    });
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_form_field_at(move |x, y| {
+        callback
+            .borrow()
+            .form_field_at(&weak.upgrade().unwrap(), x, y)
+    });
+    let callback = state.clone();
+    let weak = ui.as_weak();
     ui.on_form_drag(move |i, x, y, phase, resize| {
         callback
             .borrow_mut()
@@ -2180,6 +2476,11 @@ fn detect_fields_on_flat_printed_form_are_shown_and_fillable() {
         state.borrow_mut().tick(&ui);
     }
     wait(&mut state.borrow_mut(), &ui, |_, u| !u.get_file_busy());
+    assert_eq!(
+        ui.get_form_label(),
+        "Taken by",
+        "one click on another field must open that field after the draft commits"
+    );
     let after_drift = state
         .borrow()
         .forms
@@ -7853,6 +8154,20 @@ fn review_queue_suggests_types_and_confirms_high_confidence_fields() {
             .borrow_mut()
             .form_select(&weak.upgrade().unwrap(), index)
     });
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_form_hit(move |x, y| {
+        callback
+            .borrow_mut()
+            .form_hit(&weak.upgrade().unwrap(), x, y)
+    });
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_form_field_at(move |x, y| {
+        callback
+            .borrow()
+            .form_field_at(&weak.upgrade().unwrap(), x, y)
+    });
     state.borrow_mut().open(&ui, fixture("office.pdf"));
     wait(&mut state.borrow_mut(), &ui, |_, u| u.get_ready());
     state.borrow_mut().action(&ui, "form-prepare");
@@ -8151,6 +8466,20 @@ fn confirming_a_review_field_outside_the_queue_front_advances_the_queue() {
         callback
             .borrow_mut()
             .form_select(&weak.upgrade().unwrap(), index)
+    });
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_form_hit(move |x, y| {
+        callback
+            .borrow_mut()
+            .form_hit(&weak.upgrade().unwrap(), x, y)
+    });
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_form_field_at(move |x, y| {
+        callback
+            .borrow()
+            .form_field_at(&weak.upgrade().unwrap(), x, y)
     });
     state.borrow_mut().open(&ui, fixture("office.pdf"));
     wait(&mut state.borrow_mut(), &ui, |_, u| u.get_ready());
@@ -12564,9 +12893,9 @@ fn signing_dialog_long_output_path_scrolls_from_the_keyboard() {
 
 #[test]
 #[serial]
-fn highlight_toggle_highlights_on_drag_and_stays_armed_until_stopped() {
+fn highlight_drag_selects_text_and_the_toolbar_marks_the_selection() {
     let dir = std::env::temp_dir().join(format!(
-        "pdfree-highlight-toggle-{}",
+        "pdfree-highlight-select-{}",
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -12581,10 +12910,7 @@ fn highlight_toggle_highlights_on_drag_and_stays_armed_until_stopped() {
     wait(&mut state.borrow_mut(), &ui, |state, u| {
         u.get_ready() && state.tools.test_text(0).is_some()
     });
-    assert!(!ui.get_highlight_mode());
     ui.set_highlight_color(1); // green
-    ui.invoke_action("toggle-highlight".into());
-    assert!(ui.get_highlight_mode());
 
     let page_rect = state.borrow().viewport.layout.pages[0];
     let text = state.borrow().tools.test_text(0).unwrap();
@@ -12600,41 +12926,53 @@ fn highlight_toggle_highlights_on_drag_and_stays_armed_until_stopped() {
     let (x1, y1) = to_doc(b.right, (b.top + b.bottom) / 2.0);
     state.borrow_mut().reader_pointer(&ui, x0, y0, 0);
     state.borrow_mut().reader_pointer(&ui, x1, y1, 2);
+    assert!(
+        !ui.get_selection_text().is_empty(),
+        "dragging must select text"
+    );
+    assert!(
+        ui.get_highlight_bar_visible(),
+        "a one-page selection must show the floating color bar"
+    );
+    assert_eq!(
+        annotation_count(&state.borrow()),
+        0,
+        "releasing a drag must not add a highlight"
+    );
+
+    ui.invoke_action("toggle-highlight".into());
     wait_annotations(&state, &ui, 1);
     assert!(
-        ui.get_highlight_mode(),
-        "highlight mode must stay on after releasing the first drag"
+        !ui.get_highlight_bar_visible(),
+        "highlighting clears the selection and hides the color bar"
     );
     wait(&mut state.borrow_mut(), &ui, |state, u| {
         u.get_ready() && state.tools.test_text(0).is_some()
     });
 
-    // Second drag immediately adds another highlight without re-toggling.
+    // A second drag still only selects. Highlighting is a follow-up action.
     let (c, d) = (glyphs[4].bounds, glyphs[7].bounds);
     let (x2, y2) = to_doc(c.left, (c.top + c.bottom) / 2.0);
     let (x3, y3) = to_doc(d.right, (d.top + d.bottom) / 2.0);
     state.borrow_mut().reader_pointer(&ui, x2, y2, 0);
     state.borrow_mut().reader_pointer(&ui, x3, y3, 2);
+    assert_eq!(annotation_count(&state.borrow()), 1);
+    ui.invoke_action("toggle-highlight".into());
     wait_annotations(&state, &ui, 2);
-    assert!(ui.get_highlight_mode());
 
-    // Escape turns highlight mode off.
-    press_key(&ui, Key::Escape.into());
-    assert!(!ui.get_highlight_mode());
-
-    // Clicking Highlight again toggles it on, then off.
     ui.invoke_action("toggle-highlight".into());
-    assert!(ui.get_highlight_mode());
-    ui.invoke_action("toggle-highlight".into());
-    assert!(!ui.get_highlight_mode());
+    assert_eq!(
+        ui.get_file_message(),
+        "Select text on a page, then choose Highlight."
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 #[serial]
-fn highlight_eraser_deletes_highlights_on_click_and_drag() {
+fn clicking_a_highlight_opens_its_dialog_so_delete_can_remove_it() {
     let dir = std::env::temp_dir().join(format!(
-        "pdfree-highlight-eraser-{}",
+        "pdfree-highlight-click-{}",
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -12650,9 +12988,7 @@ fn highlight_eraser_deletes_highlights_on_click_and_drag() {
         u.get_ready() && state.tools.test_text(0).is_some()
     });
 
-    // Add two highlights using highlight mode.
     ui.set_highlight_color(0);
-    ui.invoke_action("toggle-highlight".into());
     let page_rect = state.borrow().viewport.layout.pages[0];
     let text = state.borrow().tools.test_text(0).unwrap();
     let glyphs: Vec<_> = text
@@ -12674,29 +13010,48 @@ fn highlight_eraser_deletes_highlights_on_click_and_drag() {
     let (x3, y3) = to_doc(d.right, (d.top + d.bottom) / 2.0);
     state.borrow_mut().reader_pointer(&ui, x0, y0, 0);
     state.borrow_mut().reader_pointer(&ui, x1, y1, 2);
+    ui.invoke_action("annotate-highlight".into());
     wait_annotations(&state, &ui, 1);
     wait(&mut state.borrow_mut(), &ui, |state, u| {
-        u.get_ready() && state.tools.test_text(0).is_some()
+        u.get_ready()
+            && state.tools.test_text(0).is_some()
+            && state
+                .editor
+                .notes
+                .values()
+                .flatten()
+                .any(|item| matches!(item.annotation, viewer_core::Annotation::Highlight { .. }))
     });
     state.borrow_mut().reader_pointer(&ui, x2, y2, 0);
     state.borrow_mut().reader_pointer(&ui, x3, y3, 2);
+    ui.invoke_action("annotate-highlight".into());
     wait_annotations(&state, &ui, 2);
+    wait(&mut state.borrow_mut(), &ui, |state, _| {
+        state
+            .editor
+            .notes
+            .values()
+            .flatten()
+            .filter(|item| matches!(item.annotation, viewer_core::Annotation::Highlight { .. }))
+            .count()
+            == 2
+    });
 
-    // Switch to the eraser swatch (index 4). Clicking removes the first highlight.
-    ui.set_highlight_color(4);
-    assert!(ui.get_highlight_mode());
     let (cx, cy) = to_doc((a.left + b.right) / 2.0, (a.top + a.bottom) / 2.0);
-    state.borrow_mut().reader_pointer(&ui, cx, cy, 0);
-    state.borrow_mut().reader_pointer(&ui, cx, cy, 2);
+    state.borrow_mut().reader_click(&ui, cx, cy);
+    assert!(
+        ui.get_highlight_visible(),
+        "clicking a highlight must open its dialog"
+    );
+    edit_action(&state, &ui, "delete-annotation");
     wait_annotations(&state, &ui, 1);
-    assert!(ui.get_highlight_mode());
 
-    // Dragging across the second highlight erases it too.
-    state.borrow_mut().reader_pointer(&ui, x2, y2, 0);
-    state.borrow_mut().reader_pointer(&ui, x3, y3, 2);
+    let (cx, cy) = to_doc((c.left + d.right) / 2.0, (c.top + c.bottom) / 2.0);
+    state.borrow_mut().reader_click(&ui, cx, cy);
+    assert!(ui.get_highlight_visible());
+    edit_action(&state, &ui, "delete-annotation");
     wait_annotations(&state, &ui, 0);
 
-    // Undo restores the erased highlight.
     edit_action(&state, &ui, "undo");
     wait_annotations(&state, &ui, 1);
     let _ = std::fs::remove_dir_all(&dir);
@@ -12722,7 +13077,6 @@ fn undo_to_a_clean_revision_clears_the_save_banner() {
     wait(&mut state.borrow_mut(), &ui, |state, ui| {
         ui.get_ready() && state.tools.test_text(0).is_some()
     });
-    ui.invoke_action("toggle-highlight".into());
     let page_rect = state.borrow().viewport.layout.pages[0];
     let text = state.borrow().tools.test_text(0).unwrap();
     let glyphs: Vec<_> = text
@@ -12742,6 +13096,7 @@ fn undo_to_a_clean_revision_clears_the_save_banner() {
     );
     state.borrow_mut().reader_pointer(&ui, x0, y0, 0);
     state.borrow_mut().reader_pointer(&ui, x1, y1, 2);
+    ui.invoke_action("toggle-highlight".into());
     wait_annotations(&state, &ui, 1);
     assert!(ui.get_dirty_document());
     edit_action(&state, &ui, "undo");
@@ -12873,6 +13228,16 @@ fn form_focus_harness() -> (Rc<MinimalSoftwareWindow>, AppWindow, Rc<RefCell<Sta
             .form_select(&weak.upgrade().unwrap(), index);
     });
     let (shared, weak) = (state.clone(), ui.as_weak());
+    ui.on_form_hit(move |x, y| {
+        shared.borrow_mut().form_hit(&weak.upgrade().unwrap(), x, y);
+    });
+    let (shared, weak) = (state.clone(), ui.as_weak());
+    ui.on_form_field_at(move |x, y| {
+        shared
+            .borrow()
+            .form_field_at(&weak.upgrade().unwrap(), x, y)
+    });
+    let (shared, weak) = (state.clone(), ui.as_weak());
     ui.on_deck_update(move |text| {
         shared
             .borrow_mut()
@@ -12891,10 +13256,79 @@ fn draw_form_window(window: &MinimalSoftwareWindow) {
 
 #[test]
 #[serial]
-fn highlight_toolbar_toggles_the_tool_even_when_text_is_selected() {
+fn highlight_toolbar_marks_the_current_selection() {
     let (ui, state) = settings_harness(1180., 850.);
     let dir = std::env::temp_dir().join(format!(
         "pdfree-highlight-toggle-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("text.pdf");
+    std::fs::copy(fixture("text.pdf"), &path).unwrap();
+    state.borrow_mut().open(&ui, path);
+    wait(&mut state.borrow_mut(), &ui, |state, ui| {
+        ui.get_ready() && state.tools.test_text(0).is_some()
+    });
+    ui.invoke_action("toggle-highlight".into());
+    assert_eq!(
+        ui.get_file_message(),
+        "Select text on a page, then choose Highlight."
+    );
+    assert_eq!(annotation_count(&state.borrow()), 0);
+
+    ui.invoke_action("select-all".into());
+    wait(&mut state.borrow_mut(), &ui, |_, ui| {
+        !ui.get_selection_text().is_empty()
+    });
+    assert!(ui.get_highlight_bar_visible());
+    ui.invoke_action("toggle-highlight".into());
+    wait_annotations(&state, &ui, 1);
+    assert!(
+        ui.get_selection_text().is_empty(),
+        "Highlight must consume the current selection"
+    );
+
+    let page_rect = state.borrow().viewport.layout.pages[0];
+    wait(&mut state.borrow_mut(), &ui, |state, ui| {
+        ui.get_ready() && state.tools.test_text(0).is_some()
+    });
+    let text = state.borrow().tools.test_text(0).unwrap();
+    let glyphs: Vec<_> = text
+        .glyphs
+        .iter()
+        .filter(|g| !g.ch.is_whitespace())
+        .take(4)
+        .collect();
+    let to_doc = |x: f32, y: f32| (page_rect.x + x * 96.0 / 72.0, page_rect.y + y * 96.0 / 72.0);
+    let (x0, y0) = to_doc(
+        glyphs[0].bounds.left,
+        (glyphs[0].bounds.top + glyphs[0].bounds.bottom) / 2.0,
+    );
+    let (x1, y1) = to_doc(
+        glyphs[3].bounds.right,
+        (glyphs[3].bounds.top + glyphs[3].bounds.bottom) / 2.0,
+    );
+    state.borrow_mut().reader_pointer(&ui, x0, y0, 0);
+    state.borrow_mut().reader_pointer(&ui, x1, y1, 2);
+    assert_eq!(
+        annotation_count(&state.borrow()),
+        1,
+        "dragging after Highlight must only select text"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[serial]
+fn ctrl_shift_h_highlights_the_current_selection() {
+    let (ui, state) = settings_harness(1180., 850.);
+    let dir = std::env::temp_dir().join(format!(
+        "pdfree-highlight-shortcut-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -12913,17 +13347,20 @@ fn highlight_toolbar_toggles_the_tool_even_when_text_is_selected() {
     wait(&mut state.borrow_mut(), &ui, |_, ui| {
         !ui.get_selection_text().is_empty()
     });
-    ui.invoke_action("toggle-highlight".into());
-    assert!(
-        ui.get_highlight_mode(),
-        "Highlight must turn the drag tool on"
-    );
-    assert_eq!(
-        annotation_count(&state.borrow()),
-        0,
-        "the toolbar button must not consume the current selection"
-    );
-    ui.invoke_action("annotate-highlight".into());
+    ui.invoke_focus_document();
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Control.into(),
+    });
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Shift.into(),
+    });
+    press_key(&ui, "h".into());
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Shift.into(),
+    });
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
     wait_annotations(&state, &ui, 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -12933,10 +13370,215 @@ fn highlight_toolbar_toggles_the_tool_even_when_text_is_selected() {
 fn commands_search_for_highlight_prefers_the_highlight_tool() {
     let (ui, state) = settings_harness(1180., 850.);
     state.borrow_mut().open(&ui, fixture("text.pdf"));
-    wait(&mut state.borrow_mut(), &ui, |_, ui| ui.get_ready());
+    wait(&mut state.borrow_mut(), &ui, |state, ui| {
+        ui.get_ready() && state.tools.test_text(0).is_some()
+    });
+    ui.invoke_action("select-all".into());
+    wait(&mut state.borrow_mut(), &ui, |_, ui| {
+        !ui.get_selection_text().is_empty()
+    });
     ui.invoke_action("command-deck".into());
     state.borrow_mut().update_deck(&ui, "highlight");
     let first = ui.get_deck_rows().row_data(0).unwrap();
     assert_eq!(first.label, "Highlight");
     assert!(first.available);
+}
+
+#[test]
+#[serial]
+fn clicking_a_highlighted_link_follows_the_link() {
+    let dir = std::env::temp_dir().join(format!(
+        "pdfree-highlight-link-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("navigation.pdf");
+    std::fs::copy(fixture("navigation.pdf"), &path).unwrap();
+    let (ui, state) = settings_harness(1180., 850.);
+    state.borrow_mut().open(&ui, path);
+    wait(&mut state.borrow_mut(), &ui, |state, ui| {
+        ui.get_ready()
+            && ui.get_can_annotate()
+            && state.navigation.test_links(0).is_some()
+            && state.tools.test_text(0).is_some()
+    });
+    let internal = state
+        .borrow()
+        .navigation
+        .test_links(0)
+        .unwrap()
+        .into_iter()
+        .find(|link| {
+            matches!(
+                link.destination,
+                viewer_core::LinkDestination::Internal { page: 1, .. }
+            )
+        })
+        .unwrap();
+    state.borrow_mut().submit_edit(
+        &ui,
+        pdf_engine::EditCommand::Add(viewer_core::Annotation::Highlight {
+            page: 0,
+            rects: vec![internal.bounds],
+            rgb: [1.0, 0.85, 0.0],
+            opacity: 0.4,
+        }),
+    );
+    wait_annotations(&state, &ui, 1);
+    wait(&mut state.borrow_mut(), &ui, |state, ui| {
+        ui.get_ready() && state.navigation.test_links(0).is_some()
+    });
+    let page = state.borrow().viewport.layout.pages[0];
+    let scale = state.borrow().viewport.zoom * 96. / 72.;
+    let cx = page.x + (internal.bounds.left + internal.bounds.right) / 2. * scale;
+    let cy = page.y + (internal.bounds.top + internal.bounds.bottom) / 2. * scale;
+    state.borrow_mut().reader_click(&ui, cx, cy);
+    assert_eq!(
+        ui.get_page_entry(),
+        "2",
+        "a highlighted link must still navigate"
+    );
+    assert!(
+        !ui.get_highlight_visible(),
+        "following a highlighted link must leave the highlight dialog closed"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[serial]
+fn highlight_bar_stays_inside_the_visible_viewport() {
+    let (ui, state) = settings_harness(900., 700.);
+    state.borrow_mut().open(&ui, fixture("text.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |state, ui| {
+        ui.get_ready() && state.tools.test_text(0).is_some()
+    });
+    for _ in 0..6 {
+        ui.invoke_action("zoom-in".into());
+        wait(&mut state.borrow_mut(), &ui, |state, ui| {
+            ui.get_ready() && state.tools.test_text(0).is_some()
+        });
+    }
+    assert!(
+        ui.get_document_width() > ui.get_view_width(),
+        "the zoomed page must be wider than the viewport"
+    );
+    ui.invoke_action("select-all".into());
+    wait(&mut state.borrow_mut(), &ui, |_, ui| {
+        !ui.get_selection_text().is_empty() && ui.get_highlight_bar_visible()
+    });
+    let vis_left = (-ui.get_scroll_x()).max(0.);
+    let vis_top = (-ui.get_scroll_y()).max(0.);
+    let vis_right = vis_left + ui.get_view_width();
+    let vis_bottom = vis_top + ui.get_view_height();
+    assert!(ui.get_highlight_bar_x() >= vis_left - 0.5);
+    assert!(ui.get_highlight_bar_x() + 134. <= vis_right + 0.5);
+    assert!(ui.get_highlight_bar_y() >= vis_top - 0.5);
+    assert!(ui.get_highlight_bar_y() + 38. <= vis_bottom + 0.5);
+
+    let max_scroll = (ui.get_document_width() - ui.get_view_width()).max(0.);
+    ui.set_scroll_x(-max_scroll);
+    ui.invoke_action("select-all".into());
+    wait(&mut state.borrow_mut(), &ui, |_, ui| {
+        ui.get_highlight_bar_visible()
+    });
+    let vis_left = (-ui.get_scroll_x()).max(0.);
+    let vis_right = vis_left + ui.get_view_width();
+    assert!(ui.get_highlight_bar_x() >= vis_left - 0.5);
+    assert!(ui.get_highlight_bar_x() + 134. <= vis_right + 0.5);
+}
+
+#[test]
+#[serial]
+fn clicking_a_blank_margin_does_not_arm_the_highlight_bar() {
+    let (ui, state) = settings_harness(1180., 850.);
+    state.borrow_mut().open(&ui, fixture("text.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |state, ui| {
+        ui.get_ready() && state.tools.test_text(0).is_some()
+    });
+    let page = state.borrow().viewport.layout.pages[0];
+    let x = page.x + 8.;
+    let y = page.y + 8.;
+    state.borrow_mut().reader_pointer(&ui, x, y, 0);
+    state.borrow_mut().reader_pointer(&ui, x, y, 2);
+    state.borrow_mut().reader_click(&ui, x, y);
+    assert!(
+        ui.get_selection_text().is_empty(),
+        "a plain click must not keep a nearest-glyph selection"
+    );
+    assert!(
+        !ui.get_highlight_bar_visible(),
+        "a plain click must not show the highlight colors"
+    );
+
+    let text = state.borrow().tools.test_text(0).unwrap();
+    let glyphs: Vec<_> = text
+        .glyphs
+        .iter()
+        .filter(|g| !g.ch.is_whitespace())
+        .take(4)
+        .collect();
+    let scale = state.borrow().viewport.zoom * 96.0 / 72.0;
+    let (x0, y0) = (
+        page.x + glyphs[0].bounds.left * scale,
+        page.y + (glyphs[0].bounds.top + glyphs[0].bounds.bottom) / 2.0 * scale,
+    );
+    let (x1, y1) = (
+        page.x + glyphs[3].bounds.right * scale,
+        page.y + (glyphs[3].bounds.top + glyphs[3].bounds.bottom) / 2.0 * scale,
+    );
+    state.borrow_mut().reader_pointer(&ui, x0, y0, 0);
+    state.borrow_mut().reader_pointer(&ui, x1, y1, 2);
+    assert!(!ui.get_selection_text().is_empty());
+    assert!(ui.get_highlight_bar_visible());
+}
+
+#[test]
+#[serial]
+fn highlight_clears_armed_note_placement() {
+    let (ui, state) = settings_harness(1180., 850.);
+    state.borrow_mut().open(&ui, fixture("text.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |state, ui| {
+        ui.get_ready() && ui.get_can_annotate() && state.tools.test_text(0).is_some()
+    });
+    ui.invoke_action("annotate-note".into());
+    assert!(ui.get_note_placement());
+    ui.invoke_action("toggle-highlight".into());
+    assert!(
+        !ui.get_note_placement(),
+        "choosing Highlight must leave note placement"
+    );
+    assert_eq!(
+        ui.get_file_message(),
+        "Select text on a page, then choose Highlight."
+    );
+
+    let page = state.borrow().viewport.layout.pages[0];
+    let text = state.borrow().tools.test_text(0).unwrap();
+    let glyphs: Vec<_> = text
+        .glyphs
+        .iter()
+        .filter(|g| !g.ch.is_whitespace())
+        .take(4)
+        .collect();
+    let scale = state.borrow().viewport.zoom * 96.0 / 72.0;
+    let (x0, y0) = (
+        page.x + glyphs[0].bounds.left * scale,
+        page.y + (glyphs[0].bounds.top + glyphs[0].bounds.bottom) / 2.0 * scale,
+    );
+    let (x1, y1) = (
+        page.x + glyphs[3].bounds.right * scale,
+        page.y + (glyphs[3].bounds.top + glyphs[3].bounds.bottom) / 2.0 * scale,
+    );
+    state.borrow_mut().reader_pointer(&ui, x0, y0, 0);
+    state.borrow_mut().reader_pointer(&ui, x1, y1, 2);
+    assert!(
+        !ui.get_selection_text().is_empty(),
+        "after Highlight, dragging must select text"
+    );
+    assert!(!ui.get_note_visible());
 }

@@ -91,13 +91,13 @@ impl State {
             self.follow_destination(ui, entry.destination.clone());
         }
     }
-    pub fn activate_link(&mut self, ui: &AppWindow, page: usize, x: f32, y: f32) {
+    pub fn activate_link(&mut self, ui: &AppWindow, page: usize, x: f32, y: f32) -> bool {
         if ui.get_note_placement()
             || ui.get_note_visible()
             || ui.get_pending_open()
             || ui.get_file_busy()
         {
-            return;
+            return false;
         }
         let scale = self.viewport.zoom * 96. / 72.;
         let (x, y) = (x / scale, y / scale);
@@ -110,6 +110,9 @@ impl State {
             })
         }) {
             self.follow_destination(ui, link.destination.clone());
+            true
+        } else {
+            false
         }
     }
     fn follow_destination(&mut self, ui: &AppWindow, destination: LinkDestination) {

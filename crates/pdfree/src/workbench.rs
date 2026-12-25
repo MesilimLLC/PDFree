@@ -27,8 +27,13 @@ const ACTIONS: &[(&str, &str, &str, &str)] = &[
     ("Close document", "close-document", "Ctrl+W", "File"),
     ("Undo", "undo", "Ctrl+Z", "Edit"),
     ("Redo", "redo", "Ctrl+Y", "Edit"),
-    ("Highlight", "toggle-highlight", "", ""),
-    ("Highlight selection", "annotate-highlight", "", "Edit"),
+    ("Highlight", "toggle-highlight", "Ctrl+Shift+H", ""),
+    (
+        "Highlight selection",
+        "annotate-highlight",
+        "Ctrl+Shift+H",
+        "Edit",
+    ),
     ("Add note", "annotate-note", "", "Edit"),
     ("Notes and highlights", "annotation-list", "", "Edit"),
     ("Form", "form-fill", "", "Edit"),
@@ -158,7 +163,7 @@ impl State {
             {
                 "Annotations not permitted"
             }
-            "annotate-highlight"
+            "annotate-highlight" | "toggle-highlight"
                 if !ui.get_selection_single_page() || ui.get_selection_text().is_empty() =>
             {
                 "Select text on one page"
