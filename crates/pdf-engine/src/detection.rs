@@ -678,13 +678,19 @@ fn snapshot(doc: &PdfDocument, page: usize, name_prefix: String) -> Result<PageI
     // An overlay stamp is structurally identical to a scan strip — full
     // width, thin — but it adds no coverage the genuine pieces do not already
     // have, and its artwork is not scan content.
-    let redundant = redundant_pieces(&rects, page_area);
+    let redundant = redundant_pieces(&rects);
     let scan_content = pieces
         .iter()
         .zip(&redundant)
         .filter(|(_, repeat)| !**repeat)
         .map(|((index, _), _)| *index)
         .collect::<std::collections::HashSet<_>>();
+    let kept_scan_rects = pieces
+        .iter()
+        .zip(&redundant)
+        .filter(|(_, repeat)| !**repeat)
+        .map(|((_, rect), _)| *rect)
+        .collect::<Vec<_>>();
     // A control-sized bitmap is exempt from the artwork block only when its
     // interior is mostly white. Hollow and checkmarked checkbox bitmaps are;
     // a solid bitmap is a bullet or ornament whose solid fill the raster pass
@@ -725,6 +731,23 @@ fn snapshot(doc: &PdfDocument, page: usize, name_prefix: String) -> Result<PageI
                 // image on a page that is not scan-dominated at all.
                 if scan_dominated && scan_content.contains(index) {
                     return false;
+                }
+                // A duplicated scan strip is the same content as the kept
+                // copy. Blocking the repeat would suppress every control in
+                // that band, even though the kept copy is unblocked.
+                if scan_dominated {
+                    let clamped = TextRect {
+                        left: r.left.max(0.),
+                        top: r.top.max(0.),
+                        right: r.right.min(bounds.width()),
+                        bottom: r.bottom.min(bounds.height()),
+                    };
+                    if kept_scan_rects
+                        .iter()
+                        .any(|kept| nearly_same_rect(clamped, *kept))
+                    {
+                        return false;
+                    }
                 }
                 let (width, height) = (r.right - r.left, r.bottom - r.top);
                 let area = width.max(0.) * height.max(0.);
@@ -1045,29 +1068,60 @@ fn union_area(rects: &[TextRect]) -> f32 {
     }
     area
 }
-/// Which scan pieces add no coverage of their own, in stream order. A piece
-/// fully inside what the pieces before and after it already cover is an
-/// overlay — a stamp or watermark pasted over the scan — not scan content,
-/// so the artwork block still applies to it. Greedy accumulation keeps the
-/// first copy of a duplicated strip and flags only the repeat.
-fn redundant_pieces(rects: &[TextRect], page_area: f32) -> Vec<bool> {
+fn piece_area(r: TextRect) -> f32 {
+    (r.right - r.left).max(0.) * (r.bottom - r.top).max(0.)
+}
+fn nearly_same_rect(a: TextRect, b: TextRect) -> bool {
+    overlap(a, b) >= 0.99 && overlap(b, a) >= 0.99
+}
+/// A piece is redundant when it contributes almost none of its own area.
+/// Unique coverage, including a thin strip, is kept; a duplicate or an
+/// overlay already covered by other pieces is not.
+fn adds_coverage(gain: f32, piece: TextRect) -> bool {
+    let area = piece_area(piece);
+    area > 0. && gain >= 0.01 * area
+}
+fn coverage_gain(kept: &[TextRect], piece: TextRect) -> f32 {
+    let mut candidate = kept.to_vec();
+    candidate.push(piece);
+    union_area(&candidate) - union_area(kept)
+}
+/// Which scan pieces add no coverage of their own. A piece already covered
+/// by the other kept pieces is an overlay — a stamp or watermark pasted over
+/// the scan — not scan content, so the artwork block still applies to it.
+/// The first pass is greedy in stream order so a duplicated strip keeps its
+/// first copy. A second pass then flags any kept piece the remaining kept
+/// pieces already cover, which catches an overlay painted before the scan.
+fn redundant_pieces(rects: &[TextRect]) -> Vec<bool> {
     let mut kept: Vec<TextRect> = Vec::new();
-    let mut covered = 0f32;
-    rects
+    let mut flags = rects
         .iter()
         .map(|r| {
-            let mut candidate = kept.clone();
-            candidate.push(*r);
-            let gain = union_area(&candidate) - covered;
-            if gain < 0.01 * page_area {
-                true
-            } else {
+            if adds_coverage(coverage_gain(&kept, *r), *r) {
                 kept.push(*r);
-                covered += gain;
                 false
+            } else {
+                true
             }
         })
-        .collect()
+        .collect::<Vec<_>>();
+    let kept_indices = flags
+        .iter()
+        .enumerate()
+        .filter(|(_, redundant)| !**redundant)
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    for &index in &kept_indices {
+        let others = kept_indices
+            .iter()
+            .filter(|&&other| other != index)
+            .map(|&other| rects[other])
+            .collect::<Vec<_>>();
+        if !adds_coverage(coverage_gain(&others, rects[index]), rects[index]) {
+            flags[index] = true;
+        }
+    }
+    flags
 }
 fn duplicate_ocr(native: &Word, ocr: &Word) -> bool {
     overlap(native.rect, ocr.rect) > 0.5 || overlap(ocr.rect, native.rect) > 0.5
@@ -9108,7 +9162,7 @@ mod tests {
             right: 440.,
             bottom: 120.,
         };
-        let redundant = redundant_pieces(&[strip, strip, next], 440. * 480.);
+        let redundant = redundant_pieces(&[strip, strip, next]);
         assert_eq!(
             redundant,
             vec![false, true, false],
@@ -9140,11 +9194,71 @@ mod tests {
                 bottom: 260.,
             },
         ];
-        let redundant = redundant_pieces(&tiles, 440. * 620.);
+        let redundant = redundant_pieces(&tiles);
         assert_eq!(
             redundant,
             vec![false, false, true],
             "the watermark adds no coverage the tiles do not already have"
+        );
+    }
+
+    #[test]
+    fn redundant_pieces_flags_an_overlay_painted_before_the_scan() {
+        // Stream order is not paint order. A watermark listed before the
+        // tiles still adds coverage on the first pass, then the tiles cover
+        // it, so the cleanup pass must flag it as artwork.
+        let pieces = [
+            TextRect {
+                left: 0.,
+                top: 200.,
+                right: 440.,
+                bottom: 260.,
+            },
+            TextRect {
+                left: 0.,
+                top: 0.,
+                right: 440.,
+                bottom: 310.,
+            },
+            TextRect {
+                left: 0.,
+                top: 310.,
+                right: 440.,
+                bottom: 620.,
+            },
+        ];
+        let redundant = redundant_pieces(&pieces);
+        assert_eq!(
+            redundant,
+            vec![true, false, false],
+            "an overlay listed before the scan tiles is still artwork"
+        );
+    }
+
+    #[test]
+    fn redundant_pieces_keeps_a_unique_thin_strip() {
+        // A full-height strip thinner than 1% of the page still owns its
+        // band. Treating that unique coverage as redundant would block the
+        // strip as artwork and hide every control inside it.
+        let strips = [
+            TextRect {
+                left: 0.,
+                top: 0.,
+                right: 4.,
+                bottom: 620.,
+            },
+            TextRect {
+                left: 4.,
+                top: 0.,
+                right: 440.,
+                bottom: 620.,
+            },
+        ];
+        let redundant = redundant_pieces(&strips);
+        assert_eq!(
+            redundant,
+            vec![false, false],
+            "unique thin coverage is scan content: {redundant:?}"
         );
     }
 
@@ -9166,7 +9280,7 @@ mod tests {
                 bottom: 620.,
             },
         ];
-        let redundant = redundant_pieces(&tiles, 440. * 620.);
+        let redundant = redundant_pieces(&tiles);
         assert_eq!(redundant, vec![false, false]);
     }
 }
