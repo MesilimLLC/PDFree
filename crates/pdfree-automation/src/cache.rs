@@ -13,6 +13,7 @@ use std::time::Duration;
 /// Clearing lists and deletes a small, size-capped folder.
 const TIMEOUT: Duration = Duration::from_secs(60);
 
+#[cfg(any(test, not(target_os = "macos")))]
 fn detection_cache_dir_from(
     local_app_data: Option<PathBuf>,
     xdg_cache_home: Option<PathBuf>,
@@ -34,15 +35,38 @@ fn detection_cache_dir_from(
 /// field names, labels, options and boxes are. It is separate from settings so
 /// the whole cache can go without touching preferences.
 pub fn detection_cache_dir() -> Option<PathBuf> {
-    #[cfg(windows)]
-    let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-    #[cfg(not(windows))]
-    let local_app_data = None;
-    detection_cache_dir_from(
-        local_app_data,
-        std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from),
-        std::env::var_os("HOME").map(PathBuf::from),
-    )
+    #[cfg(target_os = "macos")]
+    {
+        // Tests and unusual environments can still redirect the cache with
+        // XDG_CACHE_HOME. A normal Mac account uses Library/Caches.
+        if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+        {
+            return Some(xdg.join("pdfree").join("detection-cache"));
+        }
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .map(|home| {
+                home.join("Library")
+                    .join("Caches")
+                    .join("pdfree")
+                    .join("detection-cache")
+            })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        #[cfg(windows)]
+        let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        #[cfg(not(windows))]
+        let local_app_data = None;
+        detection_cache_dir_from(
+            local_app_data,
+            std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from),
+            std::env::var_os("HOME").map(PathBuf::from),
+        )
+    }
 }
 
 /// Delete detection results written by builds that used the `PDFree` folder

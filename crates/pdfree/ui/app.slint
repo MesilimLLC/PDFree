@@ -1214,6 +1214,11 @@ export component AppWindow inherits Window {
     min-width: 680px;
     min-height: 480px;
     background: Theme.window-background;
+    in-out property <bool> apple-shortcuts: false;
+    in-out property <string> shortcut-mod: "Ctrl";
+    pure function command-modifier(control: bool, meta: bool) -> bool {
+        control || (root.apple-shortcuts && meta)
+    }
     in-out property <string> document-name: "";
     in-out property <string> status: "Open a PDF to get started";
     in-out property <string> detail;
@@ -1537,14 +1542,14 @@ export component AppWindow inherits Window {
         title: "Form",
         close: "Close form panel",
         language: "Language",
-        help: "Click a field on the page and type. Tab moves to the next field. Ctrl+Shift+C checks the form.",
+        help: "Click a field on the page and type. Tab moves to the next field. " + root.shortcut-mod + "+Shift+C checks the form.",
         help_short: "Click a field on the page and type.",
         help_toggle: "Keyboard help",
         check_form: "Check form",
         check_form_name: "Check for missing answers or errors",
         cancel: "Cancel",
         cancel_name: "Cancel the pending action",
-        issue_help: "Ctrl+Up/Down jumps to the next or previous problem.",
+        issue_help: root.shortcut-mod + "+Up/Down jumps to the next or previous problem.",
         continue_to: "Continue to ",
         previous: "Previous",
         next: "Next",
@@ -1802,12 +1807,12 @@ export component AppWindow inherits Window {
     in property <[DeckRow]> recent-rows;
     in property <[DeckRow]> deck-rows;
     in property <[ShortcutRow]> shortcut-rows: [
-        {action: "File", keys: ""}, {action: "Open PDF", keys: "Ctrl+O"}, {action: "Close document", keys: "Ctrl+W"},
-        {action: "Save", keys: "Ctrl+S"}, {action: "Save a copy", keys: "Ctrl+Shift+S"}, {action: "Print", keys: "Ctrl+P"},
-        {action: "Find & navigation", keys: ""}, {action: "Find", keys: "Ctrl+F"}, {action: "Commands", keys: "Ctrl+K"},
+        {action: "File", keys: ""}, {action: "Open PDF", keys: root.shortcut-mod + "+O"}, {action: "Close document", keys: root.shortcut-mod + "+W"},
+        {action: "Save", keys: root.shortcut-mod + "+S"}, {action: "Save a copy", keys: root.shortcut-mod + "+Shift+S"}, {action: "Print", keys: root.shortcut-mod + "+P"},
+        {action: "Find & navigation", keys: ""}, {action: "Find", keys: root.shortcut-mod + "+F"}, {action: "Commands", keys: root.shortcut-mod + "+K"},
         {action: "Previous / next page", keys: "Page Up / Page Down"}, {action: "First / last page", keys: "Home / End"},
-        {action: "Editing & zoom", keys: ""}, {action: "Copy selection", keys: "Ctrl+C"}, {action: "Undo / Redo", keys: "Ctrl+Z / Ctrl+Y"},
-        {action: "Zoom in / out", keys: "Ctrl++ / Ctrl+-"}, {action: "Fit width", keys: "Ctrl+0"}
+        {action: "Editing & zoom", keys: ""}, {action: "Copy selection", keys: root.shortcut-mod + "+C"}, {action: "Undo / Redo", keys: root.shortcut-mod + "+Z / " + root.shortcut-mod + "+Y"},
+        {action: "Zoom in / out", keys: root.shortcut-mod + "++ / " + root.shortcut-mod + "+-"}, {action: "Fit width", keys: root.shortcut-mod + "+0"}
     ];
     in-out property <bool> deck-visible;
     in-out property <bool> deck-focus-pending: false;
@@ -2072,7 +2077,7 @@ export component AppWindow inherits Window {
                     }
                     return accept;
                 }
-            if event.modifiers.control {
+            if root.command-modifier(event.modifiers.control, event.modifiers.meta) {
                 if event.text == "k" || event.text == "K" { root.action("command-deck"); return accept; }
                 if event.text == "w" || event.text == "W" { root.action("close-document"); return accept; }
                 if event.text == "s" || event.text == "S" { if root.ready && !root.file-busy && !root.rename-active { if event.modifiers.shift { root.action("save-as"); } else { root.action("save"); } } return accept; }
@@ -2088,7 +2093,7 @@ export component AppWindow inherits Window {
                 if event.text == "-" { root.action("zoom-out"); return accept; }
                 if event.text == "0" { root.action("fit-width"); return accept; }
             }
-            if root.form-mode > 0 && root.form-issues.length > 0 && event.modifiers.control && (event.text == Key.DownArrow || event.text == Key.UpArrow) {
+            if root.form-mode > 0 && root.form-issues.length > 0 && root.command-modifier(event.modifiers.control, event.modifiers.meta) && (event.text == Key.DownArrow || event.text == Key.UpArrow) {
                 root.form-issue-select(root.step-form-issue(event.text == Key.DownArrow ? 1 : -1));
                 return accept;
             }
@@ -2137,7 +2142,7 @@ export component AppWindow inherits Window {
                         }
                     }
                     open-btn := ToolButton { accessible-id: "pdfree.toolbar.open"; text: "Open"; icon: Icons.open; compact: root.caption-compact; accessible-label: "Open PDF"; enabled: !root.file-busy && !root.rename-active; clicked => { root.action("open"); } }
-                    Text { visible: root.dirty-document; text: root.caption-compact ? "Unsaved" : "Unsaved · Ctrl+S"; color: Theme.warning; vertical-alignment: center; font-size: Theme.font-s; }
+                    Text { visible: root.dirty-document; text: root.caption-compact ? "Unsaved" : "Unsaved · " + root.shortcut-mod + "+S"; color: Theme.warning; vertical-alignment: center; font-size: Theme.font-s; }
                     save-btn := ToolButton { accessible-id: "pdfree.toolbar.save"; text: root.file-busy ? "Saving…" : "Save"; icon: Icons.save; compact: root.caption-compact; accessible-label: "Save"; enabled: root.ready && !root.file-busy && !root.rename-active; clicked => { root.action("save"); } }
                     save-as-btn := ToolButton { accessible-id: "pdfree.toolbar.save_as"; text: "Save as…"; icon: Icons.save-as; compact: root.caption-compact; accessible-label: "Save as"; enabled: root.ready && !root.file-busy && !root.rename-active; clicked => { root.action("save-as"); } }
                     settings-btn := ToolButton { accessible-id: "pdfree.toolbar.settings"; text: "Settings"; icon: Icons.settings; compact: root.caption-compact; hint: "Settings"; hover-hint(value) => { root.tool-hint = value; } checkable: true; checked: root.settings-visible; accessible-label: "Settings"; enabled: !root.file-busy && !root.rename-active; clicked => { if !root.settings-visible { root.settings-return-gear = true; } root.settings-requested(0); } }
@@ -2172,14 +2177,14 @@ export component AppWindow inherits Window {
                     form-btn := ToolButton { accessible-id: "pdfree.toolbar.form"; text: "Form"; icon: Icons.form; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: "Toggle form panel"; checkable: true; checked: root.form-mode > 0; enabled: root.ready && !root.file-busy; clicked => { root.action(root.form-mode == 0 ? "form-fill" : "form-close"); } }
                     if root.toolbar-wide: page-tools-btn := ToolButton { accessible-id: "pdfree.toolbar.page_tools"; text: "Manage pages"; icon: Icons.manage-pages; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: "Toggle manage pages panel"; checkable: true; checked: root.page-tools-visible; enabled: root.ready && !root.file-busy && !root.rename-active; clicked => { root.action(root.page-tools-visible ? "close-page-tools" : "page-tools"); } }
                     Rectangle { width: 1px; background: Theme.border; }
-                    undo-btn := ToolButton { accessible-id: "pdfree.toolbar.undo"; text: "Undo"; icon: Icons.undo; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } hint: "Undo (Ctrl+Z)"; accessible-label: "Undo"; enabled: root.can-undo && !root.file-busy; clicked => { root.action("undo"); } }
-                    redo-btn := ToolButton { accessible-id: "pdfree.toolbar.redo"; text: "Redo"; icon: Icons.redo; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } hint: "Redo (Ctrl+Y)"; accessible-label: "Redo"; enabled: root.can-redo && !root.file-busy; clicked => { root.action("redo"); } }
+                    undo-btn := ToolButton { accessible-id: "pdfree.toolbar.undo"; text: "Undo"; icon: Icons.undo; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } hint: "Undo (" + root.shortcut-mod + "+Z)"; accessible-label: "Undo"; enabled: root.can-undo && !root.file-busy; clicked => { root.action("undo"); } }
+                    redo-btn := ToolButton { accessible-id: "pdfree.toolbar.redo"; text: "Redo"; icon: Icons.redo; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } hint: "Redo (" + root.shortcut-mod + "+Y)"; accessible-label: "Redo"; enabled: root.can-redo && !root.file-busy; clicked => { root.action("redo"); } }
                     Text { horizontal-stretch: 1; min-width: 0px; overflow: elide; horizontal-alignment: right; text: root.ready ? "Page " + root.current-page-number + " of " + root.page-count + " · " + root.zoom-percent + "%" : ""; color: Theme.text-secondary; vertical-alignment: center; font-size: Theme.font-s; }
 
-                    command-deck-btn := ToolButton { accessible-id: "pdfree.toolbar.command_deck"; text: "Commands"; icon: Icons.command; outlined: true; leading: true; font-size: Theme.font-s; compact: root.caption-compact; trailing-text: root.caption-show-shortcut ? "Ctrl+K" : ""; checkable: true; checked: root.deck-visible; hint: "Find commands, pages, and recent files (Ctrl+K)";
-                        accessible-label: "Commands, Ctrl+K"; enabled: !root.file-busy && !root.rename-active;
+                    command-deck-btn := ToolButton { accessible-id: "pdfree.toolbar.command_deck"; text: "Commands"; icon: Icons.command; outlined: true; leading: true; font-size: Theme.font-s; compact: root.caption-compact; trailing-text: root.caption-show-shortcut ? root.shortcut-mod + "+K" : ""; checkable: true; checked: root.deck-visible; hint: "Find commands, pages, and recent files (" + root.shortcut-mod + "+K)";
+                        accessible-label: "Commands, " + root.shortcut-mod + "+K"; enabled: !root.file-busy && !root.rename-active;
                         clicked => { root.deck-from-toolbar = true; root.action("command-deck"); } }
-                    find-btn := ToolButton { accessible-id: "pdfree.toolbar.find"; text: "Find"; icon: Icons.find; checkable: true; checked: root.search-visible; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } hint: "Find (Ctrl+F)"; accessible-label: "Find in document"; enabled: root.ready; clicked => { root.action("find"); } }
+                    find-btn := ToolButton { accessible-id: "pdfree.toolbar.find"; text: "Find"; icon: Icons.find; checkable: true; checked: root.search-visible; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } hint: "Find (" + root.shortcut-mod + "+F)"; accessible-label: "Find in document"; enabled: root.ready; clicked => { root.action("find"); } }
                 }
             }
             Rectangle { visible: root.ready; height: 1px; background: Theme.border; }
@@ -2565,7 +2570,7 @@ export component AppWindow inherits Window {
                                             if reason != FocusReason.programmatic { root.form-browser-focus-left(); }
                                         }
                                         key-pressed(event) => {
-                                            if !event.modifiers.control && (event.text == Key.DownArrow || event.text == Key.UpArrow) {
+                                            if !root.command-modifier(event.modifiers.control, event.modifiers.meta) && (event.text == Key.DownArrow || event.text == Key.UpArrow) {
                                                 root.form-browser-step(row.index, event.text == Key.DownArrow ? 1 : -1);
                                                 return accept;
                                             }
@@ -2766,7 +2771,7 @@ export component AppWindow inherits Window {
                                     changed has-focus => { if !self.has-focus { root.form-blur += 1; root.form-focus-left-user(); } }
                                     key-pressed(event) => {
                                         if event.text==Key.Tab { root.form-value = self.text; root.action(event.modifiers.shift ? "form-previous" : "form-next"); return accept; }
-                                        if event.modifiers.control && (event.text == "k" || event.text == "K") { root.action("command-deck"); return accept; }
+                                        if root.command-modifier(event.modifiers.control, event.modifiers.meta) && (event.text == "k" || event.text == "K") { root.action("command-deck"); return accept; }
                                         return reject;
                                     }
                                 }
@@ -2779,7 +2784,7 @@ export component AppWindow inherits Window {
                                     changed has-focus => { if !self.has-focus { root.form-blur += 1; root.form-focus-left-user(); } }
                                     key-pressed(event) => {
                                         if event.text==Key.Tab { root.form-value = self.text; root.action(event.modifiers.shift ? "form-previous" : "form-next"); return accept; }
-                                        if event.modifiers.control && (event.text == "k" || event.text == "K") { root.action("command-deck"); return accept; }
+                                        if root.command-modifier(event.modifiers.control, event.modifiers.meta) && (event.text == "k" || event.text == "K") { root.action("command-deck"); return accept; }
                                         return reject;
                                     }
                                 }
@@ -2999,7 +3004,7 @@ export component AppWindow inherits Window {
                             }
                         }
                         scroll-event(event) => {
-                            if event.modifiers.control && event.delta-y != 0px {
+                            if root.command-modifier(event.modifiers.control, event.modifiers.meta) && event.delta-y != 0px {
                                 root.zoom-at(event.delta-y > 0px, (self.mouse-x + root.scroll-x) / 1px, (self.mouse-y + root.scroll-y) / 1px);
                                 return accept;
                             }
@@ -3127,7 +3132,7 @@ export component AppWindow inherits Window {
                         changed has-focus => { if self.has-focus { root.page-editor-focus = true; } else { root.page-editor-focus = false; root.form-value = self.text; root.form-blur += 1; root.form-focus-left-user(); } }
                         key-pressed(event) => {
                             if event.text==Key.Tab { root.form-value = self.text; root.action(event.modifiers.shift ? "form-previous" : "form-next"); return accept; }
-                            if event.modifiers.control && (event.text == "k" || event.text == "K") { root.action("command-deck"); return accept; }
+                            if root.command-modifier(event.modifiers.control, event.modifiers.meta) && (event.text == "k" || event.text == "K") { root.action("command-deck"); return accept; }
                             return reject;
                         }
                     }
@@ -3154,7 +3159,7 @@ export component AppWindow inherits Window {
                         changed has-focus => { if self.has-focus { root.page-editor-focus = true; } else { root.page-editor-focus = false; root.form-value = self.text; root.form-blur += 1; root.form-focus-left-user(); } }
                         key-pressed(event) => {
                             if event.text==Key.Tab { root.form-value = self.text; root.action(event.modifiers.shift ? "form-previous" : "form-next"); return accept; }
-                            if event.modifiers.control && (event.text == "k" || event.text == "K") { root.action("command-deck"); return accept; }
+                            if root.command-modifier(event.modifiers.control, event.modifiers.meta) && (event.text == "k" || event.text == "K") { root.action("command-deck"); return accept; }
                             return reject;
                         }
                     }
@@ -3531,7 +3536,7 @@ export component AppWindow inherits Window {
                         Rectangle { height: 1px; background: Theme.border; }
                         HorizontalLayout {
                             padding: 10px; spacing: 8px; alignment: end;
-                            if root.can-undo: ToolButton { outlined: true; text: "Undo"; icon: Icons.undo; hint: "Undo (Ctrl+Z)"; enabled: !root.file-busy; clicked => { root.action("undo"); } }
+                            if root.can-undo: ToolButton { outlined: true; text: "Undo"; icon: Icons.undo; hint: "Undo (" + root.shortcut-mod + "+Z)"; enabled: !root.file-busy; clicked => { root.action("undo"); } }
                             ToolButton { outlined: true; text: root.file-busy ? "Working…" : "Close"; enabled: !root.file-busy; clicked => { root.action("close-page-tools"); } }
                         }
                     }
@@ -3712,7 +3717,7 @@ export component AppWindow inherits Window {
                 width: 100%; height: 100%;
                 key-pressed(event) => {
                     if event.text == Key.Escape { root.dismiss-highlight-options(); return accept; }
-                    if event.modifiers.control {
+                    if root.command-modifier(event.modifiers.control, event.modifiers.meta) {
                         if event.text == "k" || event.text == "K" { root.action("command-deck"); return accept; }
                         if event.text == "s" || event.text == "S" { if root.ready && !root.file-busy && !root.rename-active { root.action(event.modifiers.shift ? "save-as" : "save"); } return accept; }
                         if event.text == "f" || event.text == "F" { root.action("find"); return accept; }
@@ -3956,7 +3961,7 @@ export component AppWindow inherits Window {
                 return accept;
             }
             // Keep document shortcuts inside the modal; editors handle typing first.
-            if event.modifiers.control { return accept; }
+            if root.command-modifier(event.modifiers.control, event.modifiers.meta) { return accept; }
             return reject;
         }
         TouchArea { }

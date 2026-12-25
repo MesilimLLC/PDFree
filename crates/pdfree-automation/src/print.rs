@@ -1,9 +1,9 @@
 //! Platform printing primitives shared by automation and the GUI.
 //!
-//! Semantics are async-handoff on both platforms: success means the operating
+//! Semantics are async-handoff on every platform: success means the operating
 //! system accepted the job, never that paper printed. Windows retains the
-//! print copy for the shell handler/spooler; Linux writes into a private
-//! `0700` directory that is removed after `lp` accepts or rejects the job.
+//! print copy for the shell handler/spooler; Linux and macOS write into a
+//! private `0700` directory that is removed after `lp` accepts or rejects the job.
 
 use crate::{AutoError, AutomationSession, PrintResult, PrintSubmission};
 use pdfree_protocol::Diagnostic;
@@ -15,7 +15,7 @@ static PRINT_COPY_ID: AtomicU64 = AtomicU64::new(0);
 /// A reserved print-copy location produced by [`create_print_target`].
 pub struct PrintCopyTarget {
     path: PathBuf,
-    /// Linux only: the private `0700` directory removed by cleanup.
+    /// Linux and macOS: the private `0700` directory removed by cleanup.
     private_directory: Option<PathBuf>,
 }
 
@@ -26,11 +26,11 @@ impl PrintCopyTarget {
 }
 
 impl Drop for PrintCopyTarget {
-    /// Linux print copies live in a private directory that must not survive
-    /// the handoff, however the target is released — normal cleanup, an early
-    /// error return, a worker closure dropped on spawn failure, or GUI editor
-    /// state reset mid-print. Windows copies are intentionally retained for
-    /// the asynchronous shell handler/spooler, so this is a no-op there.
+    /// Linux and macOS print copies live in a private directory that must not
+    /// survive the handoff, however the target is released — normal cleanup, an
+    /// early error return, a worker closure dropped on spawn failure, or GUI
+    /// editor state reset mid-print. Windows copies are intentionally retained
+    /// for the asynchronous shell handler/spooler, so this is a no-op there.
     fn drop(&mut self) {
         if let Some(directory) = self.private_directory.take() {
             // Recursive: a release while the engine was still staging can
@@ -48,7 +48,7 @@ pub fn create_print_target(stem: &str, operation: u64) -> Result<PrintCopyTarget
     create_platform_target(stem, operation)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn create_platform_target(_stem: &str, _operation: u64) -> Result<PrintCopyTarget, AutoError> {
     use std::os::unix::fs::DirBuilderExt;
 
@@ -78,7 +78,7 @@ fn create_platform_target(_stem: &str, _operation: u64) -> Result<PrintCopyTarge
     ))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn create_platform_target(stem: &str, operation: u64) -> Result<PrintCopyTarget, AutoError> {
     let stem = if stem.is_empty() { "document" } else { stem };
     let directory = std::env::temp_dir().join("pdfree-print");
@@ -137,11 +137,11 @@ pub fn cleanup_print_target(target: PrintCopyTarget) {
 }
 
 /// Submit `path` to the operating system print path. On Windows this is the
-/// asynchronous shell `print` verb; on Linux it is the blocking `lp`
+/// asynchronous shell `print` verb; on Linux and macOS it is the blocking `lp`
 /// submission primitive (the GUI wraps it in its own worker thread).
 ///
-/// The path must be a disposable print copy the caller owns: on Linux its
-/// permissions are tightened to owner-only before submission.
+/// The path must be a disposable print copy the caller owns: on Linux and
+/// macOS its permissions are tightened to owner-only before submission.
 pub fn invoke_system_print(path: &Path) -> Result<PrintSubmission, AutoError> {
     platform_invoke_print(path)
 }
@@ -178,23 +178,23 @@ fn platform_invoke_print(path: &Path) -> Result<PrintSubmission, AutoError> {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn platform_invoke_print(path: &Path) -> Result<PrintSubmission, AutoError> {
     submit_to_cups(std::ffi::OsStr::new("lp"), path).map_err(AutoError::engine_message)?;
     Ok(PrintSubmission {
         submitted: true,
-        platform: "linux".into(),
+        platform: std::env::consts::OS.into(),
         async_handoff: true,
         message: None,
     })
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
 fn platform_invoke_print(path: &Path) -> Result<PrintSubmission, AutoError> {
     Err(AutoError::new(
         pdfree_protocol::ERR_PLATFORM_UNAVAILABLE,
         format!(
-            "Printing is only supported on Windows and Linux. The print copy is at {}",
+            "Printing is only supported on Windows, Linux, and macOS. The print copy is at {}",
             path.display()
         ),
         false,
@@ -203,7 +203,7 @@ fn platform_invoke_print(path: &Path) -> Result<PrintSubmission, AutoError> {
 
 /// Blocking CUPS submission with a hard timeout, ported from the GUI's
 /// implementation so behavior stays single-sourced.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn submit_to_cups(executable: &std::ffi::OsStr, path: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, Instant};
@@ -254,7 +254,7 @@ fn submit_to_cups(executable: &std::ffi::OsStr, path: &Path) -> Result<(), Strin
                 let _ = std::fs::set_permissions(path, permissions);
             }
             return Err(if error.kind() == std::io::ErrorKind::NotFound {
-                "CUPS printing is unavailable. Install cups-client and configure a printer.".into()
+                cups_missing_client_message()
             } else {
                 format!("Could not submit the PDF to CUPS: {error}")
             });
@@ -300,7 +300,19 @@ fn submit_to_cups(executable: &std::ffi::OsStr, path: &Path) -> Result<(), Strin
 /// Read the last 2048 characters a print client wrote to stderr, trimmed.
 /// Banners and progress noise come first in verbose lp output, while the
 /// failure reason is at the end.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn cups_missing_client_message() -> String {
+    #[cfg(target_os = "linux")]
+    {
+        "CUPS printing is unavailable. Install cups-client and configure a printer.".into()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "CUPS printing is unavailable. Configure a printer in System Settings.".into()
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn read_capture_tail(capture: &Path) -> String {
     let detail = std::fs::read(capture)
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
@@ -318,9 +330,13 @@ impl AutomationSession {
         // Reject unsupported platforms before any copy work: the engine write
         // is wasted effort when no handoff exists, and the copy would be
         // retained with no purpose.
-        if !cfg!(any(target_os = "windows", target_os = "linux")) {
+        if !cfg!(any(
+            target_os = "windows",
+            target_os = "linux",
+            target_os = "macos"
+        )) {
             return Err(AutoError::platform_unavailable(
-                "Printing is only supported on Windows and Linux.",
+                "Printing is only supported on Windows, Linux, and macOS.",
             ));
         }
         let _request = self.lock_request()?;
@@ -406,8 +422,8 @@ impl AutomationSession {
         Ok(PrintResult {
             submitted: submission.submitted,
             platform: platform.clone(),
-            // Windows retains the copy for the spooler; Linux removed it with
-            // the private directory after lp accepted or rejected the job.
+            // Windows retains the copy for the spooler; Linux and macOS removed
+            // it with the private directory after lp accepted or rejected the job.
             copy_path: if has_private_directory {
                 None
             } else {
@@ -423,7 +439,7 @@ impl AutomationSession {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -519,7 +535,10 @@ mod tests {
         std::fs::write(&path, b"print data").unwrap();
 
         let error = submit_to_cups(directory.join("missing-lp").as_os_str(), &path).unwrap_err();
-        assert!(error.contains("cups-client"), "unexpected error: {error}");
+        assert!(
+            error.contains("CUPS printing is unavailable"),
+            "unexpected error: {error}"
+        );
         assert_only_the_copy_remains(&directory);
         let _ = std::fs::remove_dir_all(&directory);
     }

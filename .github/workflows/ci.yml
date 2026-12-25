@@ -185,3 +185,36 @@ jobs:
           test -x /usr/bin/pdfree
           /usr/bin/pdfree-cli capabilities | python3 -c 'import json, sys; assert json.load(sys.stdin)["ok"] is True'
           dpkg-deb --info "$package"
+
+  macos:
+    name: macOS compatibility (Apple silicon)
+    runs-on: macos-15
+    env:
+      CARGO_BUILD_JOBS: 4
+      BINDGEN_EXTRA_CLANG_ARGS: -include stddef.h
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.97.1
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - name: Run macOS checks
+        run: bash scripts/check-macos.sh
+
+      - name: Build and inspect the macOS app
+        run: |
+          bash scripts/package-macos.sh
+          test -x dist/PDFree.app/Contents/MacOS/pdfree
+          test -x dist/PDFree.app/Contents/MacOS/pdfree-cli
+          dist/PDFree.app/Contents/MacOS/pdfree --help
+          dist/PDFree.app/Contents/MacOS/pdfree-cli capabilities | python3 -c 'import json, sys; assert json.load(sys.stdin)["ok"] is True'
+          package=$(find dist -name 'PDFree-*-macos-*.zip' -print -quit)
+          test -n "$package"

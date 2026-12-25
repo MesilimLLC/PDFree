@@ -2,7 +2,7 @@
 
 <img src="assets/pdfree-logo.svg" alt="PDFree logo" width="96" height="96">
 
-An offline PDF viewer, form editor, and annotation app for Windows 11 x64 and Linux x86-64, built with Rust, Slint, and MuPDF. Linux packages target Ubuntu 24.04 LTS and Debian 13. The app opens real PDFs with a virtualized continuous viewport, asynchronous clipped rendering, page navigation, and zoom/fit controls.
+An offline PDF viewer, form editor, and annotation app for Windows 11 x64, Linux x86-64, and macOS on Apple silicon, built with Rust, Slint, and MuPDF. Linux packages target Ubuntu 24.04 LTS and Debian 13. The app opens real PDFs with a virtualized continuous viewport, asynchronous clipped rendering, page navigation, and zoom/fit controls.
 
 ![PDFree reader overview showing tracemonkey.pdf with page thumbnails sidebar open](docs/screenshots/reader-overview.png)
 
@@ -34,6 +34,8 @@ The first build downloads public Rust dependencies. The application itself has n
 
 Linux builds use Rust 1.97.1, system OpenSSL, and the native Wayland/X11, font, and MuPDF build dependencies installed by the Linux jobs in [.github/workflows/ci.yml](.github/workflows/ci.yml). Set `BINDGEN_EXTRA_CLANG_ARGS='-include stddef.h'` when building directly with Cargo. Run `bash scripts/check-linux.sh` for format, Clippy, workspace tests, and pinned offline OCR qualification; build a target package with `bash scripts/package-linux.sh ubuntu24.04` or `bash scripts/package-linux.sh debian13`.
 
+macOS builds use Rust 1.97.1, Xcode command-line tools, and CMake. Certificate signing compiles a vendored OpenSSL. Set `BINDGEN_EXTRA_CLANG_ARGS='-include stddef.h'` when building directly with Cargo. Run `bash scripts/check-macos.sh` for format, Clippy, workspace tests, and pinned offline OCR qualification; build `PDFree.app` with `bash scripts/package-macos.sh`.
+
 ## Open PDFs with PDFree
 
 Run `PDFree-<version>-windows-x64-setup.exe`. It installs PDFree for your Windows account without admin rights and automatically registers PDFree as a candidate for `.pdf` files without changing your current default.
@@ -49,13 +51,17 @@ The portable ZIP remains available. If you use it instead, extract it to a folde
 
 Download the matching `PDFree-<version>-linux-ubuntu24.04-x86_64.deb` or `PDFree-<version>-linux-debian13-x86_64.deb` package and install it with `sudo apt install ./PDFree-<version>-linux-<distro>-x86_64.deb`. The package registers PDFree in the desktop application menu and as an **Open With** choice for PDFs; it does not change the current default PDF app. It uses XDG Portal dialogs, `xdg-open` for web links, CUPS (`cups-client`) for printing, distro Tesseract with English and Spanish language data for offline OCR, and system OpenSSL for certificate signing.
 
+## macOS installation
+
+Download `PDFree-<version>-macos-arm64.zip`, unzip it, and open `PDFree.app`. The app registers as an **Open With** choice for PDFs and does not change the current default. Finder, Dock, and `open` can hand a PDF to the running app. File dialogs, web links, and printing use the native macOS panels, `open`, and CUPS. Offline OCR uses a bundled Tesseract when the package includes one, otherwise `tesseract` on `PATH`. Keyboard shortcuts use Command, matching other Mac apps.
+
 ## Releasing
 
-Bump `[workspace.package].version` in `Cargo.toml`, refresh `Cargo.lock` with `cargo update --workspace --offline`, then push a matching tag (for example `v0.3.1`). The release workflow in [.github/workflows/release.yml](.github/workflows/release.yml) runs the checks, builds the Windows x64 installer, portable Windows x64 zip, and Ubuntu 24.04 / Debian 13 x86-64 `.deb` packages, attests their provenance, and publishes the packages with SHA-256 checksums. A manual run produces downloadable build artifacts without publishing.
+Bump `[workspace.package].version` in `Cargo.toml`, refresh `Cargo.lock` with `cargo update --workspace --offline`, then push a matching tag (for example `v0.3.1`). The release workflow in [.github/workflows/release.yml](.github/workflows/release.yml) runs the checks, builds the Windows x64 installer, portable Windows x64 zip, Ubuntu 24.04 / Debian 13 x86-64 `.deb` packages, and the Apple silicon macOS app zip, attests their provenance, and publishes the packages with SHA-256 checksums. A manual run produces downloadable build artifacts without publishing.
 
 ## Controls
 
-Open PDF or Ctrl+O opens the native picker; you can also drop one PDF into the window. Ctrl+W closes the document without quitting. Ctrl+K or the **Commands** launcher opens **Commands** for actions, page numbers, current Find matches, and optional recent files. Use the scrollbars or wheel to browse, or open the status-bar page picker and enter a page number to jump, and use toolbar controls to zoom or fit the page. Ctrl +/− changes zoom, Ctrl+0 fits width, PgUp/PgDn changes page, arrows scroll, and Home/End navigates to the beginning/end. Zoom is limited to 25–400%.
+Open PDF or Ctrl+O (Cmd+O on macOS) opens the native picker; you can also drop one PDF into the window. Ctrl+W (Cmd+W on macOS) closes the document without quitting. Ctrl+K (Cmd+K on macOS) or the **Commands** launcher opens **Commands** for actions, page numbers, current Find matches, and optional recent files. Use the scrollbars or wheel to browse, or open the status-bar page picker and enter a page number to jump, and use toolbar controls to zoom or fit the page. Ctrl +/− changes zoom, Ctrl+0 fits width, PgUp/PgDn changes page, arrows scroll, and Home/End navigates to the beginning/end. Zoom is limited to 25–400%.
 
 Choose **Read page text** from **Commands** to read the current page’s text in a read-only field. It uses the PDF’s existing text layer and, on sparse or image-only pages, offline OCR. Copy restrictions still apply. In Pages and Bookmarks, use Up/Down or Home/End to move and Enter to activate.
 
@@ -148,4 +154,4 @@ Search is capped at 10,000 matches and 512 UTF-8 bytes per query. Selectable tex
 
 ## License
 
-PDFree source: AGPL-3.0-only. MuPDF and mupdf-rs are AGPL licensed; Slint and other dependencies retain their own licenses. See LICENSE and THIRD_PARTY_NOTICES.md. Source is hosted at https://github.com/MesilimLLC/PDFree, where CI runs Windows and Linux format, Clippy, and workspace checks on pushes and pull requests.
+PDFree source: AGPL-3.0-only. MuPDF and mupdf-rs are AGPL licensed; Slint and other dependencies retain their own licenses. See LICENSE and THIRD_PARTY_NOTICES.md. Source is hosted at https://github.com/MesilimLLC/PDFree, where CI runs Windows, Linux, and macOS format, Clippy, and workspace checks on pushes and pull requests.

@@ -109,6 +109,14 @@ fn rank(label: &str, query: &str) -> Option<usize> {
     Some(score)
 }
 
+fn shortcut_hint(hint: &str) -> String {
+    if cfg!(target_os = "macos") {
+        hint.replace("Ctrl", "Cmd")
+    } else {
+        hint.to_owned()
+    }
+}
+
 fn page_number(input: &str, count: usize) -> Option<usize> {
     let input = input.trim();
     if !input.bytes().all(|b| b.is_ascii_digit()) {
@@ -405,7 +413,11 @@ impl State {
                     score + 1,
                     if query.is_empty() { group } else { "" },
                     label.into(),
-                    if reason.is_empty() { hint } else { reason }.into(),
+                    if reason.is_empty() {
+                        shortcut_hint(hint)
+                    } else {
+                        reason.to_owned()
+                    },
                     reason.is_empty(),
                     Command::Action(action),
                 );

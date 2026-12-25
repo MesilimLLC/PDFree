@@ -86,15 +86,7 @@ impl Default for UiSettings {
 }
 
 fn settings_path() -> Option<PathBuf> {
-    #[cfg(target_os = "linux")]
-    let base = linux_home_dir(
-        std::env::var_os("XDG_CONFIG_HOME").as_deref(),
-        std::env::var_os("HOME").as_deref(),
-        ".config",
-    )?;
-    #[cfg(not(target_os = "linux"))]
-    let base = local_app_base()?;
-    Some(app_dir(base).join("ui-settings.json"))
+    Some(config_dir()?.join("ui-settings.json"))
 }
 
 /// Folder that holds the settings. It never falls back to the current folder,
@@ -106,10 +98,14 @@ pub(crate) fn config_dir() -> Option<PathBuf> {
         std::env::var_os("HOME").as_deref(),
         ".config",
     )?;
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    let base = macos_library_dir(std::env::var_os("HOME").as_deref(), "Application Support")?;
+    #[cfg(windows)]
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())?;
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    let base = local_app_base()?;
     Some(app_dir(base))
 }
 
@@ -121,11 +117,18 @@ fn app_dir(base: PathBuf) -> PathBuf {
     base.join(name)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn local_app_base() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .or_else(|| std::env::current_dir().ok())
+}
+
+#[cfg(target_os = "macos")]
+fn macos_library_dir(home: Option<&std::ffi::OsStr>, folder: &str) -> Option<PathBuf> {
+    home.map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .map(|path| path.join("Library").join(folder))
 }
 
 #[cfg(target_os = "linux")]
@@ -387,6 +390,21 @@ mod tests {
             encode(&UiSettings::default())["motion_mode"],
             "follow-system"
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_config_path_uses_application_support() {
+        use std::ffi::OsStr;
+        assert_eq!(
+            macos_library_dir(Some(OsStr::new("/Users/test")), "Application Support"),
+            Some(PathBuf::from("/Users/test/Library/Application Support"))
+        );
+        assert_eq!(
+            macos_library_dir(Some(OsStr::new("relative")), "Application Support"),
+            None
+        );
+        assert_eq!(macos_library_dir(None, "Application Support"), None);
     }
 
     #[cfg(target_os = "linux")]

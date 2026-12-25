@@ -58,7 +58,7 @@ pub(crate) struct Editor {
     // Print copies actually handed to the OS printer (recorded under tests).
     #[cfg(test)]
     pub(super) printed: Vec<PathBuf>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) print_target: Option<pdfree_automation::PrintCopyTarget>,
 }
 impl State {
@@ -216,9 +216,15 @@ impl State {
                     self.editor.dialog_page + 1
                 };
                 self.editor.page_tool_summary = Some(if matches!(kind, ToolDialog::Merge) {
-                    format!("Merged PDF after page {at}. Ctrl+S to save.")
+                    format!(
+                        "Merged PDF after page {at}. {}",
+                        crate::shortcuts::save_hint()
+                    )
                 } else {
-                    format!("Inserted PDF after page {at}. Ctrl+S to save.")
+                    format!(
+                        "Inserted PDF after page {at}. {}",
+                        crate::shortcuts::save_hint()
+                    )
                 });
                 self.submit_edit(ui, EditCommand::Insert { paths, at });
             }
@@ -331,7 +337,7 @@ impl State {
             self.editor.operation,
             target.path().to_path_buf(),
         );
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             // The private print directory must be cleaned up exactly once,
             // after lp resolves or after any failure terminal event.
@@ -341,24 +347,24 @@ impl State {
                 pdfree_automation::cleanup_print_target(target);
             }
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let _ = target;
         self.file_started(ui, started, "Preparing to print…");
     }
-    #[cfg(any(test, not(target_os = "linux")))]
+    #[cfg(any(test, not(any(target_os = "linux", target_os = "macos"))))]
     fn invoke_print(&mut self, path: &std::path::Path) -> Result<(), String> {
         #[cfg(test)]
         {
             self.editor.printed.push(path.to_path_buf());
             Ok(())
         }
-        #[cfg(all(not(test), target_os = "linux"))]
+        #[cfg(all(not(test), any(target_os = "linux", target_os = "macos")))]
         {
             let _ = path;
-            // Linux CUPS submission is handled asynchronously from FileDone.
+            // CUPS submission is handled asynchronously from FileDone.
             Ok(())
         }
-        #[cfg(all(not(test), not(target_os = "linux")))]
+        #[cfg(all(not(test), not(any(target_os = "linux", target_os = "macos"))))]
         {
             pdfree_automation::invoke_system_print(path)
                 .map(|_| ())
@@ -629,8 +635,9 @@ impl State {
                     {
                         let count = pages.len();
                         self.editor.page_tool_summary = Some(format!(
-                            "Deleted {count} {}. Ctrl+S to save.",
-                            if count == 1 { "page" } else { "pages" }
+                            "Deleted {count} {}. {}",
+                            if count == 1 { "page" } else { "pages" },
+                            crate::shortcuts::save_hint()
                         ));
                         self.submit_edit(ui, EditCommand::DeletePages { pages });
                     } else {
@@ -834,7 +841,8 @@ impl State {
                             let range = page_ranges(&pages);
                             let noun = if pages.len() == 1 { "page" } else { "pages" };
                             self.editor.page_tool_summary = Some(format!(
-                                "Rotated {noun} {range} {direction}. Ctrl+S to save."
+                                "Rotated {noun} {range} {direction}. {}",
+                                crate::shortcuts::save_hint()
                             ));
                             self.submit_edit(
                                 ui,
@@ -855,8 +863,10 @@ impl State {
                         if to == from {
                             self.page_tool_message(ui, "Page is already at that position.");
                         } else {
-                            self.editor.page_tool_summary =
-                                Some(format!("Moved page {from} to {to}. Ctrl+S to save."));
+                            self.editor.page_tool_summary = Some(format!(
+                                "Moved page {from} to {to}. {}",
+                                crate::shortcuts::save_hint()
+                            ));
                             self.submit_edit(
                                 ui,
                                 EditCommand::Move {
@@ -872,7 +882,8 @@ impl State {
             "blank-page" if ui.get_can_assemble() => {
                 let after = self.page_now() + 1;
                 self.editor.page_tool_summary = Some(format!(
-                    "Inserted blank page after page {after}. Ctrl+S to save."
+                    "Inserted blank page after page {after}. {}",
+                    crate::shortcuts::save_hint()
                 ));
                 self.submit_edit(ui, EditCommand::Blank { at: after });
             }
@@ -1057,7 +1068,7 @@ impl State {
                 if self.editor.page_tool_operation.take() == Some(*operation) {
                     let message = self.editor.page_tool_summary.take().unwrap_or_else(|| {
                         if *dirty {
-                            "Change applied. Ctrl+S to save.".into()
+                            format!("Change applied. {}", crate::shortcuts::save_hint())
                         } else {
                             String::new()
                         }
@@ -1066,17 +1077,16 @@ impl State {
                 } else {
                     self.editor.page_tool_summary = None;
                     if ui.get_page_tools_visible() {
-                        self.page_tool_notice(
-                            ui,
-                            if *dirty {
-                                "Change applied. Ctrl+S to save."
-                            } else {
-                                ""
-                            },
-                            false,
-                        );
+                        let message = if *dirty {
+                            format!("Change applied. {}", crate::shortcuts::save_hint())
+                        } else {
+                            String::new()
+                        };
+                        self.page_tool_notice(ui, message, false);
                     } else if matches!(ui.get_file_message().as_str(), "Applying change…" | "")
-                        || ui.get_file_message().contains("Ctrl+S")
+                        || ui
+                            .get_file_message()
+                            .contains(&format!("{}+S", crate::shortcuts::modifier_name()))
                     {
                         ui.set_file_message("".into());
                     }
@@ -1144,7 +1154,7 @@ impl State {
             } if *document == self.document.document && *operation == self.editor.operation => {
                 ui.set_file_busy(false);
                 if *kind == FileAction::Print {
-                    #[cfg(all(not(test), target_os = "linux"))]
+                    #[cfg(all(not(test), any(target_os = "linux", target_os = "macos")))]
                     {
                         ui.set_file_message("Submitting PDF to CUPS…".into());
                         let target = self.editor.print_target.take();
@@ -1153,7 +1163,7 @@ impl State {
                             ui.set_file_message(error.into());
                         }
                     }
-                    #[cfg(any(test, not(target_os = "linux")))]
+                    #[cfg(any(test, not(any(target_os = "linux", target_os = "macos"))))]
                     ui.set_file_message(match self.invoke_print(path) {
                         Ok(()) => "Sent to the default printer.".into(),
                         Err(message) => message.into(),
@@ -1215,7 +1225,7 @@ impl State {
                     ui.set_file_message(message.as_str().into());
                 }
                 self.editor.pending_rename = None;
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 if let Some(target) = self.editor.print_target.take() {
                     pdfree_automation::cleanup_print_target(target);
                 }
@@ -1277,7 +1287,7 @@ impl State {
     }
 }
 
-#[cfg(all(target_os = "linux", not(test)))]
+#[cfg(all(any(target_os = "linux", target_os = "macos"), not(test)))]
 fn submit_print_to_cups(
     ui: slint::Weak<AppWindow>,
     path: PathBuf,

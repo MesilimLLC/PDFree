@@ -168,7 +168,19 @@ fn open_web_link(url: &str) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+fn open_web_link(url: &str) -> Result<(), String> {
+    let mut child = std::process::Command::new("open")
+        .arg(url)
+        .spawn()
+        .map_err(|error| format!("Could not open the web link: {error}"))?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn open_web_link(_url: &str) -> Result<(), String> {
     Err("Opening web links is unavailable on this platform.".into())
 }

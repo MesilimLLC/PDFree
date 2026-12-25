@@ -69,6 +69,7 @@ pub fn new_window() -> Result<AppWindow, slint::PlatformError> {
         crate::i18n::interpolate_overage(template.as_str(), excess, limit).into()
     });
     crate::i18n::apply_defaults(&ui, viewer_core::Locale::EnUs);
+    crate::shortcuts::apply(&ui);
     Ok(ui)
 }
 

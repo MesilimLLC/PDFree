@@ -8,7 +8,10 @@ mod app;
 mod capture;
 mod features;
 mod i18n;
+#[cfg(target_os = "macos")]
+mod macos_open;
 mod settings;
+mod shortcuts;
 mod trace;
 
 use slint::ComponentHandle;
@@ -146,7 +149,23 @@ fn start_motion_preference_monitor() {
         });
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+fn reduced_motion() -> bool {
+    let output = std::process::Command::new("defaults")
+        .args(["read", "com.apple.universalaccess", "reduceMotion"])
+        .output()
+        .ok()
+        .filter(|output| output.status.success());
+    matches!(
+        output
+            .as_ref()
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+            .as_deref(),
+        Some("1")
+    )
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn reduced_motion() -> bool {
     false
 }
@@ -252,7 +271,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .renderer_name("software".into());
     }
     selector.select()?;
+    #[cfg(target_os = "macos")]
+    macos_open::install();
     let ui = app::new_window()?;
+    #[cfg(target_os = "macos")]
+    macos_open::install();
     trace.event("window_created", serde_json::json!({}));
     // Restore remembered sidebar layout and colour scheme before first show.
     let saved_settings = std::rc::Rc::new(std::cell::RefCell::new(settings::load()));
@@ -736,7 +759,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 timer_state.borrow().show_agent_control(&ui);
             }
             let mut state = timer_state.borrow_mut();
-            let batch = std::mem::take(&mut *drops.borrow_mut());
+            let mut batch = std::mem::take(&mut *drops.borrow_mut());
+            #[cfg(target_os = "macos")]
+            {
+                // Launch Services can deliver the same path that argv already opened.
+                let pending = macos_open::take_pending();
+                if let Some(current) = state.document.path.as_deref() {
+                    batch.extend(
+                        pending
+                            .into_iter()
+                            .filter(|path| !macos_open::same_path(current, path)),
+                    );
+                } else {
+                    batch.extend(pending);
+                }
+            }
             if let [path] = batch.as_slice() {
                 state.request_drop(&ui, path.clone());
             } else if batch.len() > 1 {

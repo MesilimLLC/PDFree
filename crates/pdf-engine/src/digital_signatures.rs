@@ -1,7 +1,7 @@
 //! Incremental PDF signing. Private keys are imported into ephemeral platform memory.
 use crate::signature_cert::CertificateInfo;
 use mupdf::pdf::PdfDocument;
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::{
     fs::{self, File, OpenOptions},
@@ -40,7 +40,7 @@ impl SecretPassword {
         Self { wide, utf8 }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn as_utf8(&self) -> Result<&str> {
         let bytes = self
             .utf8
@@ -409,7 +409,7 @@ pub(crate) fn sign(
         ));
         let mut create = OpenOptions::new();
         create.write(true).create_new(true);
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         create.mode(0o600);
         match create.open(&path) {
             Ok(mut file) => {
@@ -451,7 +451,7 @@ pub(crate) fn sign(
         // creation and this write-back.
         let mut reopen = OpenOptions::new();
         reopen.write(true).truncate(true);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         reopen.custom_flags(libc::O_NOFOLLOW);
         let mut file = reopen.open(&stage.0).map_err(err)?;
         file.write_all(&bytes).map_err(err)?;
@@ -894,7 +894,7 @@ mod platform {
         Ok(signer)
     }
 }
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod platform {
     use super::*;
     use openssl::{
@@ -1081,7 +1081,7 @@ mod platform {
     }
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 mod platform {
     use super::*;
     pub(super) fn digest(bytes: &[u8]) -> Result<[u8; 32]> {
@@ -1098,17 +1098,17 @@ mod platform {
     pub(super) struct Signer;
     impl Signer {
         pub fn new(_bytes: &[u8], _password: &SecretPassword) -> Result<Self> {
-            Err("Certificate signing requires Windows or Linux.".into())
+            Err("Certificate signing requires Windows, Linux, or macOS.".into())
         }
         pub fn name(&self) -> &str {
             ""
         }
         pub fn sign(&self, _data: &[&[u8]]) -> Result<Vec<u8>> {
-            Err("Certificate signing requires Windows or Linux.".into())
+            Err("Certificate signing requires Windows, Linux, or macOS.".into())
         }
     }
     pub(super) fn verify(_cms: &[u8], _data: &[&[u8]]) -> Result<String> {
-        Err("Signature verification requires Windows or Linux.".into())
+        Err("Signature verification requires Windows, Linux, or macOS.".into())
     }
 }
 
@@ -1143,7 +1143,7 @@ mod snapshot_tests {
     }
 }
 
-#[cfg(all(test, any(windows, target_os = "linux")))]
+#[cfg(all(test, any(windows, target_os = "linux", target_os = "macos")))]
 mod tests {
     use super::*;
     #[test]

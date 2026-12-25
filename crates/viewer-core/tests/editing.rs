@@ -105,7 +105,7 @@ fn filename_rules_preserve_unicode_and_pdf_extension() {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
 #[test]
 fn filename_rules_reject_windows_hazards() {
     for bad in [
@@ -123,9 +123,9 @@ fn filename_rules_reject_windows_hazards() {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-fn linux_filename_rules_allow_posix_names_and_enforce_byte_limit() {
+fn posix_filename_rules_allow_posix_names_and_enforce_byte_limit() {
     assert_eq!(validate_pdf_name("A\\B: *? |"), Ok("A\\B: *? |.pdf".into()));
     assert!(validate_pdf_name("report.").is_ok());
     assert!(validate_pdf_name("report ").is_ok());

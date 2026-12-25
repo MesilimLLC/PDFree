@@ -325,7 +325,7 @@ fn rename_is_real_and_conflicts_never_overwrite_or_lose_source() {
             .any(|entry| entry.unwrap().file_name() == "NEW NAME.PDF")
     );
     assert!(engine.rename(1, 21, "CON.pdf".into()));
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
     assert!(matches!(
         wait(&engine, |e| matches!(
             e,
@@ -333,7 +333,7 @@ fn rename_is_real_and_conflicts_never_overwrite_or_lose_source() {
         )),
         Event::FileError { .. }
     ));
-    #[cfg(target_os = "linux")]
+    #[cfg(not(windows))]
     {
         assert!(matches!(
             wait(&engine, |e| matches!(
@@ -477,7 +477,7 @@ fn print_copy_needs_only_print_permission() {
         }
     ));
     assert!(target.exists());
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let source_doc = mupdf::pdf::PdfDocument::try_from(
             mupdf::Document::open(source.to_str().unwrap()).unwrap(),

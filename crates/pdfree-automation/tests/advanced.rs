@@ -510,7 +510,7 @@ fn print_entrypoint_exists_and_reports_platform_shape() {
     assert_eq!(session.print().unwrap_err().code(), "cancelled");
 }
 
-#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 #[test]
 fn print_submission_outcome_is_structured_and_never_poisons_the_session() {
     // A real print submission through the session surface. CI hosts have no
@@ -523,7 +523,9 @@ fn print_submission_outcome_is_structured_and_never_poisons_the_session() {
         Ok(result) => {
             assert!(result.submitted);
             assert!(
-                result.platform == "windows" || result.platform == "linux",
+                result.platform == "windows"
+                    || result.platform == "linux"
+                    || result.platform == "macos",
                 "the platform shape is reported: {}",
                 result.platform
             );
