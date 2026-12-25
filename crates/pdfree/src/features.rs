@@ -94,6 +94,7 @@ impl ReaderTools {
         self.drag = None;
         ui.set_selection_text("".into());
         ui.set_selection_single_page(false);
+        ui.set_highlight_bar_visible(false);
     }
     #[cfg(test)]
     pub fn test_text(&self, page: usize) -> Option<Arc<PageText>> {
@@ -106,6 +107,7 @@ impl ReaderTools {
         self.search_id = next;
         ui.set_selection_text("".into());
         ui.set_selection_single_page(false);
+        ui.set_highlight_bar_visible(false);
         ui.set_search_query("".into());
         ui.set_search_status("".into());
         ui.set_can_copy(false);
@@ -412,12 +414,59 @@ impl ReaderTools {
                 }
             }
         }
+        let mut last_selection = None;
         for (page, selection) in &self.selections {
             for rect in &selection.rects {
                 append(*page, rect, true);
+                if let Some(surface) = layout.pages.get(*page)
+                    && surface.width > 0.
+                    && surface.height > 0.
+                {
+                    last_selection = Some(OverlaySurface {
+                        x: surface.x + rect.left * scale,
+                        y: surface.y + rect.top * scale,
+                        w: (rect.right - rect.left).max(0.0) * scale,
+                        h: (rect.bottom - rect.top).max(0.0) * scale,
+                        selected: true,
+                    });
+                }
             }
         }
         ui.set_overlays(ModelRc::new(VecModel::from(rectangles)));
+        Self::place_highlight_bar(ui, last_selection);
+    }
+
+    fn place_highlight_bar(ui: &AppWindow, last: Option<OverlaySurface>) {
+        const BAR_W: f32 = 134.;
+        const BAR_H: f32 = 38.;
+        let Some(last) = last.filter(|_| {
+            ui.get_selection_single_page()
+                && !ui.get_selection_text().is_empty()
+                && ui.get_can_annotate()
+        }) else {
+            ui.set_highlight_bar_visible(false);
+            return;
+        };
+        // Overlay coordinates are document pixels. The viewport clips that
+        // surface, so keep the bar inside the visible region rather than the
+        // full document.
+        let vis_left = (-ui.get_scroll_x()).max(0.);
+        let vis_top = (-ui.get_scroll_y()).max(0.);
+        let vis_right = (vis_left + ui.get_view_width().max(1.)).min(ui.get_document_width());
+        let vis_bottom = (vis_top + ui.get_view_height().max(1.)).min(ui.get_document_height());
+        let mut x = last.x + last.w + 8.;
+        if x + BAR_W > vis_right {
+            x = last.x - BAR_W - 8.;
+        }
+        let min_x = vis_left;
+        let max_x = (vis_right - BAR_W).max(min_x);
+        x = x.clamp(min_x, max_x);
+        let min_y = vis_top;
+        let max_y = (vis_bottom - BAR_H).max(min_y);
+        let y = (last.y + (last.h - BAR_H) / 2.).clamp(min_y, max_y);
+        ui.set_highlight_bar_x(x);
+        ui.set_highlight_bar_y(y);
+        ui.set_highlight_bar_visible(true);
     }
 
     pub fn thumbnails(&mut self, ui: &AppWindow, engine: &Engine, document: u64, count: usize) {
