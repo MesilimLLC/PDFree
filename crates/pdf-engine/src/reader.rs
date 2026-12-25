@@ -15,6 +15,7 @@ pub(crate) struct Reader {
     reading_text: Option<usize>,
     text_cache: HashMap<usize, Arc<PageText>>,
     ocr_cache: HashMap<usize, Arc<PageText>>,
+    ocr_language: String,
     thumbnails: VecDeque<usize>,
     thumbnail_cache: HashMap<usize, (TileKey, Arc<PixelTile>)>,
     thumbnail_wanted: HashSet<usize>,
@@ -236,11 +237,21 @@ fn page_text(
     if !crate::ocr_text::needs_ocr(doc, page, &native) {
         return Ok(native);
     }
+    let language = _shared
+        .ocr_language
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone();
+    if reader.ocr_language != language {
+        reader.ocr_cache.clear();
+        reader.text_cache.clear();
+        reader.ocr_language = language.clone();
+    }
     if let Some(cached) = reader.ocr_cache.get(&page) {
         return Ok(crate::ocr_text::merge_text(native, (**cached).clone()));
     }
     let cancel = AtomicBool::new(false);
-    match crate::ocr_text::recognize_page(doc, page, "eng", &cancel) {
+    match crate::ocr_text::recognize_page(doc, page, &language, &cancel) {
         Ok(ocr) => {
             let ocr = Arc::new(ocr);
             reader.ocr_cache.insert(page, ocr.clone());

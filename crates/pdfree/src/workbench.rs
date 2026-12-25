@@ -666,17 +666,71 @@ impl State {
             );
             return;
         }
+        if !ui.get_can_copy() {
+            ui.set_file_message("Copying is not permitted.".into());
+            return;
+        }
+        if self.searchable_rx.is_some() || ui.get_file_busy() {
+            ui.set_file_message("A file operation is already running. Try again.".into());
+            return;
+        }
+        let language =
+            crate::i18n::ocr_language(crate::i18n::locale_for_index(ui.get_form_locale()));
+        self.engine.set_ocr_language(language);
+        ui.set_file_busy(true);
         ui.set_file_message("Recognizing sparse pages…".into());
-        match pdfree_automation::write_searchable_copy(&path, &output, "eng") {
-            Ok(pages) => ui.set_file_message(
-                format!(
-                    "Wrote {} with a searchable text layer on {pages} page{}.",
-                    output.display(),
-                    if pages == 1 { "" } else { "s" }
-                )
-                .into(),
-            ),
-            Err(error) => ui.set_file_message(error.into()),
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker_cancel = cancel.clone();
+        let worker_path = path.clone();
+        let worker_output = output.clone();
+        let language = language.to_string();
+        std::thread::spawn(move || {
+            let result = pdfree_automation::write_searchable_copy_with_cancel(
+                &worker_path,
+                &worker_output,
+                &language,
+                None,
+                &worker_cancel,
+            )
+            .map(|pages| (worker_output, pages));
+            let _ = tx.send(result);
+        });
+        self.searchable_cancel = Some(cancel);
+        self.searchable_rx = Some(rx);
+    }
+
+    pub(super) fn finish_searchable_copy(&mut self, ui: &AppWindow) {
+        let Some(rx) = self.searchable_rx.as_ref() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Ok((output, pages))) => {
+                self.searchable_rx = None;
+                self.searchable_cancel = None;
+                ui.set_file_busy(false);
+                ui.set_file_message(
+                    format!(
+                        "Wrote {} with a searchable text layer on {pages} page{}.",
+                        output.display(),
+                        if pages == 1 { "" } else { "s" }
+                    )
+                    .into(),
+                );
+            }
+            Ok(Err(error)) => {
+                self.searchable_rx = None;
+                self.searchable_cancel = None;
+                ui.set_file_busy(false);
+                ui.set_file_message(error.into());
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.searchable_rx = None;
+                self.searchable_cancel = None;
+                ui.set_file_busy(false);
+                ui.set_file_message("Searchable copy failed.".into());
+            }
         }
     }
 

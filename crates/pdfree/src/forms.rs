@@ -3172,6 +3172,8 @@ impl State {
         if action == "form-language" {
             let locale = crate::i18n::locale_for_index(ui.get_form_locale());
             crate::i18n::apply(ui, locale);
+            self.engine
+                .set_ocr_language(crate::i18n::ocr_language(locale));
             // A new field starts with the chosen local formats. A selected
             // field keeps the formats stored in the document.
             if !ui.get_form_selected() {
@@ -5920,6 +5922,8 @@ impl State {
         let copy = crate::i18n::text(crate::i18n::locale_for_index(ui.get_form_locale()));
         let value = if blank {
             copy.field_blank.to_string()
+        } else if ui.get_form_password() {
+            copy.field_hidden.to_string()
         } else {
             short_text(&draft)
         };

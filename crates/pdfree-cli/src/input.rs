@@ -26,6 +26,10 @@ impl Source {
         &self.path
     }
 
+    pub fn password(&self) -> Option<&str> {
+        self.password.as_deref()
+    }
+
     pub fn new(source: &SourceArgs, timeout_ms: u64) -> Result<Self, AutoError> {
         let password = source
             .password_env

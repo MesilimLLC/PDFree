@@ -74,7 +74,7 @@ pub(crate) fn merge_text(native: PageText, ocr: PageText) -> PageText {
 }
 
 pub(crate) fn search_page(page: usize, text: &PageText, query: &str) -> Vec<SearchHit> {
-    let needle = query.trim().to_lowercase();
+    let needle = fold_chars(query.trim());
     if needle.is_empty() {
         return Vec::new();
     }
@@ -86,33 +86,40 @@ pub(crate) fn search_page(page: usize, text: &PageText, query: &str) -> Vec<Sear
         while line_end < text.glyphs.len() && text.glyphs[line_end].line == line {
             line_end += 1;
         }
-        let hay: String = text.glyphs[line_start..line_end]
-            .iter()
-            .map(|glyph| glyph.ch)
-            .collect::<String>()
-            .to_lowercase();
-        let mut from = 0;
-        while let Some(offset) = hay[from..].find(&needle) {
-            let start = from + offset;
-            let end = start + needle.len();
-            let rects = text.glyphs[line_start..line_end]
-                .iter()
-                .enumerate()
-                .filter(|(index, _)| {
-                    let glyph_start = hay[..*index].chars().count();
-                    let glyph_end = glyph_start + 1;
-                    glyph_end > start && glyph_start < end
-                })
-                .map(|(_, glyph)| glyph.bounds)
-                .collect::<Vec<_>>();
-            if !rects.is_empty() {
-                hits.push(SearchHit { page, rects });
+        let mut hay = Vec::new();
+        let mut owners = Vec::new();
+        for (index, glyph) in text.glyphs[line_start..line_end].iter().enumerate() {
+            for folded in fold_chars(&glyph.ch.to_string()) {
+                hay.push(folded);
+                owners.push(index);
             }
-            from = start + needle.len().max(1);
+        }
+        let mut from = 0;
+        while from + needle.len() <= hay.len() {
+            if hay[from..from + needle.len()] == needle {
+                let mut rects = Vec::new();
+                let mut last = None;
+                for owner in &owners[from..from + needle.len()] {
+                    if last != Some(*owner) {
+                        rects.push(text.glyphs[line_start + owner].bounds);
+                        last = Some(*owner);
+                    }
+                }
+                if !rects.is_empty() {
+                    hits.push(SearchHit { page, rects });
+                }
+                from += needle.len();
+            } else {
+                from += 1;
+            }
         }
         line_start = line_end;
     }
     hits
+}
+
+fn fold_chars(text: &str) -> Vec<char> {
+    text.chars().flat_map(char::to_lowercase).collect()
 }
 
 fn page_text_from_words(words: &[crate::detection::Word]) -> PageText {
@@ -167,20 +174,46 @@ fn page_text_from_words(words: &[crate::detection::Word]) -> PageText {
 
 /// Write a new PDF whose sparse pages carry an invisible OCR text layer.
 pub fn write_searchable_copy(input: &Path, output: &Path, language: &str) -> Result<usize, String> {
+    write_searchable_copy_with_cancel(input, output, language, None, &AtomicBool::new(false))
+}
+
+pub fn write_searchable_copy_with_cancel(
+    input: &Path,
+    output: &Path,
+    language: &str,
+    password: Option<&str>,
+    cancel: &AtomicBool,
+) -> Result<usize, String> {
     if output.exists() {
         return Err("The output file already exists.".into());
     }
     let mut doc = PdfDocument::open(input.to_str().ok_or("The PDF path is not valid text.")?)
         .map_err(|error| error.to_string())?;
+    if doc.needs_password().map_err(|error| error.to_string())? {
+        let Some(password) = password else {
+            return Err("This PDF needs a password.".into());
+        };
+        if !doc
+            .authenticate(password)
+            .map_err(|error| error.to_string())?
+        {
+            return Err("The password was rejected.".into());
+        }
+    }
+    if !crate::forms::permissions(&doc).contains(mupdf::pdf::Permission::COPY) {
+        return Err("Copying is not permitted.".into());
+    }
     let pages = doc.page_count().map_err(|error| error.to_string())? as usize;
-    let cancel = AtomicBool::new(false);
     let mut written = 0usize;
     for page in 0..pages {
+        if cancel.load(std::sync::atomic::Ordering::Acquire) {
+            return Err("Searchable copy cancelled.".into());
+        }
         let native = native_page_text(&doc, page)?;
         if !needs_ocr(&doc, page, &native) {
             continue;
         }
-        let ocr = recognize_page(&doc, page, language, &cancel)?;
+        let ocr = recognize_page(&doc, page, language, cancel)?;
         let text = merge_text(native, ocr);
         if text.glyphs.is_empty() {
             continue;
@@ -188,12 +221,29 @@ pub fn write_searchable_copy(input: &Path, output: &Path, language: &str) -> Res
         append_invisible_text(&mut doc, page, &text)?;
         written += 1;
     }
-    doc.save(
+    let staging = output.with_file_name(format!(
+        ".{}.searchable-{}.pdf",
         output
-            .to_str()
-            .ok_or("The output path is not valid text.")?,
-    )
-    .map_err(|error| error.to_string())?;
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("pdfree"),
+        std::process::id()
+    ));
+    let save = doc
+        .save(
+            staging
+                .to_str()
+                .ok_or("The output path is not valid text.")?,
+        )
+        .map_err(|error| error.to_string());
+    if let Err(error) = save {
+        let _ = std::fs::remove_file(&staging);
+        return Err(error);
+    }
+    if let Err(error) = crate::files::move_no_replace(&staging, output) {
+        let _ = std::fs::remove_file(&staging);
+        return Err(error.to_string());
+    }
     Ok(written)
 }
 
@@ -261,10 +311,7 @@ fn append_invisible_text(
     let mut page_obj = doc
         .find_page(page as i32)
         .map_err(|error| error.to_string())?;
-    let mut resources = page_obj
-        .get_dict("Resources")
-        .map_err(|error| error.to_string())?
-        .unwrap_or_else(|| doc.new_dict().unwrap());
+    let mut resources = page_resources(doc, &page_obj)?;
     let mut fonts = resources
         .get_dict("Font")
         .ok()
@@ -325,16 +372,26 @@ fn append_invisible_text(
         .get_dict("Contents")
         .map_err(|error| error.to_string())?;
     if let Some(existing) = existing {
-        let mut array = doc.new_array().map_err(|error| error.to_string())?;
-        array
-            .array_push(existing)
-            .map_err(|error| error.to_string())?;
-        array
-            .array_push(stream)
-            .map_err(|error| error.to_string())?;
-        page_obj
-            .dict_put("Contents", array)
-            .map_err(|error| error.to_string())?;
+        if existing.is_array().map_err(|error| error.to_string())? {
+            let mut array = existing.copy_array().map_err(|error| error.to_string())?;
+            array
+                .array_push(stream)
+                .map_err(|error| error.to_string())?;
+            page_obj
+                .dict_put("Contents", array)
+                .map_err(|error| error.to_string())?;
+        } else {
+            let mut array = doc.new_array().map_err(|error| error.to_string())?;
+            array
+                .array_push(existing)
+                .map_err(|error| error.to_string())?;
+            array
+                .array_push(stream)
+                .map_err(|error| error.to_string())?;
+            page_obj
+                .dict_put("Contents", array)
+                .map_err(|error| error.to_string())?;
+        }
     } else {
         page_obj
             .dict_put("Contents", stream)
@@ -343,10 +400,86 @@ fn append_invisible_text(
     Ok(())
 }
 
+fn page_resources(
+    doc: &PdfDocument,
+    page_obj: &mupdf::pdf::PdfObject,
+) -> Result<mupdf::pdf::PdfObject, String> {
+    if let Some(direct) = page_obj
+        .get_dict("Resources")
+        .map_err(|error| error.to_string())?
+    {
+        return Ok(direct);
+    }
+    let mut resources = doc.new_dict().map_err(|error| error.to_string())?;
+    if let Some(inherited) = page_obj
+        .get_dict_inheritable("Resources")
+        .map_err(|error| error.to_string())?
+    {
+        let len = inherited.dict_len().map_err(|error| error.to_string())?;
+        for index in 0..len {
+            let Some(key) = inherited
+                .get_dict_key(index as i32)
+                .map_err(|error| error.to_string())?
+            else {
+                continue;
+            };
+            let Some(value) = inherited
+                .get_dict_val(index as i32)
+                .map_err(|error| error.to_string())?
+            else {
+                continue;
+            };
+            let name = key.as_name().map_err(|error| error.to_string())?;
+            resources
+                .dict_put(std::str::from_utf8(&name).unwrap_or(""), value)
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(resources)
+}
+
 fn overlaps_native(native: &PageText, bounds: TextRect) -> bool {
     native.glyphs.iter().any(|glyph| {
         let overlap_w = glyph.bounds.right.min(bounds.right) - glyph.bounds.left.max(bounds.left);
         let overlap_h = glyph.bounds.bottom.min(bounds.bottom) - glyph.bounds.top.max(bounds.top);
         overlap_w > 0.0 && overlap_h > 0.0
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn glyph(ch: char, line: usize, left: f32) -> TextGlyph {
+        TextGlyph {
+            ch,
+            line,
+            bounds: TextRect {
+                left,
+                top: 0.0,
+                right: left + 1.0,
+                bottom: 1.0,
+            },
+        }
+    }
+
+    #[test]
+    fn search_maps_multibyte_matches_to_the_right_glyphs() {
+        let text = PageText {
+            glyphs: "café latte"
+                .chars()
+                .enumerate()
+                .map(|(index, ch)| glyph(ch, 0, index as f32))
+                .collect(),
+            truncated: false,
+        };
+        let hits = search_page(0, &text, "LATTE");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].rects.len(), 5);
+        assert!((hits[0].rects[0].left - 5.0).abs() < f32::EPSILON);
+        let accented = search_page(0, &text, "café");
+        assert_eq!(accented.len(), 1);
+        assert_eq!(accented[0].rects.len(), 4);
+        assert!((accented[0].rects[0].left - 0.0).abs() < f32::EPSILON);
+    }
 }

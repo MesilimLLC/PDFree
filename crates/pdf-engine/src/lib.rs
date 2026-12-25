@@ -15,7 +15,7 @@ pub use digital_signatures::{
     SecretPassword, SignatureDetails, SignatureIntegrity, SigningDetails, SigningRequest,
     verify_signature,
 };
-pub use ocr_text::write_searchable_copy;
+pub use ocr_text::{write_searchable_copy, write_searchable_copy_with_cancel};
 pub use signature_cert::CertificateInfo;
 mod navigation;
 mod page_raster;
@@ -464,6 +464,7 @@ struct Shared {
     active: AtomicBool,
     generation: AtomicU64,
     search: AtomicU64,
+    ocr_language: Mutex<String>,
     stopping: AtomicBool,
     file_busy: AtomicBool,
     event_wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
@@ -560,6 +561,7 @@ impl Engine {
             active: AtomicBool::new(false),
             generation: AtomicU64::new(0),
             search: AtomicU64::new(0),
+            ocr_language: Mutex::new("eng".into()),
             stopping: AtomicBool::new(false),
             file_busy: AtomicBool::new(false),
             event_wake: Mutex::new(None),
@@ -693,6 +695,17 @@ impl Engine {
     /// Request a single page for the text reader without replacing the resident selection batch.
     pub fn reading_text(&self, document: u64, page: usize) {
         self.shared.desired.lock().unwrap().reading_text = Some((document, page));
+        let _ = self.wake.try_send(());
+    }
+
+    /// OCR language for sparse-page search, selection, and copy: "eng" or "spa".
+    pub fn set_ocr_language(&self, language: &str) {
+        let language = if language == "spa" { "spa" } else { "eng" };
+        *self
+            .shared
+            .ocr_language
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = language.into();
         let _ = self.wake.try_send(());
     }
 
@@ -1057,6 +1070,7 @@ mod request_tests {
                 active: AtomicBool::new(true),
                 generation: AtomicU64::new(1),
                 search: AtomicU64::new(0),
+                ocr_language: Mutex::new("eng".into()),
                 stopping: AtomicBool::new(false),
                 file_busy: AtomicBool::new(false),
                 event_wake: Mutex::new(None),

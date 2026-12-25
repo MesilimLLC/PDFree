@@ -126,15 +126,25 @@ fn scanned_page_ocr_makes_text_selectable_and_searchable() {
     wait(&engine, |event| {
         matches!(event, Event::Opened { document: 2, .. })
     });
-    engine.search(2, 2, "Date");
-    let Event::SearchPage { hits, .. } = wait(&engine, |event| {
-        matches!(event, Event::SearchPage { done: true, .. })
-    }) else {
-        unreachable!()
-    };
+    let saved = PdfDocument::open(output.to_str().unwrap()).unwrap();
+    let native = saved
+        .load_page(0)
+        .unwrap()
+        .to_text_page(mupdf::TextPageFlags::empty())
+        .unwrap();
+    let mut extracted = String::new();
+    for block in native.blocks() {
+        for line in block.lines() {
+            for ch in line.chars() {
+                if let Some(value) = ch.char() {
+                    extracted.push(value);
+                }
+            }
+        }
+    }
     assert!(
-        !hits.is_empty(),
-        "the saved copy should keep a searchable Date label"
+        extracted.to_lowercase().contains("date"),
+        "the saved copy must contain native Date text, got {extracted:?}"
     );
     let _ = std::fs::remove_file(path);
     let _ = std::fs::remove_file(output);

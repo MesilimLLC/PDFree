@@ -90,6 +90,8 @@ pub struct State {
     pub(crate) agent_control_file: Option<PathBuf>,
     deck: Vec<workbench::Command>,
     map_stamp: Option<(i32, i32)>,
+    searchable_rx: Option<std::sync::mpsc::Receiver<Result<(PathBuf, usize), String>>>,
+    searchable_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl State {
@@ -127,6 +129,8 @@ impl State {
             agent_control_file: None,
             deck: Vec::new(),
             map_stamp: None,
+            searchable_rx: None,
+            searchable_cancel: None,
         }
     }
 
@@ -172,6 +176,9 @@ impl State {
     }
 
     fn reset_document_ui(&mut self, ui: &AppWindow) {
+        if let Some(cancel) = &self.searchable_cancel {
+            cancel.store(true, std::sync::atomic::Ordering::Release);
+        }
         self.finish_zoom_motion(ui);
         self.reset_forms(ui);
         self.reset_editor(ui);
@@ -566,6 +573,7 @@ impl State {
     }
 
     pub fn tick(&mut self, ui: &AppWindow) {
+        self.finish_searchable_copy(ui);
         self.form_search_tick(ui);
         self.form_blur(ui);
         if ui.get_ready() && !self.viewport.layout.pages.is_empty() {

@@ -107,9 +107,14 @@ pub fn make_searchable(args: MakeSearchableArgs) -> Outcome {
         pdfree_automation::validate_ocr_language(&args.language)?;
         let source = Source::try_from(&args.common)?;
         let output = new_output(&args.output, "pdf")?;
-        let pages =
-            pdfree_automation::write_searchable_copy(source.path(), &output, &args.language)
-                .map_err(AutoError::engine)?;
+        let pages = pdfree_automation::write_searchable_copy_with_cancel(
+            source.path(),
+            &output,
+            &args.language,
+            source.password(),
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .map_err(AutoError::engine)?;
         Ok(Done {
             output: Some(output.clone()),
             result: serde_json::json!({
