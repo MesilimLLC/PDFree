@@ -4099,6 +4099,40 @@ impl State {
         // after an edit must not move the document or take focus back.
         self.form_select_inner(ui, index, true, true);
     }
+
+    /// Choose the field under a page click. Expanded hit boxes can overlap, so
+    /// a point inside a field wins over a neighbour's padding.
+    pub fn form_hit(&mut self, ui: &AppWindow, x: f32, y: f32) {
+        let surfaces = ui.get_form_surfaces();
+        let mut inside = None;
+        let mut padded = None;
+        let mut padded_distance = f32::MAX;
+        for index in 0..surfaces.row_count() {
+            let Some(field) = surfaces.row_data(index) else {
+                continue;
+            };
+            let left = field.x;
+            let top = field.y;
+            let right = field.x + field.w;
+            let bottom = field.y + field.h;
+            if x >= left && x <= right && y >= top && y <= bottom {
+                inside = Some(field.index);
+                break;
+            }
+            if x >= left - 4.0 && x <= right + 4.0 && y >= top - 4.0 && y <= bottom + 4.0 {
+                let cx = (left + right) * 0.5;
+                let cy = (top + bottom) * 0.5;
+                let distance = (x - cx).hypot(y - cy);
+                if distance < padded_distance {
+                    padded_distance = distance;
+                    padded = Some(field.index);
+                }
+            }
+        }
+        if let Some(index) = inside.or(padded) {
+            self.form_select(ui, index);
+        }
+    }
     fn form_select_inner(&mut self, ui: &AppWindow, index: i32, reveal: bool, focus: bool) {
         if ui.get_file_busy() {
             return;
@@ -4135,8 +4169,13 @@ impl State {
                     focus,
                     handle_focus: None,
                 });
+                return;
             }
-            return;
+            // A refused draft stays on the current field. A commit that did
+            // not start an edit can still move to the field the person chose.
+            if self.form_draft_pending(ui) {
+                return;
+            }
         }
         if changed {
             self.forms.drag = None;

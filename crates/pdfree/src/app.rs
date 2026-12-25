@@ -207,6 +207,7 @@ impl State {
         ui.set_document_signed(false);
         ui.set_search_visible(false);
         ui.set_highlight_mode(false);
+        ui.set_highlight_color(0);
         ui.set_highlight_options_visible(false);
         ui.set_page_menu_visible(false);
         ui.set_context_visible(false);

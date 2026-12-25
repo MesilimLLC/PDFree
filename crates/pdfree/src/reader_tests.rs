@@ -184,6 +184,14 @@ fn highlight_options_are_available_and_keyboard_usable_at_narrow_width() {
     assert_eq!(trigger.accessible_enabled(), Some(true));
     ui.invoke_toggle_highlight_options();
     assert!(ui.get_highlight_options_visible());
+    ui.set_highlight_mode(true);
+    press_key(&ui, Key::Escape.into());
+    assert!(!ui.get_highlight_options_visible());
+    assert!(
+        ui.get_highlight_mode(),
+        "Escape must close highlight options without turning the highlighter off"
+    );
+    ui.invoke_toggle_highlight_options();
     crate::capture::snapshot(&ui, "highlight-options-compact").unwrap();
     press_key(&ui, Key::RightArrow.into());
     press_key(&ui, Key::Return.into());
@@ -1157,6 +1165,13 @@ fn forms_drawing_filling_and_type_conversion_use_native_history() {
     });
     let callback = state.clone();
     let weak = ui.as_weak();
+    ui.on_form_hit(move |x, y| {
+        callback
+            .borrow_mut()
+            .form_hit(&weak.upgrade().unwrap(), x, y)
+    });
+    let callback = state.clone();
+    let weak = ui.as_weak();
     ui.on_form_drag(move |i, x, y, phase, resize| {
         callback
             .borrow_mut()
@@ -2011,6 +2026,13 @@ fn detect_fields_on_flat_printed_form_are_shown_and_fillable() {
     });
     let callback = state.clone();
     let weak = ui.as_weak();
+    ui.on_form_hit(move |x, y| {
+        callback
+            .borrow_mut()
+            .form_hit(&weak.upgrade().unwrap(), x, y)
+    });
+    let callback = state.clone();
+    let weak = ui.as_weak();
     ui.on_form_drag(move |i, x, y, phase, resize| {
         callback
             .borrow_mut()
@@ -2177,6 +2199,11 @@ fn detect_fields_on_flat_printed_form_are_shown_and_fillable() {
         state.borrow_mut().tick(&ui);
     }
     wait(&mut state.borrow_mut(), &ui, |_, u| !u.get_file_busy());
+    assert_eq!(
+        ui.get_form_label(),
+        "Taken by",
+        "one click on another field must open that field after the draft commits"
+    );
     let after_drift = state
         .borrow()
         .forms
@@ -7836,6 +7863,13 @@ fn review_queue_suggests_types_and_confirms_high_confidence_fields() {
             .borrow_mut()
             .form_select(&weak.upgrade().unwrap(), index)
     });
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_form_hit(move |x, y| {
+        callback
+            .borrow_mut()
+            .form_hit(&weak.upgrade().unwrap(), x, y)
+    });
     state.borrow_mut().open(&ui, fixture("office.pdf"));
     wait(&mut state.borrow_mut(), &ui, |_, u| u.get_ready());
     state.borrow_mut().action(&ui, "form-prepare");
@@ -8134,6 +8168,13 @@ fn confirming_a_review_field_outside_the_queue_front_advances_the_queue() {
         callback
             .borrow_mut()
             .form_select(&weak.upgrade().unwrap(), index)
+    });
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_form_hit(move |x, y| {
+        callback
+            .borrow_mut()
+            .form_hit(&weak.upgrade().unwrap(), x, y)
     });
     state.borrow_mut().open(&ui, fixture("office.pdf"));
     wait(&mut state.borrow_mut(), &ui, |_, u| u.get_ready());
@@ -12851,6 +12892,10 @@ fn form_focus_harness() -> (Rc<MinimalSoftwareWindow>, AppWindow, Rc<RefCell<Sta
         shared
             .borrow_mut()
             .form_select(&weak.upgrade().unwrap(), index);
+    });
+    let (shared, weak) = (state.clone(), ui.as_weak());
+    ui.on_form_hit(move |x, y| {
+        shared.borrow_mut().form_hit(&weak.upgrade().unwrap(), x, y);
     });
     let (shared, weak) = (state.clone(), ui.as_weak());
     ui.on_deck_update(move |text| {
