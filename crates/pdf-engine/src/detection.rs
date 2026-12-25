@@ -92,6 +92,10 @@ struct PageInput {
     blocked: Vec<TextRect>,
     name_prefix: String,
     supplement_ocr: bool,
+    // A page-covering scan image means any text layer is OCR output whose
+    // word boxes are estimates, so the text-ink mask must not run: it would
+    // erase the scanned strokes the raster pass exists to measure.
+    scan_dominated: bool,
 }
 fn language_model(language: &str) -> Option<(&'static str, &'static str)> {
     match language {
@@ -616,15 +620,42 @@ fn snapshot(doc: &PdfDocument, page: usize, name_prefix: String) -> Result<PageI
         .iter()
         .map(|word| word.text.chars().filter(|ch| ch.is_alphanumeric()).count())
         .sum::<usize>();
-    let supplement_ocr = images.iter().any(|r| {
+    let covers_page = |r: &TextRect| {
         let area = (r.right - r.left).max(0.) * (r.bottom - r.top).max(0.);
         area >= 0.75 * page_area
             && r.left <= 0.05 * bounds.width()
             && r.top <= 0.05 * bounds.height()
             && r.right >= 0.95 * bounds.width()
             && r.bottom >= 0.95 * bounds.height()
-    }) && words.len() <= 5
-        && native_chars <= 24;
+    };
+    let scan_dominated = images.iter().any(covers_page);
+    let supplement_ocr = scan_dominated && words.len() <= 5 && native_chars <= 24;
+    // A control-sized bitmap is exempt from the artwork block only when its
+    // interior is mostly white. Hollow and checkmarked checkbox bitmaps are;
+    // a solid bitmap is a bullet or ornament whose solid fill the raster pass
+    // would otherwise pair with a side caption as a marked checkbox.
+    let interior_dark = |r: &TextRect| {
+        let inset_x = (r.right - r.left) * 0.2;
+        let inset_y = (r.bottom - r.top) * 0.2;
+        let x0 = ((r.left + inset_x) * scale).max(0.) as usize;
+        let y0 = ((r.top + inset_y) * scale).max(0.) as usize;
+        let x1 = (((r.right - inset_x) * scale) as usize).min(width as usize);
+        let y1 = (((r.bottom - inset_y) * scale) as usize).min(height as usize);
+        if x0 >= x1 || y0 >= y1 {
+            return 0.;
+        }
+        let mut dark = 0usize;
+        let mut total = 0usize;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                total += 1;
+                if gray[y * width as usize + x] < 128 {
+                    dark += 1;
+                }
+            }
+        }
+        dark as f32 / total as f32
+    };
     blocked.extend(images.into_iter().filter(|r| {
         let (width, height) = (r.right - r.left, r.bottom - r.top);
         let area = width.max(0.) * height.max(0.);
@@ -634,7 +665,8 @@ fn snapshot(doc: &PdfDocument, page: usize, name_prefix: String) -> Result<PageI
         // convincing noise boxes under raster analysis.
         let control_sized = width <= crate::constants::MAX_CHECKBOX_SIZE
             && height <= crate::constants::MAX_CHECKBOX_SIZE;
-        area > 0. && area <= 0.20 * page_area && !control_sized
+        let exempt = control_sized && interior_dark(r) < crate::constants::MAX_BOX_INTERIOR_DARK;
+        area > 0. && area <= 0.20 * page_area && !exempt
     }));
     Ok(PageInput {
         page,
@@ -649,6 +681,7 @@ fn snapshot(doc: &PdfDocument, page: usize, name_prefix: String) -> Result<PageI
         blocked,
         name_prefix,
         supplement_ocr,
+        scan_dominated,
     })
 }
 
@@ -1006,7 +1039,10 @@ fn label_distance(w: &Word, r: TextRect, checkbox: bool, line: bool) -> Option<f
         !line || w.rect.bottom >= r.bottom - crate::constants::OPEN_LINE_LABEL_OVERLAP;
     // A caption overlapping the box's own line is a same-line caption; only
     // vertical separation penalizes it, so it beats a heading one line over.
-    let aligned = w.rect.top < r.bottom && w.rect.bottom > r.top;
+    // Only small controls read this way: a tall field overlaps every row it
+    // spans, so zeroing there would let a lower row's word outscore the real
+    // caption beside the field's top line.
+    let aligned = checkbox && w.rect.top < r.bottom && w.rect.bottom > r.top;
     let penalty = if aligned { 0. } else { vertical * 2. };
     if checkbox
         && (-2. ..=crate::constants::CHECKBOX_RIGHT_MAX).contains(&right)
@@ -1941,6 +1977,13 @@ fn mask_text_ink(input: &PageInput) -> Vec<u8> {
     let (width, height) = (input.width as usize, input.height as usize);
     let pad = crate::constants::TEXT_INK_MASK_PAD * input.scale;
     for word in &input.words {
+        // A symbol-only token is punctuation, a bullet, or OCR noise, never
+        // the letterform ink the mask exists to erase. Its box often sits on
+        // a control (a scanned box can read as "[]"), so blanking it could
+        // erase the control instead.
+        if !word.text.chars().any(char::is_alphanumeric) {
+            continue;
+        }
         let left = ((word.rect.left * input.scale - pad).max(0.) as usize).min(width);
         let top = ((word.rect.top * input.scale - pad).max(0.) as usize).min(height);
         let right = ((word.rect.right * input.scale + pad).max(0.) as usize).min(width);
@@ -1963,7 +2006,11 @@ fn raster_shapes(input: &PageInput) -> Vec<Shape> {
     let h = (input.height / factor) as usize;
     let scale = input.scale / factor as f32;
     let masked;
-    let gray: &[u8] = if input.words.is_empty() {
+    let gray: &[u8] = if input.words.is_empty() || input.scan_dominated {
+        // A scan page never needed the mask: noise and blur keep its glyphs
+        // from pairing into the crisp phantom boxes born-digital text forms,
+        // and its text layer is OCR output whose estimated boxes would erase
+        // scanned strokes — including the controls the pass exists to find.
         &input.gray
     } else {
         masked = mask_text_ink(input);
@@ -2088,10 +2135,13 @@ fn raster_shapes(input: &PageInput) -> Vec<Shape> {
                 && (width - height).abs() < crate::constants::CHECKBOX_SQUARE_TOLERANCE;
             // A control's interior is empty or carries only a thin check.
             // Paired edges around solid ink are ornament or letter fragments.
-            let interior_dark = if compact_square && bottom - y > 2 && x2 - x1 > 4 {
+            // The margin skips the edge row and one bleed row: a stroke at
+            // detection scale spans about two downsampled rows, so measuring
+            // from y + 1 would count the box's own outline as interior ink.
+            let interior_dark = if compact_square && bottom - y > 4 && x2 - x1 > 4 {
                 let mut dark_n = 0usize;
                 let mut total = 0usize;
-                for yy in (y + 1)..bottom {
+                for yy in (y + 2)..bottom.saturating_sub(1) {
                     for xx in (x1 + 2)..x2.saturating_sub(2) {
                         total += 1;
                         if dark(xx, yy) {
@@ -4189,6 +4239,7 @@ fn recheck_crop(input: &PageInput, found: &[DetectedField]) -> (PageInput, (f32,
             blocked: vec![],
             name_prefix: input.name_prefix.clone(),
             supplement_ocr: false,
+            scan_dominated: false,
         },
         (left as f32 / input.scale, top as f32 / input.scale),
     )
@@ -4333,6 +4384,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "test".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         }
     }
 
@@ -4902,6 +4954,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "signature-pair".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 2, "{found:?}");
@@ -4963,6 +5016,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "test".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let result = candidates(&input, &input.words);
         assert_eq!(result.len(), 1);
@@ -5013,6 +5067,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "test".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
 
         let found = candidates(&input, &input.words);
@@ -5095,6 +5150,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "flat".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &words);
         assert_eq!(found.len(), 2, "{found:?}");
@@ -5174,6 +5230,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "sig".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -5280,6 +5337,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "squares".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 2, "{found:?}");
@@ -5494,6 +5552,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "left-column-cue".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 2, "{found:?}");
@@ -5534,6 +5593,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "shifted-row".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 3, "{found:?}");
@@ -5581,6 +5641,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "shared-heading-segments".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
 
         let found = candidates(&input, &input.words);
@@ -5636,6 +5697,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "line".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -5682,6 +5744,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "currency".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -5723,6 +5786,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "notes".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:#?}");
@@ -5757,6 +5821,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "priority".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         // The box alone is a real field, so a pass cannot come from it
         // being rejected for another reason.
@@ -5807,6 +5872,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "choices".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         assert_eq!(
             option_label(&input.words, rect(100., 60., 12., 12.)),
@@ -5897,6 +5963,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "left-labels".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 2, "{found:?}");
@@ -5939,6 +6006,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "two-questions".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 4, "{found:?}");
@@ -5983,6 +6051,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "two-cued-questions".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 4, "{found:?}");
@@ -6027,6 +6096,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "wrapped-one-cue".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 4, "{found:?}");
@@ -6069,6 +6139,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "uncued-bottom-row".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 4, "{found:?}");
@@ -6114,6 +6185,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "two-cued-rows".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 4, "{found:?}");
@@ -6159,6 +6231,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "staggered-cued-rows".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 4, "{found:?}");
@@ -6206,6 +6279,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "grid-with-cued-extra".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 5, "{found:?}");
@@ -6259,6 +6333,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "shifted-cue-columns".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 4, "{found:?}");
@@ -6307,6 +6382,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "uneven-wrapped-grid".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 6, "{found:?}");
@@ -6350,6 +6426,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "same-baseline-cue-columns".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 4, "{found:?}");
@@ -6392,6 +6469,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "staggered-circle".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 3, "{found:?}");
@@ -6439,6 +6517,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "ragged-wrapped-rows".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 5, "{found:?}");
@@ -6482,6 +6561,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "cued-l-shape".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 3, "{found:?}");
@@ -6532,6 +6612,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "cued-row-below-grid".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 6, "{found:?}");
@@ -6582,6 +6663,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "uncued-bottom-row-grid".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 6, "{found:?}");
@@ -6640,6 +6722,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "two-square-questions".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 4, "{found:?}");
@@ -6700,6 +6783,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "stacked-square-grid".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
 
         let found = candidates(&input, &input.words);
@@ -6781,6 +6865,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "transposed".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 4, "{found:?}");
@@ -6823,6 +6908,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "horizontal".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 2, "{found:?}");
@@ -6855,6 +6941,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "horizontal-cue".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 2, "{found:?}");
@@ -6904,6 +6991,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "two-columns".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 4, "{found:?}");
@@ -6961,6 +7049,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "wrapped-headings".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 4, "{found:?}");
@@ -7022,6 +7111,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "neighbor-wrapped".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 4, "{found:?}");
@@ -7089,6 +7179,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "two-grids".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         let group = |label: &str| {
@@ -7142,6 +7233,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "distant-control".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 4, "{found:?}");
@@ -7200,6 +7292,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "sizes".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 2, "{found:?}");
@@ -7227,6 +7320,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "unlabelled".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         assert!(candidates(&input, &input.words).is_empty());
     }
@@ -7257,6 +7351,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "duplicate-labels".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         assert!(candidates(&input, &input.words).is_empty());
     }
@@ -7293,6 +7388,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "filled".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -7334,6 +7430,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "small-scan".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -7375,6 +7472,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "high-res-scan".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -7419,6 +7517,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "marked-scan".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -7460,6 +7559,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "weak-scan".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         assert!(candidates(&input, &input.words).is_empty());
     }
@@ -7498,6 +7598,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "consent".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -7536,6 +7637,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "tiny-filled".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         assert!(candidates(&input, &input.words).is_empty());
     }
@@ -7578,6 +7680,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "hand-drawn".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -7622,6 +7725,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "duplicate".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -7665,6 +7769,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "radios".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 2);
@@ -7726,6 +7831,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "test".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:#?}");
@@ -7771,6 +7877,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "test".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:#?}");
@@ -7997,6 +8104,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "test".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 2, "{found:#?}");
@@ -8045,6 +8153,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "table".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 6, "{found:#?}");
@@ -8094,6 +8203,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "large-box".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -8202,6 +8312,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "large-scan".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -8409,6 +8520,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "test".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:#?}");
@@ -8454,6 +8566,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "test".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:#?}");
@@ -8544,6 +8657,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "two-row".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 4, "{found:#?}");
@@ -8602,6 +8716,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "raster".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         }
     }
 
@@ -8677,5 +8792,58 @@ mod tests {
             !masked.iter().any(|s| overlapping(s, 40., 100., 52., 112.)),
             "ink under a word rect must be masked out: {masked:#?}"
         );
+    }
+
+    #[test]
+    fn symbol_only_tokens_are_not_masked() {
+        let mut input = raster_input(vec![]);
+        paint_box_outline(&mut input, 40., 100., 12.);
+        // A scanned or bitmap control can sit under a symbol-only token (OCR
+        // often reads a box as "[]"). Blanking that token would erase the
+        // control itself; only alphanumeric words carry letterform ink.
+        input.words = vec![test_word("[]", 38., 96., 54., 114.)];
+        let shapes = raster_shapes(&input);
+        assert!(
+            shapes
+                .iter()
+                .any(|s| overlapping(s, 40., 100., 52., 112.) && s.closed),
+            "a symbol-only token must not mask the control beneath it: {shapes:#?}"
+        );
+    }
+
+    #[test]
+    fn scan_dominated_pages_are_not_masked() {
+        let mut input = raster_input(vec![]);
+        paint_box_outline(&mut input, 40., 100., 12.);
+        input.scan_dominated = true;
+        // The text layer of a scan is OCR output whose boxes are estimates;
+        // even an alphanumeric word over the control must not erase it.
+        input.words = vec![test_word("Yes", 38., 96., 60., 114.)];
+        let shapes = raster_shapes(&input);
+        assert!(
+            shapes
+                .iter()
+                .any(|s| overlapping(s, 40., 100., 52., 112.) && s.closed),
+            "scan pages skip the mask entirely: {shapes:#?}"
+        );
+    }
+
+    #[test]
+    fn tall_field_keeps_its_top_row_caption() {
+        // A multiline Notes box with its caption beside the top line, and the
+        // next row's label closer but a row down. Row separation must win over
+        // horizontal proximity.
+        let r = TextRect {
+            left: 100.,
+            top: 100.,
+            right: 300.,
+            bottom: 200.,
+        };
+        let words = vec![
+            test_word("Notes", 20., 100., 60., 114.),
+            test_word("Date", 65., 119., 95., 133.),
+        ];
+        let (text, _) = label(&words, r, false, false).expect("a caption");
+        assert_eq!(text, "Notes");
     }
 }

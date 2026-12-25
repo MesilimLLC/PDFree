@@ -1893,3 +1893,124 @@ fn dense_prose_page_produces_no_false_positive_boxes() {
         "dense prose without controls must produce no fields: {fields:#?}"
     );
 }
+
+#[test]
+fn solid_bitmap_bullet_is_not_a_checkbox() {
+    let (width, height) = (440., 620.);
+    let mut pdf = PdfDocument::new();
+    pdf.new_page((width, height)).unwrap();
+    let font = pdf
+        .new_object_from_str("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+        .unwrap();
+    let font = pdf.add_object(&font).unwrap();
+    let mut fonts = pdf.new_dict().unwrap();
+    fonts.dict_put("F1", font).unwrap();
+    // A solid black square bitmap: a bullet in a styled list. Its fill is
+    // indistinguishable from a marked checkbox inside the raster pass, so
+    // size alone cannot exempt it from the artwork block.
+    let mut pix = mupdf::Pixmap::new_with_w_h(&Colorspace::device_gray(), 44, 44, false).unwrap();
+    pix.samples_mut().fill(0);
+    let image = Image::from_pixmap(&pix).unwrap();
+    let image = pdf.add_image(&image).unwrap();
+    let mut xobjects = pdf.new_dict().unwrap();
+    xobjects.dict_put("Im1", image).unwrap();
+    let mut resources = pdf.new_dict().unwrap();
+    resources.dict_put("Font", fonts).unwrap();
+    resources.dict_put("XObject", xobjects).unwrap();
+    let mut page = pdf.find_page(0).unwrap();
+    page.dict_put("Resources", resources).unwrap();
+    drop(page);
+    let text = format!(
+        "q 11 0 0 11 40 {} cm /Im1 Do Q BT /F1 9 Tf 58 {} Td (Email address for notices) Tj ET ",
+        height - 131.,
+        height - 128.
+    );
+    set_content(&mut pdf, &text);
+    let path = temp_pdf("bitmap-bullet");
+    pdf.save(path.to_str().unwrap()).unwrap();
+    drop(pdf);
+
+    let fields = detect_page(&path, 0);
+    remove_temp_pdf(&path);
+    assert!(
+        fields.is_empty(),
+        "a solid bitmap bullet is artwork, not a marked checkbox: {fields:#?}"
+    );
+}
+
+#[test]
+fn scan_with_ocr_text_layer_keeps_its_checkbox() {
+    let (width, height) = (440., 620.);
+    // The source layout: one vector checkbox with a caption beside it.
+    let mut source = text_page(width, height);
+    let layout = format!(
+        "60 {} 12 12 re S BT /F1 9 Tf 80 {} Td (Yes, keep me informed) Tj ET ",
+        height - 132.,
+        height - 129.
+    );
+    set_content(&mut source, &layout);
+    // Scan it: render the page and embed the raster as a page-covering image.
+    let pix = source
+        .load_page(0)
+        .unwrap()
+        .to_pixmap(
+            &Matrix::new_scale(3., 3.),
+            &Colorspace::device_rgb(),
+            false,
+            false,
+        )
+        .unwrap();
+    drop(source);
+    let image = Image::from_pixmap(&pix).unwrap();
+    let mut scan = PdfDocument::new();
+    scan.new_page((width, height)).unwrap();
+    let font = scan
+        .new_object_from_str("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+        .unwrap();
+    let font = scan.add_object(&font).unwrap();
+    let mut fonts = scan.new_dict().unwrap();
+    fonts.dict_put("F1", font).unwrap();
+    let image = scan.add_image(&image).unwrap();
+    let mut xobjects = scan.new_dict().unwrap();
+    xobjects.dict_put("Scan", image).unwrap();
+    let mut resources = scan.new_dict().unwrap();
+    resources.dict_put("Font", fonts).unwrap();
+    resources.dict_put("XObject", xobjects).unwrap();
+    let mut page = scan.find_page(0).unwrap();
+    page.dict_put("Resources", resources).unwrap();
+    drop(page);
+    // The invisible OCR text layer a scan service adds. It misreads the box
+    // as the token "[]"; masking that estimate would erase the scanned box
+    // strokes underneath.
+    let content = format!(
+        "q {width} 0 0 {height} 0 0 cm /Scan Do Q \
+         BT /F1 10 Tf 3 Tr 61 {} Td ([]) Tj ET \
+         BT /F1 9 Tf 3 Tr 80 {} Td (Yes, keep me informed) Tj ET ",
+        height - 129.,
+        height - 129.
+    );
+    let stream = scan
+        .add_stream(
+            &Buffer::from_bytes(content.as_bytes()).unwrap(),
+            None,
+            false,
+        )
+        .unwrap();
+    let mut page = scan.find_page(0).unwrap();
+    page.dict_put("Contents", stream).unwrap();
+    drop(page);
+    let path = temp_pdf("scan-ocr-layer");
+    scan.save(path.to_str().unwrap()).unwrap();
+    drop(scan);
+
+    let fields = detect_page(&path, 0);
+    remove_temp_pdf(&path);
+    let boxes = fields
+        .iter()
+        .filter(|f| matches!(f.spec.kind, FieldKind::Checkbox))
+        .count();
+    assert_eq!(
+        boxes, 1,
+        "the scanned checkbox must survive its OCR text layer: {fields:#?}"
+    );
+}
