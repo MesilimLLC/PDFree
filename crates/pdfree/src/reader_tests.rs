@@ -191,6 +191,11 @@ fn highlight_options_are_available_and_keyboard_usable_at_narrow_width() {
         ui.get_highlight_mode(),
         "Escape must close highlight options without turning the highlighter off"
     );
+    press_key(&ui, Key::Escape.into());
+    assert!(
+        !ui.get_highlight_mode(),
+        "a second Escape must turn the highlighter off"
+    );
     ui.invoke_toggle_highlight_options();
     crate::capture::snapshot(&ui, "highlight-options-compact").unwrap();
     press_key(&ui, Key::RightArrow.into());
@@ -339,10 +344,24 @@ fn highlight_options_are_available_and_keyboard_usable_at_narrow_width() {
         "Shift+Tab must leave the popover instead of trapping keyboard focus"
     );
 
+    ui.set_highlight_color(2);
     ui.invoke_toggle_highlight_options();
     state.borrow_mut().open(&ui, fixture("blank.pdf"));
     assert!(!ui.get_highlight_options_visible());
     wait(&mut state.borrow_mut(), &ui, |_, ui| ui.get_ready());
+    assert_eq!(
+        ui.get_highlight_color(),
+        2,
+        "opening another PDF must keep the chosen highlight color"
+    );
+    ui.set_highlight_color(4);
+    state.borrow_mut().open(&ui, fixture("blank.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |_, ui| ui.get_ready());
+    assert_eq!(
+        ui.get_highlight_color(),
+        0,
+        "opening a PDF must leave eraser mode"
+    );
 
     ui.invoke_toggle_highlight_options();
     ui.window().dispatch_event(WindowEvent::KeyPressed {
@@ -374,6 +393,254 @@ fn highlight_options_keep_keyboard_focus_after_a_form_blur_commit() {
     press_key(&ui, Key::Return.into());
     assert_eq!(ui.get_highlight_color(), 1);
     assert!(!ui.get_highlight_options_visible());
+
+    let selected = ui.get_form_name();
+    ui.set_highlight_mode(true);
+    ui.invoke_toggle_highlight_options();
+    press_key(&ui, Key::Escape.into());
+    assert!(!ui.get_highlight_options_visible());
+    assert!(ui.get_highlight_mode());
+    press_key(&ui, Key::Tab.into());
+    assert_eq!(
+        ui.get_form_name(),
+        selected,
+        "Tab after closing Highlight Options must stay in the toolbar"
+    );
+}
+
+#[test]
+#[serial]
+fn form_pointer_resolves_the_field_under_the_cursor() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window: window.clone(),
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = new_window().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180., 850.));
+    ui.show().unwrap();
+    let state = Rc::new(RefCell::new(State::new(
+        Trace::new(Instant::now(), None).unwrap(),
+        false,
+    )));
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_action(move |action| {
+        callback
+            .borrow_mut()
+            .action(&weak.upgrade().unwrap(), action.as_str());
+    });
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_form_select(move |index| {
+        callback
+            .borrow_mut()
+            .form_select(&weak.upgrade().unwrap(), index);
+    });
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_form_hit(move |x, y| {
+        callback
+            .borrow_mut()
+            .form_hit(&weak.upgrade().unwrap(), x, y);
+    });
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_form_field_at(move |x, y| {
+        callback
+            .borrow()
+            .form_field_at(&weak.upgrade().unwrap(), x, y)
+    });
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_form_drag(move |index, x, y, phase, resize| {
+        callback
+            .borrow_mut()
+            .form_drag(&weak.upgrade().unwrap(), index, x, y, phase, resize);
+    });
+    state.borrow_mut().open(&ui, fixture("blank.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |_, ui| ui.get_ready());
+    state.borrow_mut().action(&ui, "form-fill");
+    let field =
+        |name: &str, kind, left: f32, top: f32, right: f32, bottom: f32| viewer_core::FieldSpec {
+            page: 0,
+            name: name.into(),
+            label: name.into(),
+            kind,
+            rect: viewer_core::TextRect {
+                left,
+                top,
+                right,
+                bottom,
+            },
+            required: false,
+            read_only: false,
+            options: vec![],
+            group: String::new(),
+            review: false,
+            date_format: "YYYY-MM-DD".into(),
+            number_format: "1,234.56".into(),
+            currency: String::new(),
+            decimals: 2,
+        };
+    state.borrow_mut().submit_edit(
+        &ui,
+        pdf_engine::EditCommand::Form(viewer_core::FormEdit::Create(vec![
+            field("text_a", viewer_core::FieldKind::Text, 40., 40., 120., 60.),
+            field(
+                "check_b",
+                viewer_core::FieldKind::Checkbox,
+                122.,
+                42.,
+                138.,
+                58.,
+            ),
+            field("under", viewer_core::FieldKind::Text, 40., 80., 140., 100.),
+            field("over", viewer_core::FieldKind::Text, 110., 80., 210., 100.),
+            field(
+                "sig_a",
+                viewer_core::FieldKind::VisualSignature,
+                40.,
+                120.,
+                140.,
+                160.,
+            ),
+            field(
+                "sig_b",
+                viewer_core::FieldKind::VisualSignature,
+                142.,
+                120.,
+                242.,
+                160.,
+            ),
+        ])),
+    );
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy()
+            && s.forms.records.values().flatten().count() == 6
+            && u.get_form_surfaces().row_count() == 6
+    });
+    let draw = |window: &MinimalSoftwareWindow| {
+        state.borrow_mut().tick(&ui);
+        let mut buffer = vec![slint::Rgb8Pixel::default(); 1180 * 850];
+        window.draw_if_needed(|renderer| {
+            renderer.render(&mut buffer, 1180);
+        });
+    };
+    // Creating fields can reveal a selection and leave the page scrolled.
+    // Reset the viewport so the new widgets sit inside the document view.
+    ui.set_scroll_x(0.0);
+    ui.set_scroll_y(0.0);
+    draw(&window);
+    draw(&window);
+    let point = |x: f32, y: f32| {
+        slint::LogicalPosition::new(
+            ui.get_view_x() + x + ui.get_scroll_x(),
+            ui.get_view_y() + y + ui.get_scroll_y(),
+        )
+    };
+    let surface_named = |name: &str| {
+        let index = state
+            .borrow()
+            .forms
+            .records
+            .values()
+            .flatten()
+            .position(|field| field.spec.name == name)
+            .unwrap();
+        ui.get_form_surfaces().row_data(index).unwrap()
+    };
+    let click = |position: slint::LogicalPosition| {
+        ui.window().dispatch_event(WindowEvent::PointerPressed {
+            position,
+            button: PointerEventButton::Left,
+        });
+        ui.window().dispatch_event(WindowEvent::PointerReleased {
+            position,
+            button: PointerEventButton::Left,
+        });
+        draw(&window);
+    };
+
+    let text = surface_named("text_a");
+    let check_before = state
+        .borrow()
+        .forms
+        .records
+        .values()
+        .flatten()
+        .find(|field| field.spec.name == "check_b")
+        .map(|field| field.value.text().to_string())
+        .unwrap();
+    // One pixel inside the text field, and inside the checkbox padding.
+    click(point(text.x + text.w - 1.0, text.y + text.h / 2.0));
+    assert_eq!(ui.get_form_name(), "text_a");
+    let check_after = state
+        .borrow()
+        .forms
+        .records
+        .values()
+        .flatten()
+        .find(|field| field.spec.name == "check_b")
+        .map(|field| field.value.text().to_string())
+        .unwrap();
+    assert_eq!(
+        check_after, check_before,
+        "a click inside the text field must not toggle the neighbouring checkbox"
+    );
+
+    ui.set_scroll_x(0.0);
+    ui.set_scroll_y(0.0);
+    draw(&window);
+    let under = surface_named("under");
+    let over = surface_named("over");
+    click(point(
+        (under.x + under.w).min(over.x + over.w) - 4.0,
+        under.y + under.h / 2.0,
+    ));
+    assert_eq!(
+        ui.get_form_name(),
+        "over",
+        "a click in an overlap must select the field painted on top"
+    );
+
+    ui.set_scroll_x(0.0);
+    ui.set_scroll_y(0.0);
+    draw(&window);
+    let sig = surface_named("sig_a");
+    click(point(sig.x + sig.w / 2.0, sig.y + sig.h / 2.0));
+    assert_eq!(ui.get_form_name(), "sig_a");
+    let before = state
+        .borrow()
+        .forms
+        .records
+        .values()
+        .flatten()
+        .find(|field| field.spec.name == "sig_a")
+        .map(|field| field.spec.rect)
+        .unwrap();
+    let sig = surface_named("sig_a");
+    let start = point(sig.x + sig.w - 1.0, sig.y + sig.h / 2.0);
+    let end = point(sig.x + sig.w + 3.0, sig.y + sig.h / 2.0);
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position: start,
+        button: PointerEventButton::Left,
+    });
+    ui.window()
+        .dispatch_event(WindowEvent::PointerMoved { position: end });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position: end,
+        button: PointerEventButton::Left,
+    });
+    wait(&mut state.borrow_mut(), &ui, |s, u| {
+        !u.get_file_busy()
+            && s.forms
+                .records
+                .values()
+                .flatten()
+                .any(|field| field.spec.name == "sig_a" && field.spec.rect.left > before.left)
+    });
 }
 
 #[test]
@@ -1169,6 +1436,13 @@ fn forms_drawing_filling_and_type_conversion_use_native_history() {
         callback
             .borrow_mut()
             .form_hit(&weak.upgrade().unwrap(), x, y)
+    });
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_form_field_at(move |x, y| {
+        callback
+            .borrow()
+            .form_field_at(&weak.upgrade().unwrap(), x, y)
     });
     let callback = state.clone();
     let weak = ui.as_weak();
@@ -2030,6 +2304,13 @@ fn detect_fields_on_flat_printed_form_are_shown_and_fillable() {
         callback
             .borrow_mut()
             .form_hit(&weak.upgrade().unwrap(), x, y)
+    });
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_form_field_at(move |x, y| {
+        callback
+            .borrow()
+            .form_field_at(&weak.upgrade().unwrap(), x, y)
     });
     let callback = state.clone();
     let weak = ui.as_weak();
@@ -7870,6 +8151,13 @@ fn review_queue_suggests_types_and_confirms_high_confidence_fields() {
             .borrow_mut()
             .form_hit(&weak.upgrade().unwrap(), x, y)
     });
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_form_field_at(move |x, y| {
+        callback
+            .borrow()
+            .form_field_at(&weak.upgrade().unwrap(), x, y)
+    });
     state.borrow_mut().open(&ui, fixture("office.pdf"));
     wait(&mut state.borrow_mut(), &ui, |_, u| u.get_ready());
     state.borrow_mut().action(&ui, "form-prepare");
@@ -8175,6 +8463,13 @@ fn confirming_a_review_field_outside_the_queue_front_advances_the_queue() {
         callback
             .borrow_mut()
             .form_hit(&weak.upgrade().unwrap(), x, y)
+    });
+    let callback = state.clone();
+    let weak = ui.as_weak();
+    ui.on_form_field_at(move |x, y| {
+        callback
+            .borrow()
+            .form_field_at(&weak.upgrade().unwrap(), x, y)
     });
     state.borrow_mut().open(&ui, fixture("office.pdf"));
     wait(&mut state.borrow_mut(), &ui, |_, u| u.get_ready());
@@ -12896,6 +13191,12 @@ fn form_focus_harness() -> (Rc<MinimalSoftwareWindow>, AppWindow, Rc<RefCell<Sta
     let (shared, weak) = (state.clone(), ui.as_weak());
     ui.on_form_hit(move |x, y| {
         shared.borrow_mut().form_hit(&weak.upgrade().unwrap(), x, y);
+    });
+    let (shared, weak) = (state.clone(), ui.as_weak());
+    ui.on_form_field_at(move |x, y| {
+        shared
+            .borrow()
+            .form_field_at(&weak.upgrade().unwrap(), x, y)
     });
     let (shared, weak) = (state.clone(), ui.as_weak());
     ui.on_deck_update(move |text| {

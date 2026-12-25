@@ -1462,6 +1462,8 @@ export component AppWindow inherits Window {
     in-out property <bool> form-has-visual-signature: false;
     callback form-select(int);
     callback form-hit(float, float);
+    pure callback form-field-at(float, float) -> int;
+    property <int> form-gesture-index: -1;
     callback form-option(int,bool);
     callback form-drag(int,float,float,int,bool);
     callback form-key-move(int,float,float,bool);
@@ -1917,7 +1919,7 @@ export component AppWindow inherits Window {
     }
     public function dismiss-highlight-options() {
         root.highlight-options-visible = false;
-        root.focus-document();
+        highlight-options-btn.focus-button();
     }
     public function focus-highlight-options() {
         if root.highlight-options-visible {
@@ -2162,10 +2164,21 @@ export component AppWindow inherits Window {
                     thumbnails-btn := ToolButton { accessible-id: "pdfree.toolbar.thumbnails"; text: "Pages"; icon: Icons.pages; checkable: true; checked: root.ready && root.sidebar-visible && !root.compact-layout; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: root.compact-layout ? "Choose page" : "Toggle page thumbnails"; hint: root.compact-layout ? "Choose page" : "Toggle page thumbnails"; enabled: root.ready; clicked => { if root.compact-layout { root.show-page-picker(); } else { root.action("thumbnails"); } } }
                     bookmarks-btn := ToolButton { accessible-id: "pdfree.toolbar.bookmarks"; text: "Bookmarks"; icon: Icons.bookmarks; checkable: true; checked: root.ready && root.bookmarks-visible; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: "Toggle bookmarks"; enabled: root.ready; clicked => { root.action("bookmarks"); } }
                     Rectangle { width: 1px; background: Theme.border; }
-                    HorizontalLayout {
-                        horizontal-stretch: 0; spacing: 2px;
-                        highlight-btn := ToolButton { accessible-id: "pdfree.toolbar.highlight"; text: root.highlight-color == 4 ? "Erase" : "Highlight"; icon: root.highlight-color == 4 ? Icons.eraser : Icons.highlight; swatch: root.highlight-color == 4 ? transparent : [#ffd900, #4dff4d, #4d99ff, #ff66b3][max(0, min(3, root.highlight-color))]; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } hint: root.highlight-color == 4 ? (root.highlight-mode ? "Highlight eraser on — click or drag over highlights (Esc to stop)" : "Erase highlights (click or drag over highlights)") : (root.highlight-mode ? "Highlighter on — drag across text (Esc to stop)" : "Highlight text (toggle on to drag-highlight)"); accessible-label: root.highlight-color == 4 ? (root.highlight-mode ? "Stop erasing highlights" : "Erase highlights") : (root.highlight-mode ? "Stop highlighting" : "Highlight"); checkable: true; checked: root.highlight-mode; enabled: root.can-annotate && !root.file-busy; clicked => { root.action("toggle-highlight"); } }
-                        highlight-options-btn := ToolButton { accessible-id: "pdfree.toolbar.highlight_options"; text: "Options"; trailing-icon: Icons.chevron-down; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } hint: "Highlight options"; accessible-label: "Highlight options"; checkable: true; checked: root.highlight-options-visible; enabled: root.can-annotate && !root.file-busy; clicked => { root.toggle-highlight-options(); } }
+                    highlight-tools := FocusScope {
+                        horizontal-stretch: 0;
+                        key-pressed(event) => {
+                            if event.text == Key.Escape && root.highlight-mode && !root.highlight-options-visible {
+                                root.highlight-mode = false;
+                                root.file-message = "";
+                                return accept;
+                            }
+                            return reject;
+                        }
+                        HorizontalLayout {
+                            width: 100%; height: 100%; spacing: 2px;
+                            highlight-btn := ToolButton { accessible-id: "pdfree.toolbar.highlight"; text: root.highlight-color == 4 ? "Erase" : "Highlight"; icon: root.highlight-color == 4 ? Icons.eraser : Icons.highlight; swatch: root.highlight-color == 4 ? transparent : [#ffd900, #4dff4d, #4d99ff, #ff66b3][max(0, min(3, root.highlight-color))]; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } hint: root.highlight-color == 4 ? (root.highlight-mode ? "Highlight eraser on — click or drag over highlights (Esc to stop)" : "Erase highlights (click or drag over highlights)") : (root.highlight-mode ? "Highlighter on — drag across text (Esc to stop)" : "Highlight text (toggle on to drag-highlight)"); accessible-label: root.highlight-color == 4 ? (root.highlight-mode ? "Stop erasing highlights" : "Erase highlights") : (root.highlight-mode ? "Stop highlighting" : "Highlight"); checkable: true; checked: root.highlight-mode; enabled: root.can-annotate && !root.file-busy; clicked => { root.action("toggle-highlight"); } }
+                            highlight-options-btn := ToolButton { accessible-id: "pdfree.toolbar.highlight_options"; text: "Options"; trailing-icon: Icons.chevron-down; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } hint: "Highlight options"; accessible-label: "Highlight options"; checkable: true; checked: root.highlight-options-visible; enabled: root.can-annotate && !root.file-busy; clicked => { root.toggle-highlight-options(); } }
+                        }
                     }
                     note-btn := ToolButton { accessible-id: "pdfree.toolbar.note"; text: root.note-placement ? "Cancel note" : "Add note"; checkable: true; checked: root.note-placement; icon: root.note-placement ? Icons.close : Icons.add-note; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: root.note-placement ? "Cancel note" : "Add note"; enabled: root.can-annotate && !root.file-busy; clicked => { if root.note-placement { root.action("cancel-note"); } else { root.action("annotate-note"); } } }
                     if root.toolbar-wide: annotations-btn := ToolButton { accessible-id: "pdfree.toolbar.annotations"; text: "Notes & highlights"; icon: Icons.annotations; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } accessible-label: "Notes and highlights on this page"; enabled: root.ready && !root.file-busy; clicked => { root.action("annotation-list"); } }
@@ -3074,19 +3087,42 @@ export component AppWindow inherits Window {
                             x: -4px; y: -4px; width: parent.width + 8px; height: parent.height + 8px;
                             mouse-cursor: pointer;
                             accessible-role: AccessibleRole.none;
-                            clicked => { root.form-hit(field.x + self.mouse-x / 1px - 4, field.y + self.mouse-y / 1px - 4); }
+                            property <float> page-x: field.x + self.mouse-x / 1px - 4;
+                            property <float> page-y: field.y + self.mouse-y / 1px - 4;
+                            clicked => {
+                                // Pointer down already resolved the field. A
+                                // release must not re-hit and cancel a drag.
+                                if root.form-gesture-index < 0 {
+                                    root.form-hit(self.page-x, self.page-y);
+                                }
+                            }
                             pointer-event(event) => {
                                 if event.button == PointerEventButton.right && event.kind == PointerEventKind.down {
-                                    root.form-select(field.index);
+                                    let hit = root.form-field-at(self.page-x, self.page-y);
+                                    root.form-select(hit >= 0 ? hit : field.index);
                                     root.context-x = (self.absolute-position.x + self.mouse-x) / 1px;
                                     root.context-y = (self.absolute-position.y + self.mouse-y) / 1px;
                                     root.context-visible = true;
                                 }
-                                if event.button==PointerEventButton.left {
-                                if event.kind==PointerEventKind.down {root.form-drag(field.index,self.mouse-x / 1px+field.x - 4,self.mouse-y / 1px+field.y - 4,0,false);}
-                                if event.kind==PointerEventKind.up {root.form-drag(field.index,self.mouse-x / 1px+field.x - 4,self.mouse-y / 1px+field.y - 4,2,false);}
-                            } }
-                            moved => {if self.pressed {root.form-drag(field.index,self.mouse-x / 1px+field.x - 4,self.mouse-y / 1px+field.y - 4,1,false);} }
+                                if event.button == PointerEventButton.left {
+                                    if event.kind == PointerEventKind.down {
+                                        let hit = root.form-field-at(self.page-x, self.page-y);
+                                        root.form-gesture-index = hit >= 0 ? hit : field.index;
+                                        root.form-drag(root.form-gesture-index, self.page-x, self.page-y, 0, false);
+                                    }
+                                    if event.kind == PointerEventKind.up {
+                                        let target = root.form-gesture-index >= 0 ? root.form-gesture-index : field.index;
+                                        root.form-drag(target, self.page-x, self.page-y, 2, false);
+                                        root.form-gesture-index = -1;
+                                    }
+                                }
+                            }
+                            moved => {
+                                if self.pressed {
+                                    let target = root.form-gesture-index >= 0 ? root.form-gesture-index : field.index;
+                                    root.form-drag(target, self.page-x, self.page-y, 1, false);
+                                }
+                            }
                         }
                     }
                     // The selected field's editor is a stable sibling of the
