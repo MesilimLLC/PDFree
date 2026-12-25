@@ -194,6 +194,9 @@ impl State {
         ui.set_first_image(false);
         ui.set_ready(false);
         ui.set_loading(false);
+        ui.set_document_name("".into());
+        ui.set_file_message("".into());
+        ui.set_dirty_document(false);
         ui.set_document_signed(false);
         ui.set_search_visible(false);
         ui.set_highlight_mode(false);

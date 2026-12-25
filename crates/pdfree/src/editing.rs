@@ -1055,18 +1055,25 @@ impl State {
                 ui.set_note_anchor_visible(false);
                 ui.set_highlight_visible(false);
                 if self.editor.page_tool_operation.take() == Some(*operation) {
-                    let message = self
-                        .editor
-                        .page_tool_summary
-                        .take()
-                        .unwrap_or_else(|| "Change applied. Ctrl+S to save.".into());
+                    let message = self.editor.page_tool_summary.take().unwrap_or_else(|| {
+                        if *dirty {
+                            "Change applied. Ctrl+S to save.".into()
+                        } else {
+                            String::new()
+                        }
+                    });
                     self.page_tool_notice(ui, message, false);
                 } else {
                     self.editor.page_tool_summary = None;
-                    if ui.get_page_tools_visible() {
-                        self.page_tool_notice(ui, "Change applied. Ctrl+S to save.", false);
+                    let message = if *dirty {
+                        "Change applied. Ctrl+S to save."
                     } else {
-                        ui.set_file_message("Change applied. Ctrl+S to save.".into());
+                        ""
+                    };
+                    if ui.get_page_tools_visible() {
+                        self.page_tool_notice(ui, message, false);
+                    } else {
+                        ui.set_file_message(message.into());
                     }
                 }
                 self.viewport.generation = self.viewport.generation.max(*generation);

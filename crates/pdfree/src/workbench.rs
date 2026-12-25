@@ -27,6 +27,7 @@ const ACTIONS: &[(&str, &str, &str, &str)] = &[
     ("Close document", "close-document", "Ctrl+W", "File"),
     ("Undo", "undo", "Ctrl+Z", "Edit"),
     ("Redo", "redo", "Ctrl+Y", "Edit"),
+    ("Highlight", "toggle-highlight", "", ""),
     ("Highlight selection", "annotate-highlight", "", "Edit"),
     ("Add note", "annotate-note", "", "Edit"),
     ("Notes and highlights", "annotation-list", "", "Edit"),
@@ -143,7 +144,9 @@ impl State {
             "close-document" if self.document.path.is_some() => "",
             _ if !ui.get_ready() => "Open a PDF first",
             "page-tools" if !ui.get_can_assemble() => "Page editing not permitted",
-            "annotate-note" | "annotate-highlight" if !ui.get_can_annotate() => {
+            "annotate-note" | "annotate-highlight" | "toggle-highlight"
+                if !ui.get_can_annotate() =>
+            {
                 "Annotations not permitted"
             }
             "annotate-highlight"
@@ -192,6 +195,7 @@ impl State {
                     ui.set_deck_query("".into());
                     self.update_deck(ui, "");
                     ui.set_deck_visible(true);
+                    ui.set_deck_focus_pending(true);
                     ui.invoke_focus_deck();
                 } else {
                     ui.set_deck_from_toolbar(false);

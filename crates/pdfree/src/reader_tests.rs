@@ -12681,3 +12681,208 @@ fn highlight_eraser_deletes_highlights_on_click_and_drag() {
     wait_annotations(&state, &ui, 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+#[serial]
+fn undo_to_a_clean_revision_clears_the_save_banner() {
+    let (ui, state) = settings_harness(1180., 850.);
+    let dir = std::env::temp_dir().join(format!(
+        "pdfree-undo-banner-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("text.pdf");
+    std::fs::copy(fixture("text.pdf"), &path).unwrap();
+    state.borrow_mut().open(&ui, path);
+    wait(&mut state.borrow_mut(), &ui, |state, ui| {
+        ui.get_ready() && state.tools.test_text(0).is_some()
+    });
+    ui.invoke_action("toggle-highlight".into());
+    let page_rect = state.borrow().viewport.layout.pages[0];
+    let text = state.borrow().tools.test_text(0).unwrap();
+    let glyphs: Vec<_> = text
+        .glyphs
+        .iter()
+        .filter(|g| !g.ch.is_whitespace())
+        .take(4)
+        .collect();
+    let to_doc = |x: f32, y: f32| (page_rect.x + x * 96.0 / 72.0, page_rect.y + y * 96.0 / 72.0);
+    let (x0, y0) = to_doc(
+        glyphs[0].bounds.left,
+        (glyphs[0].bounds.top + glyphs[0].bounds.bottom) / 2.0,
+    );
+    let (x1, y1) = to_doc(
+        glyphs[3].bounds.right,
+        (glyphs[3].bounds.top + glyphs[3].bounds.bottom) / 2.0,
+    );
+    state.borrow_mut().reader_pointer(&ui, x0, y0, 0);
+    state.borrow_mut().reader_pointer(&ui, x1, y1, 2);
+    wait_annotations(&state, &ui, 1);
+    assert!(ui.get_dirty_document());
+    assert!(
+        ui.get_file_message().contains("Ctrl+S"),
+        "a highlight must ask the reader to save: {}",
+        ui.get_file_message()
+    );
+    edit_action(&state, &ui, "undo");
+    wait_annotations(&state, &ui, 0);
+    assert!(!ui.get_dirty_document());
+    assert_eq!(
+        ui.get_file_message(),
+        "",
+        "undoing the last edit must clear the save banner"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[serial]
+fn opening_another_document_replaces_the_caption_name() {
+    let (ui, state) = settings_harness(1180., 850.);
+    state.borrow_mut().open(&ui, fixture("text.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |_, ui| ui.get_ready());
+    assert_eq!(ui.get_document_name(), "text.pdf");
+    state.borrow_mut().open(&ui, fixture("office.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |_, ui| {
+        ui.get_ready() && ui.get_document_name() == "office.pdf"
+    });
+    assert_eq!(ui.get_document_name(), "office.pdf");
+    assert_eq!(ui.get_page_count(), 20);
+}
+
+#[test]
+#[serial]
+fn commands_from_a_form_field_take_the_palette_search() {
+    let (window, ui, state) = form_focus_harness();
+    state
+        .borrow_mut()
+        .open(&ui, fixture("operating-agreement.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |_, ui| {
+        ui.get_ready() && ui.get_page_count() == 7
+    });
+    ui.invoke_action("form-fill".into());
+    wait(&mut state.borrow_mut(), &ui, |state, ui| {
+        ui.get_form_mode() == 1 && state.forms.records.values().flatten().any(|f| f.editable)
+    });
+    let index = state
+        .borrow()
+        .forms
+        .records
+        .values()
+        .flatten()
+        .position(|f| f.editable && f.spec.kind.is_text())
+        .expect("the agreement has an editable text field");
+    ui.invoke_form_select(index as i32);
+    draw_form_window(&window);
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Control.into(),
+    });
+    press_key(&ui, "k".into());
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
+    assert!(ui.get_deck_visible());
+    draw_form_window(&window);
+    press_key(&ui, "s".into());
+    press_key(&ui, "e".into());
+    assert_eq!(
+        ui.get_deck_query(),
+        "se",
+        "typing after Ctrl+K must land in the command search"
+    );
+}
+
+#[test]
+#[serial]
+fn tab_into_a_form_field_accepts_typing() {
+    let (window, ui, state) = form_focus_harness();
+    state.borrow_mut().open(&ui, fixture("flat-form.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |_, ui| ui.get_ready());
+    ui.invoke_action("form-fill".into());
+    wait(&mut state.borrow_mut(), &ui, |state, ui| {
+        !ui.get_form_detecting() && state.forms.records.values().flatten().count() > 1
+    });
+    let first = state
+        .borrow()
+        .forms
+        .records
+        .values()
+        .flatten()
+        .position(|f| f.spec.label == "Date")
+        .expect("Date field");
+    ui.invoke_form_select(first as i32);
+    draw_form_window(&window);
+    press_key(&ui, Key::Tab.into());
+    wait(&mut state.borrow_mut(), &ui, |_, ui| {
+        ui.get_form_label() == "Taken by"
+    });
+    draw_form_window(&window);
+    press_key(&ui, "A".into());
+    press_key(&ui, "c".into());
+    assert_eq!(
+        ui.get_form_value(),
+        "Ac",
+        "Tab must leave the keyboard in the next field"
+    );
+}
+
+fn form_focus_harness() -> (Rc<MinimalSoftwareWindow>, AppWindow, Rc<RefCell<State>>) {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform {
+        window: window.clone(),
+        clipboard: Rc::new(RefCell::new(String::new())),
+    }))
+    .unwrap();
+    let ui = new_window().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180., 850.));
+    ui.show().unwrap();
+    let state = Rc::new(RefCell::new(State::new(
+        Trace::new(Instant::now(), None).unwrap(),
+        false,
+    )));
+    let (shared, weak) = (state.clone(), ui.as_weak());
+    ui.on_action(move |action| {
+        shared
+            .borrow_mut()
+            .action(&weak.upgrade().unwrap(), action.as_str());
+    });
+    let (shared, weak) = (state.clone(), ui.as_weak());
+    ui.on_form_select(move |index| {
+        shared
+            .borrow_mut()
+            .form_select(&weak.upgrade().unwrap(), index);
+    });
+    let (shared, weak) = (state.clone(), ui.as_weak());
+    ui.on_deck_update(move |text| {
+        shared
+            .borrow_mut()
+            .update_deck(&weak.upgrade().unwrap(), text.as_str());
+    });
+    (window, ui, state)
+}
+
+fn draw_form_window(window: &MinimalSoftwareWindow) {
+    slint::platform::update_timers_and_animations();
+    let mut buffer = vec![slint::Rgb8Pixel::default(); 1180 * 850];
+    window.draw_if_needed(|renderer| {
+        renderer.render(&mut buffer, 1180);
+    });
+}
+
+#[test]
+#[serial]
+fn commands_search_for_highlight_prefers_the_highlight_tool() {
+    let (ui, state) = settings_harness(1180., 850.);
+    state.borrow_mut().open(&ui, fixture("text.pdf"));
+    wait(&mut state.borrow_mut(), &ui, |_, ui| ui.get_ready());
+    ui.invoke_action("command-deck".into());
+    state.borrow_mut().update_deck(&ui, "highlight");
+    let first = ui.get_deck_rows().row_data(0).unwrap();
+    assert_eq!(first.label, "Highlight");
+    assert!(first.available);
+}

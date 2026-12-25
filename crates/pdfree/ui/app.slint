@@ -1199,7 +1199,7 @@ export component AppWindow inherits Window {
         Theme.high-contrast = root.high-contrast;
         Palette.color-scheme = root.native-color-scheme();
     }
-    title: "PDFree";
+    title: root.document-name == "" ? "PDFree" : "PDFree · " + root.document-name;
     no-frame: true;
     resize-border-width: root.window-maximized ? 0px : 5px;
     in property <bool> window-maximized;
@@ -1804,6 +1804,7 @@ export component AppWindow inherits Window {
         {action: "Zoom in / out", keys: "Ctrl++ / Ctrl+-"}, {action: "Fit width", keys: "Ctrl+0"}
     ];
     in-out property <bool> deck-visible;
+    in-out property <bool> deck-focus-pending: false;
     property <bool> deck-from-find;
     public function remember-deck-focus() { root.deck-from-find = find-input.has-focus; }
     in-out property <int> deck-index;
@@ -1827,7 +1828,11 @@ export component AppWindow inherits Window {
     callback recent-accept(int);
     callback zoom-at(bool, float, float);
     public function focus-page-trigger() { page-count-text.focus-button(); }
-    public function focus-deck() { deck-input.focus(); }
+    public function focus-deck() {
+        root.deck-focus-pending = true;
+        deck-input.focus();
+        if deck-input.has-focus { root.deck-focus-pending = false; }
+    }
     public function focus-help() { help-close.focus-button(); }
     public function remember-settings-focus() {
         root.settings-return-toolbar = root.deck-from-toolbar;
@@ -2139,7 +2144,7 @@ export component AppWindow inherits Window {
                     }
                 }
             }
-            Rectangle { height: 1px; background: Theme.border; }
+            Rectangle { visible: root.ready; height: 1px; background: Theme.border; }
             // Bar 2 of 2: panels, form, and contextual editing groups.
             Rectangle {
                 visible: root.ready;
@@ -2171,7 +2176,7 @@ export component AppWindow inherits Window {
                     find-btn := ToolButton { accessible-id: "pdfree.toolbar.find"; text: "Find"; icon: Icons.find; checkable: true; checked: root.search-visible; compact: !root.toolbar-labeled; hover-hint(value) => { root.tool-hint = value; } hint: "Find (Ctrl+F)"; accessible-label: "Find in document"; enabled: root.ready; clicked => { root.action("find"); } }
                 }
             }
-            Rectangle { height: 1px; background: Theme.border; }
+            Rectangle { visible: root.ready; height: 1px; background: Theme.border; }
             Rectangle {
                 visible: root.rename-active || root.file-message != "";
                 height: self.visible ? clamp(file-notice.preferred-height + 12px, 30px, 80px) : 0px;
@@ -2758,7 +2763,11 @@ export component AppWindow inherits Window {
                                     text <=> root.form-value; enabled: root.form-editable && !root.file-busy;
                                     accepted => { root.action("form-commit"); }
                                     changed has-focus => { if !self.has-focus { root.form-blur += 1; root.form-focus-left-user(); } }
-                                    key-pressed(event) => { if event.text==Key.Tab { root.form-value = self.text; root.action(event.modifiers.shift ? "form-previous" : "form-next"); return accept; } return reject; }
+                                    key-pressed(event) => {
+                                        if event.text==Key.Tab { root.form-value = self.text; root.action(event.modifiers.shift ? "form-previous" : "form-next"); return accept; }
+                                        if event.modifiers.control && (event.text == "k" || event.text == "K") { root.action("command-deck"); return accept; }
+                                        return reject;
+                                    }
                                 }
                                 if root.form-value-kind==1 && !root.form-password: field-value-editor := WorkbenchText { input-id: "pdfree.field.value_multiline";
                                     property <bool> value-focus: root.form-value-focus-pending;
@@ -2767,7 +2776,11 @@ export component AppWindow inherits Window {
                                     input-label: root.form-text.value_for + (root.form-label == "" ? root.form-text.selected_field : root.form-label);
                                     height: 110px; text <=> root.form-value; enabled: root.form-editable && !root.file-busy;
                                     changed has-focus => { if !self.has-focus { root.form-blur += 1; root.form-focus-left-user(); } }
-                                    key-pressed(event) => { if event.text==Key.Tab { root.form-value = self.text; root.action(event.modifiers.shift ? "form-previous" : "form-next"); return accept; } return reject; }
+                                    key-pressed(event) => {
+                                        if event.text==Key.Tab { root.form-value = self.text; root.action(event.modifiers.shift ? "form-previous" : "form-next"); return accept; }
+                                        if event.modifiers.control && (event.text == "k" || event.text == "K") { root.action("command-deck"); return accept; }
+                                        return reject;
+                                    }
                                 }
                                 if root.form-value-kind==4 || root.form-value-kind==5: selected-check := FormCheckBox {
                                     text: root.form-text.selected;
@@ -3104,7 +3117,11 @@ export component AppWindow inherits Window {
                         edited => { root.form-value = self.text; }
                         accepted => { root.form-value = self.text; root.action("form-commit"); }
                         changed has-focus => { if self.has-focus { root.page-editor-focus = true; } else { root.page-editor-focus = false; root.form-value = self.text; root.form-blur += 1; root.form-focus-left-user(); } }
-                        key-pressed(event) => { if event.text==Key.Tab { root.form-value = self.text; root.action(event.modifiers.shift ? "form-previous" : "form-next"); return accept; } return reject; }
+                        key-pressed(event) => {
+                            if event.text==Key.Tab { root.form-value = self.text; root.action(event.modifiers.shift ? "form-previous" : "form-next"); return accept; }
+                            if event.modifiers.control && (event.text == "k" || event.text == "K") { root.action("command-deck"); return accept; }
+                            return reject;
+                        }
                     }
                     if root.form-mode>0 && root.form-selected && root.form-edit-index>=0 && root.form-editable && root.high-contrast && root.form-value-kind==1: FormPageEditorOutline {
                         editor-x: root.form-edit-x * 1px;
@@ -3127,7 +3144,11 @@ export component AppWindow inherits Window {
                         enabled: !root.file-busy;
                         edited => { root.form-value = self.text; }
                         changed has-focus => { if self.has-focus { root.page-editor-focus = true; } else { root.page-editor-focus = false; root.form-value = self.text; root.form-blur += 1; root.form-focus-left-user(); } }
-                        key-pressed(event) => { if event.text==Key.Tab { root.form-value = self.text; root.action(event.modifiers.shift ? "form-previous" : "form-next"); return accept; } return reject; }
+                        key-pressed(event) => {
+                            if event.text==Key.Tab { root.form-value = self.text; root.action(event.modifiers.shift ? "form-previous" : "form-next"); return accept; }
+                            if event.modifiers.control && (event.text == "k" || event.text == "K") { root.action("command-deck"); return accept; }
+                            return reject;
+                        }
                     }
                     if root.form-mode>0 && root.form-selected && root.form-edit-index>=0 && root.form-editable && root.high-contrast && root.form-value-kind==6: FormPageEditorOutline {
                         editor-x: root.form-edit-x * 1px;
@@ -3759,6 +3780,9 @@ export component AppWindow inherits Window {
                     deck-input := WorkbenchLine { input-id: "pdfree.deck.input";
                         visible: root.deck-visible; height: self.visible ? 38px : 0px; border-color: self.focused ? Theme.accent : Theme.action-border; text <=> root.deck-query; input-label: "Search commands";
                         placeholder-text: "Type a command or page number";
+                        init => { if root.deck-focus-pending { self.focus(); if self.has-focus { root.deck-focus-pending = false; } } }
+                        changed visible => { if self.visible && root.deck-focus-pending { self.focus(); if self.has-focus { root.deck-focus-pending = false; } } }
+                        changed has-focus => { if self.has-focus { root.deck-focus-pending = false; } }
                         edited => { root.deck-update(self.text); }
                         accepted => { root.deck-accept(root.deck-index); }
                         key-pressed(event) => {
