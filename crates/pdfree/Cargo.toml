@@ -12,11 +12,11 @@ pdf-engine = { path = "../pdf-engine" }
 pdfree-automation = { path = "../pdfree-automation" }
 slint = { version = "=1.18.1", default-features = false, features = ["std", "backend-winit", "unstable-winit-030", "accessibility", "renderer-femtovg", "renderer-software", "compat-1-2", "mcp"] }
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
-serde = { version = "=1.0.229", features = ["derive"] }
+serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "1"
 png = "0.18"
 interprocess = "=2.4.11"
-getrandom = "=0.4.3"
+getrandom = "=0.4.4"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "=0.101.0", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Pipes"] }

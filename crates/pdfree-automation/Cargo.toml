@@ -8,8 +8,8 @@ license.workspace = true
 viewer-core = { path = "../viewer-core" }
 pdf-engine = { path = "../pdf-engine" }
 pdfree-protocol = { path = "../pdfree-protocol" }
-serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.154"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
 schemars = "=1.2.3"
 png = "=0.18.1"
 crossbeam-channel = "0.5"
