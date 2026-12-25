@@ -759,21 +759,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 timer_state.borrow().show_agent_control(&ui);
             }
             let mut state = timer_state.borrow_mut();
-            let mut batch = std::mem::take(&mut *drops.borrow_mut());
-            #[cfg(target_os = "macos")]
-            {
-                // Launch Services can deliver the same path that argv already opened.
-                let pending = macos_open::take_pending();
-                if let Some(current) = state.document.path.as_deref() {
-                    batch.extend(
-                        pending
-                            .into_iter()
-                            .filter(|path| !macos_open::same_path(current, path)),
-                    );
-                } else {
-                    batch.extend(pending);
+            let batch = {
+                #[cfg(target_os = "macos")]
+                {
+                    let mut batch = std::mem::take(&mut *drops.borrow_mut());
+                    // Launch Services can deliver the same path that argv already opened.
+                    let pending = macos_open::take_pending();
+                    if let Some(current) = state.document.path.as_deref() {
+                        batch.extend(
+                            pending
+                                .into_iter()
+                                .filter(|path| !macos_open::same_path(current, path)),
+                        );
+                    } else {
+                        batch.extend(pending);
+                    }
+                    batch
                 }
-            }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    std::mem::take(&mut *drops.borrow_mut())
+                }
+            };
             if let [path] = batch.as_slice() {
                 state.request_drop(&ui, path.clone());
             } else if batch.len() > 1 {
