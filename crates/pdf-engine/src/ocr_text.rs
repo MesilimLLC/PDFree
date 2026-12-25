@@ -9,12 +9,37 @@ use viewer_core::{PageText, SearchHit, TextGlyph, TextRect};
 
 const SPARSE_GLYPHS: usize = 40;
 
-pub(crate) fn needs_ocr(text: &PageText) -> bool {
-    text.glyphs
+pub(crate) fn needs_ocr(doc: &PdfDocument, page: usize, text: &PageText) -> bool {
+    let glyphs = text
+        .glyphs
         .iter()
         .filter(|glyph| !glyph.ch.is_whitespace())
-        .count()
-        < SPARSE_GLYPHS
+        .count();
+    glyphs == 0 || (glyphs < SPARSE_GLYPHS && page_has_image(doc, page))
+}
+
+fn page_has_image(doc: &PdfDocument, page: usize) -> bool {
+    let Ok(page) = doc.find_page(page as i32) else {
+        return false;
+    };
+    let Ok(Some(resources)) = page.get_dict("Resources") else {
+        return false;
+    };
+    let Ok(Some(xobjects)) = resources.get_dict("XObject") else {
+        return false;
+    };
+    let Ok(len) = xobjects.dict_len() else {
+        return false;
+    };
+    (0..len).any(|index| {
+        xobjects
+            .get_dict_val(index as i32)
+            .ok()
+            .flatten()
+            .and_then(|object| object.get_dict("Subtype").ok().flatten())
+            .and_then(|subtype| subtype.as_name().ok())
+            .is_some_and(|subtype| subtype == b"Image")
+    })
 }
 
 pub(crate) fn recognize_page(
@@ -152,7 +177,7 @@ pub fn write_searchable_copy(input: &Path, output: &Path, language: &str) -> Res
     let mut written = 0usize;
     for page in 0..pages {
         let native = native_page_text(&doc, page)?;
-        if !needs_ocr(&native) {
+        if !needs_ocr(&doc, page, &native) {
             continue;
         }
         let ocr = recognize_page(&doc, page, language, &cancel)?;

@@ -146,7 +146,7 @@ impl Reader {
             let native = extract(doc, page);
             let sparse = native
                 .as_ref()
-                .map(crate::ocr_text::needs_ocr)
+                .map(|text| crate::ocr_text::needs_ocr(doc, page, text))
                 .unwrap_or(true);
             if sparse {
                 match page_text(self, doc, page, shared) {
@@ -233,7 +233,7 @@ fn page_text(
     _shared: &Shared,
 ) -> Result<PageText, String> {
     let native = extract(doc, page).map_err(|error| error.to_string())?;
-    if !crate::ocr_text::needs_ocr(&native) {
+    if !crate::ocr_text::needs_ocr(doc, page, &native) {
         return Ok(native);
     }
     if let Some(cached) = reader.ocr_cache.get(&page) {
