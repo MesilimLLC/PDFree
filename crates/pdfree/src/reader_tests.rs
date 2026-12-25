@@ -191,10 +191,22 @@ fn highlight_options_are_available_and_keyboard_usable_at_narrow_width() {
         ui.get_highlight_mode(),
         "Escape must close highlight options without turning the highlighter off"
     );
+    // Right-click leaves focus on Options. Escape must close the page menu
+    // before it turns the highlighter off.
+    ui.set_context_visible(true);
+    press_key(&ui, Key::Escape.into());
+    assert!(
+        !ui.get_context_visible(),
+        "Escape must close the page context menu while Options still has focus"
+    );
+    assert!(
+        ui.get_highlight_mode(),
+        "closing the context menu must leave the highlighter on"
+    );
     press_key(&ui, Key::Escape.into());
     assert!(
         !ui.get_highlight_mode(),
-        "a second Escape must turn the highlighter off"
+        "a later Escape must turn the highlighter off"
     );
     ui.invoke_toggle_highlight_options();
     crate::capture::snapshot(&ui, "highlight-options-compact").unwrap();
@@ -399,6 +411,13 @@ fn highlight_options_keep_keyboard_focus_after_a_form_blur_commit() {
     ui.invoke_toggle_highlight_options();
     press_key(&ui, Key::Escape.into());
     assert!(!ui.get_highlight_options_visible());
+    assert!(ui.get_highlight_mode());
+    ui.set_context_visible(true);
+    press_key(&ui, Key::Escape.into());
+    assert!(
+        !ui.get_context_visible(),
+        "Escape must close the page context menu after Highlight Options returns focus"
+    );
     assert!(ui.get_highlight_mode());
     press_key(&ui, Key::Tab.into());
     assert_eq!(
