@@ -620,37 +620,49 @@ fn snapshot(doc: &PdfDocument, page: usize, name_prefix: String) -> Result<PageI
         .iter()
         .map(|word| word.text.chars().filter(|ch| ch.is_alphanumeric()).count())
         .sum::<usize>();
-    let covers_page = |r: &TextRect| {
-        let area = (r.right - r.left).max(0.) * (r.bottom - r.top).max(0.);
-        area >= 0.75 * page_area
-            && r.left <= 0.05 * bounds.width()
-            && r.top <= 0.05 * bounds.height()
-            && r.right >= 0.95 * bounds.width()
-            && r.bottom >= 0.95 * bounds.height()
-    };
     // Some scanners and PDF optimizers store one scanned page as several
-    // image tiles, so no tile alone covers the page. Treat the page as a
-    // scan when substantial images together cover it the way one scan image
-    // would: most of the area, spanning the full page.
-    let mut tiled_area = 0f32;
+    // image tiles or strips, so no image alone covers the page. Scan pieces
+    // are structural: they span the full width or height of the page, or
+    // they are large enough to be a scan tile rather than an overlaid
+    // figure. The seal and signature graphics a born-digital certificate
+    // pastes over its background are neither, which keeps them out of both
+    // the coverage measure and the scan-piece protection below. Treat the
+    // page as a scan when scan pieces together cover it the way one scan
+    // image would: most of the area, spanning the full page. Coverage is
+    // the exact union — overlapping pieces must not count twice, and strips
+    // too small for any per-image size cutoff still add up.
+    let scan_piece = |r: &TextRect| {
+        let width = (r.right - r.left).max(0.);
+        let height = (r.bottom - r.top).max(0.);
+        width >= 0.95 * bounds.width()
+            || height >= 0.95 * bounds.height()
+            || width * height >= 0.20 * page_area
+    };
+    let clamped = images
+        .iter()
+        .map(|r| TextRect {
+            left: r.left.max(0.),
+            top: r.top.max(0.),
+            right: r.right.min(bounds.width()),
+            bottom: r.bottom.min(bounds.height()),
+        })
+        .filter(scan_piece)
+        .collect::<Vec<_>>();
+    let coverage = union_area(&clamped) / page_area.max(1.);
     let (mut span_left, mut span_top) = (f32::MAX, f32::MAX);
     let (mut span_right, mut span_bottom) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
-    for r in &images {
-        let area = (r.right - r.left).max(0.) * (r.bottom - r.top).max(0.);
-        if area >= 0.20 * page_area {
-            tiled_area += area;
-            span_left = span_left.min(r.left);
-            span_top = span_top.min(r.top);
-            span_right = span_right.max(r.right);
-            span_bottom = span_bottom.max(r.bottom);
-        }
+    for r in &clamped {
+        span_left = span_left.min(r.left);
+        span_top = span_top.min(r.top);
+        span_right = span_right.max(r.right);
+        span_bottom = span_bottom.max(r.bottom);
     }
-    let tiled_scan = tiled_area >= 0.75 * page_area
+    let scan_dominated = !clamped.is_empty()
+        && coverage >= 0.75
         && span_left <= 0.05 * bounds.width()
         && span_top <= 0.05 * bounds.height()
         && span_right >= 0.95 * bounds.width()
         && span_bottom >= 0.95 * bounds.height();
-    let scan_dominated = images.iter().any(covers_page) || tiled_scan;
     let supplement_ocr = scan_dominated && words.len() <= 5 && native_chars <= 24;
     // A control-sized bitmap is exempt from the artwork block only when its
     // interior is mostly white. Hollow and checkmarked checkbox bitmaps are;
@@ -679,6 +691,15 @@ fn snapshot(doc: &PdfDocument, page: usize, name_prefix: String) -> Result<PageI
         dark as f32 / total as f32
     };
     blocked.extend(images.into_iter().filter(|r| {
+        // Scan pieces are the document content itself: strip and tile scans
+        // are cut into pieces small enough for the artwork filter, so
+        // blocking them would suppress every control the scan contains.
+        // Overlaid artwork — a seal or signature pasted over a scan or a
+        // certificate background — is not structural and stays blocked, as
+        // does every image on a page that is not scan-dominated at all.
+        if scan_dominated && scan_piece(r) {
+            return false;
+        }
         let (width, height) = (r.right - r.left, r.bottom - r.top);
         let area = width.max(0.) * height.max(0.);
         // A checkbox can be a tiny bitmap in a born-digital page. An image no
@@ -946,6 +967,47 @@ fn overlap(a: TextRect, b: TextRect) -> f32 {
     let intersection = (a.right.min(b.right) - a.left.max(b.left)).max(0.)
         * (a.bottom.min(b.bottom) - a.top.max(b.top)).max(0.);
     intersection / ((a.right - a.left) * (a.bottom - a.top)).max(1.)
+}
+/// Exact union area of axis-aligned rectangles by an x-edge sweep. Scan
+/// coverage needs the union, not the sum: overlapping images must not count
+/// twice, and strip pieces too small for any per-image cutoff still add up.
+fn union_area(rects: &[TextRect]) -> f32 {
+    let mut xs = rects
+        .iter()
+        .flat_map(|r| [r.left, r.right])
+        .collect::<Vec<_>>();
+    xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    xs.dedup();
+    let mut area = 0f32;
+    for strip in xs.windows(2) {
+        let (x0, x1) = (strip[0], strip[1]);
+        if x1 <= x0 {
+            continue;
+        }
+        let mut spans = rects
+            .iter()
+            .filter(|r| r.left <= x0 && r.right >= x1)
+            .map(|r| (r.top.min(r.bottom), r.top.max(r.bottom)))
+            .collect::<Vec<_>>();
+        spans.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        let mut covered = 0f32;
+        let mut open: Option<(f32, f32)> = None;
+        for (top, bottom) in spans {
+            open = Some(match open {
+                Some((start, end)) if top <= end => (start, end.max(bottom)),
+                Some((start, end)) => {
+                    covered += end - start;
+                    (top, bottom)
+                }
+                None => (top, bottom),
+            });
+        }
+        if let Some((start, end)) = open {
+            covered += end - start;
+        }
+        area += (x1 - x0) * covered;
+    }
+    area
 }
 fn duplicate_ocr(native: &Word, ocr: &Word) -> bool {
     overlap(native.rect, ocr.rect) > 0.5 || overlap(ocr.rect, native.rect) > 0.5
@@ -8867,5 +8929,77 @@ mod tests {
         ];
         let (text, _) = label(&words, r, false, false).expect("a caption");
         assert_eq!(text, "Notes");
+    }
+    #[test]
+    fn union_area_counts_overlaps_once() {
+        // The reviewer's example: three full-width bands on a 400x400 page
+        // at y 0-100, 50-150 and 300-400 sum to 75% of the page but their
+        // union is only 62.5%, so the page must not qualify as a scan.
+        let bands = [
+            TextRect {
+                left: 0.,
+                top: 0.,
+                right: 400.,
+                bottom: 100.,
+            },
+            TextRect {
+                left: 0.,
+                top: 50.,
+                right: 400.,
+                bottom: 150.,
+            },
+            TextRect {
+                left: 0.,
+                top: 300.,
+                right: 400.,
+                bottom: 400.,
+            },
+        ];
+        let union = union_area(&bands);
+        assert!(
+            (union - 100_000.).abs() < 1.,
+            "union of the three bands is 250x400: {union}"
+        );
+    }
+
+    #[test]
+    fn union_area_adds_up_disjoint_strips() {
+        let strips = (0..8)
+            .map(|index| TextRect {
+                left: 0.,
+                top: index as f32 * 60.,
+                right: 440.,
+                bottom: (index + 1) as f32 * 60.,
+            })
+            .collect::<Vec<_>>();
+        let union = union_area(&strips);
+        assert!(
+            (union - 440. * 480.).abs() < 1.,
+            "eight disjoint strips cover the whole page: {union}"
+        );
+    }
+
+    #[test]
+    fn union_area_of_empty_and_nested_rects() {
+        assert_eq!(union_area(&[]), 0.);
+        let nested = [
+            TextRect {
+                left: 0.,
+                top: 0.,
+                right: 100.,
+                bottom: 100.,
+            },
+            TextRect {
+                left: 10.,
+                top: 10.,
+                right: 50.,
+                bottom: 50.,
+            },
+        ];
+        let union = union_area(&nested);
+        assert!(
+            (union - 10_000.).abs() < 1.,
+            "a nested rect adds nothing: {union}"
+        );
     }
 }

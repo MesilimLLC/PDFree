@@ -2104,3 +2104,97 @@ fn tiled_scan_with_ocr_text_layer_keeps_its_checkbox() {
         "a tiled scan is still a scan: the checkbox must survive its OCR text layer: {fields:#?}"
     );
 }
+
+/// Strip-encoded scans cut one page into full-width bands too small for any
+/// per-image size cutoff. The bands are still scan content: coverage must
+/// add up across all of them, and they must not be blocked as artwork.
+#[test]
+fn strip_scan_with_ocr_text_layer_keeps_its_checkbox() {
+    let (width, height) = (440., 480.);
+    let scale = 3.;
+    let strips = 8usize;
+    let strip_pt = height / strips as f32;
+    let (strip_w, strip_h) = ((width * scale) as i32, (strip_pt * scale) as i32);
+    let mut images = Vec::new();
+    for index in 0..strips {
+        let mut pix =
+            mupdf::Pixmap::new_with_w_h(&Colorspace::device_gray(), strip_w, strip_h, false)
+                .unwrap();
+        pix.clear_with(255).unwrap();
+        if index == 1 {
+            // The scan ink: a hollow checkbox at PDF (60,370)-(72,382), inside
+            // the second strip from the top. Strip-local rows 114-150.
+            for col in 180..216 {
+                for row in [114, 115, 116, 147, 148, 149] {
+                    pix.set_pixel(col, row, mupdf::Pixel::gray(0)).unwrap();
+                }
+            }
+            for row in 114..150 {
+                for col in [180, 181, 182, 213, 214, 215] {
+                    pix.set_pixel(col, row, mupdf::Pixel::gray(0)).unwrap();
+                }
+            }
+        }
+        images.push(Image::from_pixmap(&pix).unwrap());
+    }
+
+    let mut scan = PdfDocument::new();
+    scan.new_page((width, height)).unwrap();
+    let font = scan
+        .new_object_from_str("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+        .unwrap();
+    let font = scan.add_object(&font).unwrap();
+    let mut fonts = scan.new_dict().unwrap();
+    fonts.dict_put("F1", font).unwrap();
+    let mut xobjects = scan.new_dict().unwrap();
+    for (index, image) in images.iter().enumerate() {
+        let image = scan.add_image(image).unwrap();
+        xobjects
+            .dict_put(format!("Strip{index}").as_str(), image)
+            .unwrap();
+    }
+    let mut resources = scan.new_dict().unwrap();
+    resources.dict_put("Font", fonts).unwrap();
+    resources.dict_put("XObject", xobjects).unwrap();
+    let mut page = scan.find_page(0).unwrap();
+    page.dict_put("Resources", resources).unwrap();
+    drop(page);
+    // Strip 0 is the visual top of the page; each image maps onto its band.
+    // The invisible OCR text layer carries an alphanumeric token whose
+    // estimate overlaps the box's right edge, plus the option caption.
+    let mut content = String::new();
+    for index in 0..strips {
+        let bottom = height - strip_pt * (index + 1) as f32;
+        content.push_str(&format!(
+            "q {width} 0 0 {strip_pt} 0 {bottom} cm /Strip{index} Do Q "
+        ));
+    }
+    content.push_str(
+        "BT /F1 10 Tf 3 Tr 71 373 Td (Off) Tj ET \
+         BT /F1 9 Tf 3 Tr 90 375 Td (Yes, keep me informed) Tj ET ",
+    );
+    let stream = scan
+        .add_stream(
+            &Buffer::from_bytes(content.as_bytes()).unwrap(),
+            None,
+            false,
+        )
+        .unwrap();
+    let mut page = scan.find_page(0).unwrap();
+    page.dict_put("Contents", stream).unwrap();
+    drop(page);
+    let path = temp_pdf("scan-strips-ocr-layer");
+    scan.save(path.to_str().unwrap()).unwrap();
+    drop(scan);
+
+    let fields = detect_page(&path, 0);
+    remove_temp_pdf(&path);
+    let boxes = fields
+        .iter()
+        .filter(|f| matches!(f.spec.kind, FieldKind::Checkbox))
+        .count();
+    assert_eq!(
+        boxes, 1,
+        "a strip-encoded scan is still a scan: the checkbox must survive: {fields:#?}"
+    );
+}
