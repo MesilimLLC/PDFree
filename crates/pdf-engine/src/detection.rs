@@ -92,6 +92,10 @@ struct PageInput {
     blocked: Vec<TextRect>,
     name_prefix: String,
     supplement_ocr: bool,
+    // A page-covering scan image means any text layer is OCR output whose
+    // word boxes are estimates, so the text-ink mask must not run: it would
+    // erase the scanned strokes the raster pass exists to measure.
+    scan_dominated: bool,
 }
 fn language_model(language: &str) -> Option<(&'static str, &'static str)> {
     match language {
@@ -616,19 +620,147 @@ fn snapshot(doc: &PdfDocument, page: usize, name_prefix: String) -> Result<PageI
         .iter()
         .map(|word| word.text.chars().filter(|ch| ch.is_alphanumeric()).count())
         .sum::<usize>();
-    let supplement_ocr = images.iter().any(|r| {
-        let area = (r.right - r.left).max(0.) * (r.bottom - r.top).max(0.);
-        area >= 0.75 * page_area
-            && r.left <= 0.05 * bounds.width()
-            && r.top <= 0.05 * bounds.height()
-            && r.right >= 0.95 * bounds.width()
-            && r.bottom >= 0.95 * bounds.height()
-    }) && words.len() <= 5
-        && native_chars <= 24;
-    blocked.extend(images.into_iter().filter(|r| {
-        let area = (r.right - r.left).max(0.) * (r.bottom - r.top).max(0.);
-        area > 0. && area <= 0.20 * page_area
-    }));
+    // Some scanners and PDF optimizers store one scanned page as several
+    // image tiles or strips, so no image alone covers the page. Scan pieces
+    // are structural: they span the full width or height of the page, or
+    // they are large enough to be a scan tile rather than an overlaid
+    // figure. The seal and signature graphics a born-digital certificate
+    // pastes over its background are neither, which keeps them out of both
+    // the coverage measure and the scan-piece protection below. Treat the
+    // page as a scan when scan pieces together cover it the way one scan
+    // image would: most of the area, spanning the full page. Coverage is
+    // the exact union — overlapping pieces must not count twice, and strips
+    // too small for any per-image size cutoff still add up.
+    let scan_piece = |r: &TextRect| {
+        let width = (r.right - r.left).max(0.);
+        let height = (r.bottom - r.top).max(0.);
+        width >= 0.95 * bounds.width()
+            || height >= 0.95 * bounds.height()
+            || width * height >= 0.20 * page_area
+    };
+    // Clamping an off-page image can invert its rectangle; the empty
+    // intersection must be dropped or the union would measure coverage that
+    // does not exist.
+    let pieces = images
+        .iter()
+        .enumerate()
+        .map(|(index, r)| {
+            (
+                index,
+                TextRect {
+                    left: r.left.max(0.),
+                    top: r.top.max(0.),
+                    right: r.right.min(bounds.width()),
+                    bottom: r.bottom.min(bounds.height()),
+                },
+            )
+        })
+        .filter(|(_, r)| r.left < r.right && r.top < r.bottom)
+        .filter(|(_, r)| scan_piece(r))
+        .collect::<Vec<_>>();
+    let rects = pieces.iter().map(|(_, r)| *r).collect::<Vec<_>>();
+    let coverage = union_area(&rects) / page_area.max(1.);
+    let (mut span_left, mut span_top) = (f32::MAX, f32::MAX);
+    let (mut span_right, mut span_bottom) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
+    for r in &rects {
+        span_left = span_left.min(r.left);
+        span_top = span_top.min(r.top);
+        span_right = span_right.max(r.right);
+        span_bottom = span_bottom.max(r.bottom);
+    }
+    let scan_dominated = !rects.is_empty()
+        && coverage >= 0.75
+        && span_left <= 0.05 * bounds.width()
+        && span_top <= 0.05 * bounds.height()
+        && span_right >= 0.95 * bounds.width()
+        && span_bottom >= 0.95 * bounds.height();
+    let supplement_ocr = scan_dominated && words.len() <= 5 && native_chars <= 24;
+    // An overlay stamp is structurally identical to a scan strip — full
+    // width, thin — but it adds no coverage the genuine pieces do not already
+    // have, and its artwork is not scan content.
+    let redundant = redundant_pieces(&rects);
+    let scan_content = pieces
+        .iter()
+        .zip(&redundant)
+        .filter(|(_, repeat)| !**repeat)
+        .map(|((index, _), _)| *index)
+        .collect::<std::collections::HashSet<_>>();
+    let kept_scan_rects = pieces
+        .iter()
+        .zip(&redundant)
+        .filter(|(_, repeat)| !**repeat)
+        .map(|((_, rect), _)| *rect)
+        .collect::<Vec<_>>();
+    // A control-sized bitmap is exempt from the artwork block only when its
+    // interior is mostly white. Hollow and checkmarked checkbox bitmaps are;
+    // a solid bitmap is a bullet or ornament whose solid fill the raster pass
+    // would otherwise pair with a side caption as a marked checkbox.
+    let interior_dark = |r: &TextRect| {
+        let inset_x = (r.right - r.left) * 0.2;
+        let inset_y = (r.bottom - r.top) * 0.2;
+        let x0 = ((r.left + inset_x) * scale).max(0.) as usize;
+        let y0 = ((r.top + inset_y) * scale).max(0.) as usize;
+        let x1 = (((r.right - inset_x) * scale) as usize).min(width as usize);
+        let y1 = (((r.bottom - inset_y) * scale) as usize).min(height as usize);
+        if x0 >= x1 || y0 >= y1 {
+            return 0.;
+        }
+        let mut dark = 0usize;
+        let mut total = 0usize;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                total += 1;
+                if gray[y * width as usize + x] < 128 {
+                    dark += 1;
+                }
+            }
+        }
+        dark as f32 / total as f32
+    };
+    blocked.extend(
+        images
+            .into_iter()
+            .enumerate()
+            .filter(|(index, r)| {
+                // Scan pieces are the document content itself: strip and
+                // tile scans are cut into pieces small enough for the
+                // artwork filter, so blocking them would suppress every
+                // control the scan contains. Overlaid artwork — a seal,
+                // signature, or watermark stamp pasted over the scan — adds
+                // no coverage of its own and stays blocked, as does every
+                // image on a page that is not scan-dominated at all.
+                if scan_dominated && scan_content.contains(index) {
+                    return false;
+                }
+                // A duplicated scan strip, or one image that reprints
+                // several kept strips, is the same content as the kept
+                // copies. Blocking that reprint would suppress every
+                // control in the reprinted region.
+                if scan_dominated {
+                    let clamped = TextRect {
+                        left: r.left.max(0.),
+                        top: r.top.max(0.),
+                        right: r.right.min(bounds.width()),
+                        bottom: r.bottom.min(bounds.height()),
+                    };
+                    if reprints_kept_scan(clamped, &kept_scan_rects) {
+                        return false;
+                    }
+                }
+                let (width, height) = (r.right - r.left, r.bottom - r.top);
+                let area = width.max(0.) * height.max(0.);
+                // A checkbox can be a tiny bitmap in a born-digital page. An image no
+                // larger than a control in either dimension keeps its chance at
+                // detection; bigger artwork (seals, photos, logos) only produces
+                // convincing noise boxes under raster analysis.
+                let control_sized = width <= crate::constants::MAX_CHECKBOX_SIZE
+                    && height <= crate::constants::MAX_CHECKBOX_SIZE;
+                let exempt =
+                    control_sized && interior_dark(r) < crate::constants::MAX_BOX_INTERIOR_DARK;
+                area > 0. && area <= 0.20 * page_area && !exempt
+            })
+            .map(|(_, r)| r),
+    );
     Ok(PageInput {
         page,
         width,
@@ -642,6 +774,7 @@ fn snapshot(doc: &PdfDocument, page: usize, name_prefix: String) -> Result<PageI
         blocked,
         name_prefix,
         supplement_ocr,
+        scan_dominated,
     })
 }
 
@@ -885,6 +1018,126 @@ fn overlap(a: TextRect, b: TextRect) -> f32 {
         * (a.bottom.min(b.bottom) - a.top.max(b.top)).max(0.);
     intersection / ((a.right - a.left) * (a.bottom - a.top)).max(1.)
 }
+/// Exact union area of axis-aligned rectangles by an x-edge sweep. Scan
+/// coverage needs the union, not the sum: overlapping images must not count
+/// twice, and strip pieces too small for any per-image cutoff still add up.
+/// Degenerate rectangles — including inverted ones, which clamping an
+/// off-page image can produce — contribute nothing.
+fn union_area(rects: &[TextRect]) -> f32 {
+    let rects = rects
+        .iter()
+        .filter(|r| r.left < r.right && r.top < r.bottom)
+        .copied()
+        .collect::<Vec<_>>();
+    let mut xs = rects
+        .iter()
+        .flat_map(|r| [r.left, r.right])
+        .collect::<Vec<_>>();
+    xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    xs.dedup();
+    let mut area = 0f32;
+    for strip in xs.windows(2) {
+        let (x0, x1) = (strip[0], strip[1]);
+        if x1 <= x0 {
+            continue;
+        }
+        let mut spans = rects
+            .iter()
+            .filter(|r| r.left <= x0 && r.right >= x1)
+            .map(|r| (r.top.min(r.bottom), r.top.max(r.bottom)))
+            .collect::<Vec<_>>();
+        spans.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        let mut covered = 0f32;
+        let mut open: Option<(f32, f32)> = None;
+        for (top, bottom) in spans {
+            open = Some(match open {
+                Some((start, end)) if top <= end => (start, end.max(bottom)),
+                Some((start, end)) => {
+                    covered += end - start;
+                    (top, bottom)
+                }
+                None => (top, bottom),
+            });
+        }
+        if let Some((start, end)) = open {
+            covered += end - start;
+        }
+        area += (x1 - x0) * covered;
+    }
+    area
+}
+fn piece_area(r: TextRect) -> f32 {
+    (r.right - r.left).max(0.) * (r.bottom - r.top).max(0.)
+}
+fn nearly_same_rect(a: TextRect, b: TextRect) -> bool {
+    overlap(a, b) >= 0.99 && overlap(b, a) >= 0.99
+}
+/// A redundant image is still scan content when it reprints one kept scan
+/// piece, or when kept pieces that sit inside it reconstruct the same
+/// rectangle. An overlay is covered by the scan without containing those
+/// pieces, so it stays blocked.
+fn reprints_kept_scan(piece: TextRect, kept: &[TextRect]) -> bool {
+    if kept.iter().any(|other| nearly_same_rect(piece, *other)) {
+        return true;
+    }
+    let contained = kept
+        .iter()
+        .copied()
+        .filter(|other| overlap(*other, piece) >= 0.99)
+        .collect::<Vec<_>>();
+    contained.len() >= 2
+        && piece_area(piece) > 0.
+        && union_area(&contained) >= 0.99 * piece_area(piece)
+}
+/// A piece is redundant when it contributes almost none of its own area.
+/// Unique coverage, including a thin strip, is kept; a duplicate or an
+/// overlay already covered by other pieces is not.
+fn adds_coverage(gain: f32, piece: TextRect) -> bool {
+    let area = piece_area(piece);
+    area > 0. && gain >= 0.01 * area
+}
+fn coverage_gain(kept: &[TextRect], piece: TextRect) -> f32 {
+    let mut candidate = kept.to_vec();
+    candidate.push(piece);
+    union_area(&candidate) - union_area(kept)
+}
+/// Which scan pieces add no coverage of their own. A piece already covered
+/// by the other kept pieces is an overlay — a stamp or watermark pasted over
+/// the scan — not scan content, so the artwork block still applies to it.
+/// The first pass is greedy in stream order so a duplicated strip keeps its
+/// first copy. A second pass then flags any kept piece the remaining kept
+/// pieces already cover, which catches an overlay painted before the scan.
+fn redundant_pieces(rects: &[TextRect]) -> Vec<bool> {
+    let mut kept: Vec<TextRect> = Vec::new();
+    let mut flags = rects
+        .iter()
+        .map(|r| {
+            if adds_coverage(coverage_gain(&kept, *r), *r) {
+                kept.push(*r);
+                false
+            } else {
+                true
+            }
+        })
+        .collect::<Vec<_>>();
+    let kept_indices = flags
+        .iter()
+        .enumerate()
+        .filter(|(_, redundant)| !**redundant)
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    for &index in &kept_indices {
+        let others = kept_indices
+            .iter()
+            .filter(|&&other| other != index)
+            .map(|&other| rects[other])
+            .collect::<Vec<_>>();
+        if !adds_coverage(coverage_gain(&others, rects[index]), rects[index]) {
+            flags[index] = true;
+        }
+    }
+    flags
+}
 fn duplicate_ocr(native: &Word, ocr: &Word) -> bool {
     overlap(native.rect, ocr.rect) > 0.5 || overlap(ocr.rect, native.rect) > 0.5
 }
@@ -997,16 +1250,23 @@ fn label_distance(w: &Word, r: TextRect, checkbox: bool, line: bool) -> Option<f
     let right = w.rect.left - r.right;
     let reaches_line =
         !line || w.rect.bottom >= r.bottom - crate::constants::OPEN_LINE_LABEL_OVERLAP;
+    // A caption overlapping the box's own line is a same-line caption; only
+    // vertical separation penalizes it, so it beats a heading one line over.
+    // Only small controls read this way: a tall field overlaps every row it
+    // spans, so zeroing there would let a lower row's word outscore the real
+    // caption beside the field's top line.
+    let aligned = checkbox && w.rect.top < r.bottom && w.rect.bottom > r.top;
+    let penalty = if aligned { 0. } else { vertical * 2. };
     if checkbox
         && (-2. ..=crate::constants::CHECKBOX_RIGHT_MAX).contains(&right)
         && vertical < crate::constants::CHECKBOX_VERTICAL_TOLERANCE
     {
-        Some(right + vertical * 2.)
+        Some(right + penalty)
     } else if (-3. ..=crate::constants::CHECKBOX_LEFT_MAX).contains(&left)
         && vertical < crate::constants::CHECKBOX_ABOVE_MAX
         && reaches_line
     {
-        Some(left + vertical * 2.)
+        Some(left + penalty)
     } else if (-3. ..=crate::constants::CHECKBOX_ABOVE_MAX_ALT).contains(&above)
         && w.rect.left < r.right
         && w.rect.right > r.left - crate::constants::CHECKBOX_LEFT_MIN
@@ -1322,7 +1582,7 @@ fn nearest_heading(
     let mut above = words
         .iter()
         .filter(|w| {
-            w.rect.bottom <= r.top - crate::constants::HEADING_MIN_GAP
+            w.rect.bottom <= r.top - crate::constants::HEADING_STRONG_MIN_GAP
                 && w.rect.top >= 0.
                 && w.rect.top < page_height - crate::constants::FOOTER_MARGIN
         })
@@ -1355,9 +1615,7 @@ fn nearest_heading(
             .map(|w| w.rect.bottom)
             .fold(f32::NEG_INFINITY, f32::max);
         let gap = r.top - bottom;
-        if !(crate::constants::HEADING_MIN_GAP..=crate::constants::HEADING_MAX_GAP).contains(&gap)
-            || top >= page_height - crate::constants::FOOTER_MARGIN
-        {
+        if gap < 0. || top >= page_height - crate::constants::FOOTER_MARGIN {
             continue;
         }
         let text = heading_text(&line);
@@ -1371,6 +1629,17 @@ fn nearest_heading(
         // A bare marker is useful only when the weak label supplies an amount.
         // Keep long prose lines and other bare markers out here.
         if rank > 2 && !(allow_bare_marker && viewer_core::label::heading_is_bare_marker(&text)) {
+            continue;
+        }
+        // The minimum gap keeps a field's own weak caption prose from naming
+        // it. A strong uppercase or section-marker line always names its
+        // section well even when it sits close above the first control.
+        let min_gap = if rank <= 1 {
+            crate::constants::HEADING_STRONG_MIN_GAP
+        } else {
+            crate::constants::HEADING_MIN_GAP
+        };
+        if !(min_gap..=crate::constants::HEADING_MAX_GAP).contains(&gap) {
             continue;
         }
         // Nearby text is more useful than a far section marker; rank is only
@@ -1841,7 +2110,7 @@ fn word_blocks(word: &Word, r: TextRect, ignore_ocr_noise: bool) -> bool {
                 && token_width <= shape_width * crate::constants::CHECKBOX_OCR_WIDTH_FACTOR));
     touches && !noise
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct Shape {
     rect: TextRect,
     closed: bool,
@@ -1910,6 +2179,38 @@ fn scan_control_size(w: f32, h: f32) -> bool {
             .contains(&h)
 }
 
+/// Printed text is never a form control, but at scan resolution adjacent
+/// letterforms merge into blobs that mimic small square outlines. Blank out
+/// the ink covered by native glyph boxes so only non-text artwork (boxes,
+/// rules, seals) reaches the shape passes. OCR words are not masked: their
+/// boxes are estimates, and a scanned control often OCRs as a short token,
+/// so masking them could erase the very fields the scan pass exists to find.
+fn mask_text_ink(input: &PageInput) -> Vec<u8> {
+    let mut gray = input.gray.clone();
+    let (width, height) = (input.width as usize, input.height as usize);
+    let pad = crate::constants::TEXT_INK_MASK_PAD * input.scale;
+    for word in &input.words {
+        // A symbol-only token is punctuation, a bullet, or OCR noise, never
+        // the letterform ink the mask exists to erase. Its box often sits on
+        // a control (a scanned box can read as "[]"), so blanking it could
+        // erase the control instead.
+        if !word.text.chars().any(char::is_alphanumeric) {
+            continue;
+        }
+        let left = ((word.rect.left * input.scale - pad).max(0.) as usize).min(width);
+        let top = ((word.rect.top * input.scale - pad).max(0.) as usize).min(height);
+        let right = ((word.rect.right * input.scale + pad).max(0.) as usize).min(width);
+        let bottom = ((word.rect.bottom * input.scale + pad).max(0.) as usize).min(height);
+        if left >= right || top >= bottom {
+            continue;
+        }
+        for y in top..bottom {
+            gray[y * width + left..y * width + right].fill(255);
+        }
+    }
+    gray
+}
+
 fn raster_shapes(input: &PageInput) -> Vec<Shape> {
     // Downsample to ~150 DPI. Group horizontal runs; pair box edges only when
     // both vertical sides are present, so letters and table text are excluded.
@@ -1917,8 +2218,19 @@ fn raster_shapes(input: &PageInput) -> Vec<Shape> {
     let w = (input.width / factor) as usize;
     let h = (input.height / factor) as usize;
     let scale = input.scale / factor as f32;
+    let masked;
+    let gray: &[u8] = if input.words.is_empty() || input.scan_dominated {
+        // A scan page never needed the mask: noise and blur keep its glyphs
+        // from pairing into the crisp phantom boxes born-digital text forms,
+        // and its text layer is OCR output whose estimated boxes would erase
+        // scanned strokes — including the controls the pass exists to find.
+        &input.gray
+    } else {
+        masked = mask_text_ink(input);
+        &masked
+    };
     let mut hist = [0usize; 256];
-    for p in input.gray.iter().step_by(4) {
+    for p in gray.iter().step_by(4) {
         hist[*p as usize] += 1;
     }
     let total = hist.iter().sum::<usize>() as f64;
@@ -1953,7 +2265,7 @@ fn raster_shapes(input: &PageInput) -> Vec<Shape> {
         let y0 = y * factor as usize;
         let x1 = (x0 + factor as usize).min(input.width as usize);
         let y1 = (y0 + factor as usize).min(input.height as usize);
-        (y0..y1).any(|yy| (x0..x1).any(|xx| input.gray[yy * input.width as usize + xx] < threshold))
+        (y0..y1).any(|yy| (x0..x1).any(|xx| gray[yy * input.width as usize + xx] < threshold))
     };
     let mut runs: Vec<(usize, usize, usize)> = vec![];
     for y in 1..h.saturating_sub(1) {
@@ -2034,9 +2346,34 @@ fn raster_shapes(input: &PageInput) -> Vec<Shape> {
                 / (bottom - y + 1) as f32;
             let compact_square = scan_control_size(width, height)
                 && (width - height).abs() < crate::constants::CHECKBOX_SQUARE_TOLERANCE;
+            // A control's interior is empty or carries only a thin check.
+            // Paired edges around solid ink are ornament or letter fragments.
+            // The margin skips the edge row and one bleed row: a stroke at
+            // detection scale spans about two downsampled rows, so measuring
+            // from y + 1 would count the box's own outline as interior ink.
+            let interior_dark = if compact_square && bottom - y > 4 && x2 - x1 > 4 {
+                let mut dark_n = 0usize;
+                let mut total = 0usize;
+                for yy in (y + 2)..bottom.saturating_sub(1) {
+                    for xx in (x1 + 2)..x2.saturating_sub(2) {
+                        total += 1;
+                        if dark(xx, yy) {
+                            dark_n += 1;
+                        }
+                    }
+                }
+                if total == 0 {
+                    0.
+                } else {
+                    dark_n as f32 / total as f32
+                }
+            } else {
+                0.
+            };
             // A hand-drawn side is less continuous than a printed edge.
             let sides_min = if compact_square { 0.6 } else { 0.75 };
             if sides > sides_min
+                && interior_dark < crate::constants::MAX_BOX_INTERIOR_DARK
                 && ((width >= crate::constants::SHAPE_WIDTH_RANGE.0 && height >= 10.)
                     || compact_square)
             {
@@ -4115,6 +4452,7 @@ fn recheck_crop(input: &PageInput, found: &[DetectedField]) -> (PageInput, (f32,
             blocked: vec![],
             name_prefix: input.name_prefix.clone(),
             supplement_ocr: false,
+            scan_dominated: false,
         },
         (left as f32 / input.scale, top as f32 / input.scale),
     )
@@ -4259,6 +4597,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "test".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         }
     }
 
@@ -4828,6 +5167,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "signature-pair".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 2, "{found:?}");
@@ -4889,6 +5229,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "test".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let result = candidates(&input, &input.words);
         assert_eq!(result.len(), 1);
@@ -4939,6 +5280,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "test".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
 
         let found = candidates(&input, &input.words);
@@ -5021,6 +5363,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "flat".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &words);
         assert_eq!(found.len(), 2, "{found:?}");
@@ -5100,6 +5443,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "sig".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -5206,6 +5550,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "squares".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 2, "{found:?}");
@@ -5420,6 +5765,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "left-column-cue".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 2, "{found:?}");
@@ -5460,6 +5806,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "shifted-row".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 3, "{found:?}");
@@ -5507,6 +5854,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "shared-heading-segments".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
 
         let found = candidates(&input, &input.words);
@@ -5562,6 +5910,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "line".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -5608,6 +5957,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "currency".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -5649,6 +5999,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "notes".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:#?}");
@@ -5683,6 +6034,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "priority".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         // The box alone is a real field, so a pass cannot come from it
         // being rejected for another reason.
@@ -5733,6 +6085,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "choices".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         assert_eq!(
             option_label(&input.words, rect(100., 60., 12., 12.)),
@@ -5823,6 +6176,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "left-labels".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 2, "{found:?}");
@@ -5865,6 +6219,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "two-questions".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 4, "{found:?}");
@@ -5909,6 +6264,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "two-cued-questions".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 4, "{found:?}");
@@ -5953,6 +6309,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "wrapped-one-cue".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 4, "{found:?}");
@@ -5995,6 +6352,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "uncued-bottom-row".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 4, "{found:?}");
@@ -6040,6 +6398,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "two-cued-rows".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 4, "{found:?}");
@@ -6085,6 +6444,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "staggered-cued-rows".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 4, "{found:?}");
@@ -6132,6 +6492,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "grid-with-cued-extra".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 5, "{found:?}");
@@ -6185,6 +6546,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "shifted-cue-columns".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 4, "{found:?}");
@@ -6233,6 +6595,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "uneven-wrapped-grid".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 6, "{found:?}");
@@ -6276,6 +6639,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "same-baseline-cue-columns".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 4, "{found:?}");
@@ -6318,6 +6682,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "staggered-circle".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 3, "{found:?}");
@@ -6365,6 +6730,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "ragged-wrapped-rows".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 5, "{found:?}");
@@ -6408,6 +6774,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "cued-l-shape".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 3, "{found:?}");
@@ -6458,6 +6825,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "cued-row-below-grid".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 6, "{found:?}");
@@ -6508,6 +6876,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "uncued-bottom-row-grid".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 6, "{found:?}");
@@ -6566,6 +6935,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "two-square-questions".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 4, "{found:?}");
@@ -6626,6 +6996,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "stacked-square-grid".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
 
         let found = candidates(&input, &input.words);
@@ -6707,6 +7078,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "transposed".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 4, "{found:?}");
@@ -6749,6 +7121,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "horizontal".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 2, "{found:?}");
@@ -6781,6 +7154,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "horizontal-cue".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 2, "{found:?}");
@@ -6830,6 +7204,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "two-columns".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 4, "{found:?}");
@@ -6887,6 +7262,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "wrapped-headings".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 4, "{found:?}");
@@ -6948,6 +7324,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "neighbor-wrapped".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 4, "{found:?}");
@@ -7015,6 +7392,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "two-grids".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         let group = |label: &str| {
@@ -7068,6 +7446,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "distant-control".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 4, "{found:?}");
@@ -7126,6 +7505,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "sizes".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 2, "{found:?}");
@@ -7153,6 +7533,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "unlabelled".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         assert!(candidates(&input, &input.words).is_empty());
     }
@@ -7183,6 +7564,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "duplicate-labels".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         assert!(candidates(&input, &input.words).is_empty());
     }
@@ -7219,6 +7601,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "filled".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -7260,6 +7643,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "small-scan".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -7301,6 +7685,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "high-res-scan".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -7345,6 +7730,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "marked-scan".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -7386,6 +7772,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "weak-scan".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         assert!(candidates(&input, &input.words).is_empty());
     }
@@ -7424,6 +7811,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "consent".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -7462,6 +7850,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "tiny-filled".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         assert!(candidates(&input, &input.words).is_empty());
     }
@@ -7504,6 +7893,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "hand-drawn".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -7548,6 +7938,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "duplicate".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -7591,6 +7982,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "radios".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 2);
@@ -7652,6 +8044,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "test".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:#?}");
@@ -7697,6 +8090,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "test".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:#?}");
@@ -7923,6 +8317,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "test".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 2, "{found:#?}");
@@ -7971,6 +8366,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "table".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 6, "{found:#?}");
@@ -8020,6 +8416,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "large-box".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -8128,6 +8525,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "large-scan".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -8335,6 +8733,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "test".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:#?}");
@@ -8380,6 +8779,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "test".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 1, "{found:#?}");
@@ -8470,6 +8870,7 @@ mod tests {
             blocked: vec![],
             name_prefix: "two-row".into(),
             supplement_ocr: false,
+            scan_dominated: false,
         };
         let found = candidates(&input, &input.words);
         assert_eq!(found.len(), 4, "{found:#?}");
@@ -8511,6 +8912,428 @@ mod tests {
                 .iter()
                 .all(|f| viewer_core::sections::split(&f.spec.label).is_none()),
             "an ordinary answer block must stay ungrouped: {found:#?}"
+        );
+    }
+
+    fn raster_input(words: Vec<Word>) -> PageInput {
+        PageInput {
+            page: 0,
+            width: 1600,
+            height: 1440,
+            gray: vec![255; 1600 * 1440],
+            scale: 4.,
+            words,
+            vectors: vec![],
+            blanks: vec![],
+            circles: vec![],
+            blocked: vec![],
+            name_prefix: "raster".into(),
+            supplement_ocr: false,
+            scan_dominated: false,
+        }
+    }
+
+    /// Paint one rectangle, in page points, black into the gray raster.
+    fn paint(input: &mut PageInput, left: f32, top: f32, right: f32, bottom: f32) {
+        let width = input.width as usize;
+        let x0 = (left * input.scale).max(0.) as usize;
+        let y0 = (top * input.scale).max(0.) as usize;
+        let x1 = ((right * input.scale) as usize).min(input.width as usize);
+        let y1 = ((bottom * input.scale) as usize).min(input.height as usize);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                input.gray[y * width + x] = 0;
+            }
+        }
+    }
+
+    /// Paint a checkbox-sized square outline with a one-point stroke.
+    fn paint_box_outline(input: &mut PageInput, left: f32, top: f32, size: f32) {
+        let right = left + size;
+        let bottom = top + size;
+        paint(input, left, top, right, top + 1.);
+        paint(input, left, bottom - 1., right, bottom);
+        paint(input, left, top, left + 1., bottom);
+        paint(input, right - 1., top, right, bottom);
+    }
+
+    fn overlapping(shape: &Shape, left: f32, top: f32, right: f32, bottom: f32) -> bool {
+        let r = shape.rect;
+        r.left < right && r.right > left && r.top < bottom && r.bottom > top
+    }
+
+    #[test]
+    fn dense_interior_box_edges_do_not_pair_into_a_hollow_control() {
+        let mut input = raster_input(vec![]);
+        // A printed empty checkbox pairs its edges and is detected.
+        paint_box_outline(&mut input, 40., 100., 12.);
+        // Ornament ink: the same continuous square edges around a solid
+        // interior. Dense artwork is not a control however box-like its
+        // outline is.
+        paint_box_outline(&mut input, 100., 100., 12.);
+        paint(&mut input, 101., 101., 111., 111.);
+        let shapes = raster_shapes(&input);
+        assert!(
+            shapes
+                .iter()
+                .any(|s| overlapping(s, 40., 100., 52., 112.) && s.closed && !s.round && !s.filled),
+            "the empty checkbox must still be detected: {shapes:#?}"
+        );
+        assert!(
+            !shapes
+                .iter()
+                .any(|s| overlapping(s, 100., 100., 112., 112.) && !s.filled),
+            "the dense ornament must not pair into a hollow control: {shapes:#?}"
+        );
+    }
+
+    #[test]
+    fn text_ink_is_masked_before_raster_shape_detection() {
+        let mut input = raster_input(vec![]);
+        paint_box_outline(&mut input, 40., 100., 12.);
+        let bare = raster_shapes(&input);
+        assert!(
+            bare.iter()
+                .any(|s| overlapping(s, 40., 100., 52., 112.) && s.closed),
+            "control: the unmasked outline must be detected: {bare:#?}"
+        );
+        // The same ink sitting under a word is printed text, not a control:
+        // letter fragments straddling a line gap must not become boxes.
+        input.words = vec![test_word("the", 38., 96., 60., 114.)];
+        let masked = raster_shapes(&input);
+        assert!(
+            !masked.iter().any(|s| overlapping(s, 40., 100., 52., 112.)),
+            "ink under a word rect must be masked out: {masked:#?}"
+        );
+    }
+
+    #[test]
+    fn symbol_only_tokens_are_not_masked() {
+        let mut input = raster_input(vec![]);
+        paint_box_outline(&mut input, 40., 100., 12.);
+        // A scanned or bitmap control can sit under a symbol-only token (OCR
+        // often reads a box as "[]"). Blanking that token would erase the
+        // control itself; only alphanumeric words carry letterform ink.
+        input.words = vec![test_word("[]", 38., 96., 54., 114.)];
+        let shapes = raster_shapes(&input);
+        assert!(
+            shapes
+                .iter()
+                .any(|s| overlapping(s, 40., 100., 52., 112.) && s.closed),
+            "a symbol-only token must not mask the control beneath it: {shapes:#?}"
+        );
+    }
+
+    #[test]
+    fn scan_dominated_pages_are_not_masked() {
+        let mut input = raster_input(vec![]);
+        paint_box_outline(&mut input, 40., 100., 12.);
+        input.scan_dominated = true;
+        // The text layer of a scan is OCR output whose boxes are estimates;
+        // even an alphanumeric word over the control must not erase it.
+        input.words = vec![test_word("Yes", 38., 96., 60., 114.)];
+        let shapes = raster_shapes(&input);
+        assert!(
+            shapes
+                .iter()
+                .any(|s| overlapping(s, 40., 100., 52., 112.) && s.closed),
+            "scan pages skip the mask entirely: {shapes:#?}"
+        );
+    }
+
+    #[test]
+    fn tall_field_keeps_its_top_row_caption() {
+        // A multiline Notes box with its caption beside the top line, and the
+        // next row's label closer but a row down. Row separation must win over
+        // horizontal proximity.
+        let r = TextRect {
+            left: 100.,
+            top: 100.,
+            right: 300.,
+            bottom: 200.,
+        };
+        let words = vec![
+            test_word("Notes", 20., 100., 60., 114.),
+            test_word("Date", 65., 119., 95., 133.),
+        ];
+        let (text, _) = label(&words, r, false, false).expect("a caption");
+        assert_eq!(text, "Notes");
+    }
+    #[test]
+    fn union_area_counts_overlaps_once() {
+        // The reviewer's example: three full-width bands on a 400x400 page
+        // at y 0-100, 50-150 and 300-400 sum to 75% of the page but their
+        // union is only 62.5%, so the page must not qualify as a scan.
+        let bands = [
+            TextRect {
+                left: 0.,
+                top: 0.,
+                right: 400.,
+                bottom: 100.,
+            },
+            TextRect {
+                left: 0.,
+                top: 50.,
+                right: 400.,
+                bottom: 150.,
+            },
+            TextRect {
+                left: 0.,
+                top: 300.,
+                right: 400.,
+                bottom: 400.,
+            },
+        ];
+        let union = union_area(&bands);
+        assert!(
+            (union - 100_000.).abs() < 1.,
+            "union of the three bands is 250x400: {union}"
+        );
+    }
+
+    #[test]
+    fn union_area_adds_up_disjoint_strips() {
+        let strips = (0..8)
+            .map(|index| TextRect {
+                left: 0.,
+                top: index as f32 * 60.,
+                right: 440.,
+                bottom: (index + 1) as f32 * 60.,
+            })
+            .collect::<Vec<_>>();
+        let union = union_area(&strips);
+        assert!(
+            (union - 440. * 480.).abs() < 1.,
+            "eight disjoint strips cover the whole page: {union}"
+        );
+    }
+
+    #[test]
+    fn union_area_of_empty_and_nested_rects() {
+        assert_eq!(union_area(&[]), 0.);
+        let nested = [
+            TextRect {
+                left: 0.,
+                top: 0.,
+                right: 100.,
+                bottom: 100.,
+            },
+            TextRect {
+                left: 10.,
+                top: 10.,
+                right: 50.,
+                bottom: 50.,
+            },
+        ];
+        let union = union_area(&nested);
+        assert!(
+            (union - 10_000.).abs() < 1.,
+            "a nested rect adds nothing: {union}"
+        );
+    }
+    #[test]
+    fn union_area_skips_inverted_rects() {
+        // The reviewer's scenario: full-width bands at y 0-20 and y 380-400
+        // of a 400x400 page, plus what clamping an off-page image at
+        // y -400..-350 produces — an inverted rectangle that must not count.
+        let bands = [
+            TextRect {
+                left: 0.,
+                top: 0.,
+                right: 400.,
+                bottom: 20.,
+            },
+            TextRect {
+                left: 0.,
+                top: 380.,
+                right: 400.,
+                bottom: 400.,
+            },
+            TextRect {
+                left: 0.,
+                top: 0.,
+                right: 400.,
+                bottom: -350.,
+            },
+        ];
+        let union = union_area(&bands);
+        assert!(
+            (union - 16_000.).abs() < 1.,
+            "only the two real bands cover anything: {union}"
+        );
+    }
+
+    #[test]
+    fn redundant_pieces_flags_only_the_repeat_of_a_duplicated_strip() {
+        let strip = TextRect {
+            left: 0.,
+            top: 0.,
+            right: 440.,
+            bottom: 60.,
+        };
+        let next = TextRect {
+            left: 0.,
+            top: 60.,
+            right: 440.,
+            bottom: 120.,
+        };
+        let redundant = redundant_pieces(&[strip, strip, next]);
+        assert_eq!(
+            redundant,
+            vec![false, true, false],
+            "the first copy is scan content, the repeat is redundant"
+        );
+    }
+
+    #[test]
+    fn redundant_pieces_flags_an_overlay_inside_scan_coverage() {
+        // A scan in two half-page tiles plus a full-width watermark band
+        // pasted across the middle: the band is artwork, not scan content.
+        let tiles = [
+            TextRect {
+                left: 0.,
+                top: 0.,
+                right: 440.,
+                bottom: 310.,
+            },
+            TextRect {
+                left: 0.,
+                top: 310.,
+                right: 440.,
+                bottom: 620.,
+            },
+            TextRect {
+                left: 0.,
+                top: 200.,
+                right: 440.,
+                bottom: 260.,
+            },
+        ];
+        let redundant = redundant_pieces(&tiles);
+        assert_eq!(
+            redundant,
+            vec![false, false, true],
+            "the watermark adds no coverage the tiles do not already have"
+        );
+    }
+
+    #[test]
+    fn redundant_pieces_flags_an_overlay_painted_before_the_scan() {
+        // Stream order is not paint order. A watermark listed before the
+        // tiles still adds coverage on the first pass, then the tiles cover
+        // it, so the cleanup pass must flag it as artwork.
+        let pieces = [
+            TextRect {
+                left: 0.,
+                top: 200.,
+                right: 440.,
+                bottom: 260.,
+            },
+            TextRect {
+                left: 0.,
+                top: 0.,
+                right: 440.,
+                bottom: 310.,
+            },
+            TextRect {
+                left: 0.,
+                top: 310.,
+                right: 440.,
+                bottom: 620.,
+            },
+        ];
+        let redundant = redundant_pieces(&pieces);
+        assert_eq!(
+            redundant,
+            vec![true, false, false],
+            "an overlay listed before the scan tiles is still artwork"
+        );
+    }
+
+    #[test]
+    fn redundant_pieces_keeps_a_unique_thin_strip() {
+        // A full-height strip thinner than 1% of the page still owns its
+        // band. Treating that unique coverage as redundant would block the
+        // strip as artwork and hide every control inside it.
+        let strips = [
+            TextRect {
+                left: 0.,
+                top: 0.,
+                right: 4.,
+                bottom: 620.,
+            },
+            TextRect {
+                left: 4.,
+                top: 0.,
+                right: 440.,
+                bottom: 620.,
+            },
+        ];
+        let redundant = redundant_pieces(&strips);
+        assert_eq!(
+            redundant,
+            vec![false, false],
+            "unique thin coverage is scan content: {redundant:?}"
+        );
+    }
+
+    #[test]
+    fn redundant_pieces_keeps_overlapping_scan_tiles() {
+        // Scanner tiling artifacts overlap neighboring tiles slightly; each
+        // still owns most of its band and must not be flagged.
+        let tiles = [
+            TextRect {
+                left: 0.,
+                top: 0.,
+                right: 440.,
+                bottom: 320.,
+            },
+            TextRect {
+                left: 0.,
+                top: 300.,
+                right: 440.,
+                bottom: 620.,
+            },
+        ];
+        let redundant = redundant_pieces(&tiles);
+        assert_eq!(redundant, vec![false, false]);
+    }
+
+    #[test]
+    fn reprints_kept_scan_matches_a_duplicate_or_a_reassembled_band() {
+        let strip = TextRect {
+            left: 0.,
+            top: 420.,
+            right: 440.,
+            bottom: 450.,
+        };
+        let next = TextRect {
+            left: 0.,
+            top: 390.,
+            right: 440.,
+            bottom: 420.,
+        };
+        let combined = TextRect {
+            left: 0.,
+            top: 390.,
+            right: 440.,
+            bottom: 450.,
+        };
+        let watermark = TextRect {
+            left: 0.,
+            top: 400.,
+            right: 440.,
+            bottom: 430.,
+        };
+        let kept = [strip, next];
+        assert!(reprints_kept_scan(strip, &kept));
+        assert!(
+            reprints_kept_scan(combined, &kept),
+            "two kept strips redrawn as one image are still scan content"
+        );
+        assert!(
+            !reprints_kept_scan(watermark, &kept),
+            "an overlay covered by the scan is not a reprint of the kept pieces"
         );
     }
 }

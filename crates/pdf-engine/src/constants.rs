@@ -220,6 +220,11 @@ pub const THRESHOLD_MAX: u8 = 235;
 /// Downsample factor for raster shape analysis.
 pub const RASTER_DOWNSCALE_FACTOR: u32 = 2;
 
+/// Padding in PDF points around a native glyph box when blanking text ink
+/// before raster shape analysis. Covers the anti-aliased fringe a glyph
+/// paints outside its tight box without reaching into a neighboring control.
+pub const TEXT_INK_MASK_PAD: f32 = 0.75;
+
 /// Maximum lookback when pairing raster runs.
 pub const MAX_RUNS_LOOKBACK: usize = 64;
 
@@ -254,6 +259,11 @@ pub const SHAPE_WIDTH_RANGE: (f32, f32) = (35.0, 450.0);
 
 /// Maximum corner coordinate difference for pairing.
 pub const MAX_CORNER_DIFF: usize = 3;
+
+/// Maximum dark fraction inside a small raster box's edges. An empty control
+/// is mostly white inside and a checked one carries only a thin mark; a
+/// solid interior is ornament ink, merged letters, or a bullet, not a box.
+pub const MAX_BOX_INTERIOR_DARK: f32 = 0.65;
 
 /// Minimum fill ratio for round shape acceptance.
 pub const MIN_FILL_RATIO: usize = 65;
@@ -300,6 +310,11 @@ pub const REVIEW_THRESHOLD: f32 = viewer_core::REVIEW_SCORE_THRESHOLD;
 /// A section heading must sit at least this far above a field, so the field's
 /// own caption is not mistaken for its heading.
 pub const HEADING_MIN_GAP: f32 = 10.;
+
+/// An uppercase or section-marker heading may sit closer above a field than
+/// prose can: reusing it as the field's name is never wrong, unlike the
+/// field's own weak caption.
+pub const HEADING_STRONG_MIN_GAP: f32 = 3.;
 
 /// How far above a field to look for a section heading.
 pub const HEADING_MAX_GAP: f32 = 260.;

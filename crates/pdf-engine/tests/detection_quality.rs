@@ -1786,3 +1786,623 @@ fn held_out_english_forms_meet_detection_precision_and_recall_gate() {
     );
     assert_eq!(radio_extra, 0, "extra radios: {report}");
 }
+
+/// A born-digital government form can draw its checkboxes as tiny bitmap
+/// images rather than vector or glyph boxes. A checkbox-sized image is a
+/// control candidate, not artwork; bigger artwork stays blocked. Regression
+/// coverage for a Washington formation filing whose only two controls were
+/// missed because every embedded image was excluded as artwork.
+#[test]
+fn checkbox_sized_bitmap_image_is_detected() {
+    let (width, height) = (440., 620.);
+    let mut pdf = PdfDocument::new();
+    pdf.new_page((width, height)).unwrap();
+    let font = pdf
+        .new_object_from_str("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+        .unwrap();
+    let font = pdf.add_object(&font).unwrap();
+    let mut fonts = pdf.new_dict().unwrap();
+    fonts.dict_put("F1", font).unwrap();
+    // A 44 by 44 pixel hollow square placed 11 pt wide: the resolution a
+    // born-digital form uses for a checkbox bitmap.
+    let mut pix = mupdf::Pixmap::new_with_w_h(&Colorspace::device_gray(), 44, 44, false).unwrap();
+    let stride = pix.stride() as usize;
+    let components = pix.n() as usize;
+    let samples = pix.samples_mut();
+    samples.fill(255);
+    for y in 0..44usize {
+        for x in 0..44usize {
+            if !(3..41).contains(&x) || !(3..41).contains(&y) {
+                samples[y * stride + x * components] = 0;
+            }
+        }
+    }
+    let image = Image::from_pixmap(&pix).unwrap();
+    let image = pdf.add_image(&image).unwrap();
+    let mut xobjects = pdf.new_dict().unwrap();
+    xobjects.dict_put("Im1", image).unwrap();
+    let mut resources = pdf.new_dict().unwrap();
+    resources.dict_put("Font", fonts).unwrap();
+    resources.dict_put("XObject", xobjects).unwrap();
+    let mut page = pdf.find_page(0).unwrap();
+    page.dict_put("Resources", resources).unwrap();
+    drop(page);
+    // The bitmap box at (40,120)-(51,131) with its caption on the same line.
+    let text = format!(
+        "q 11 0 0 11 40 {} cm /Im1 Do Q BT /F1 9 Tf 58 {} Td (I agree to the terms.) Tj ET ",
+        height - 131.,
+        height - 128.
+    );
+    set_content(&mut pdf, &text);
+    let path = temp_pdf("bitmap-checkbox");
+    pdf.save(path.to_str().unwrap()).unwrap();
+    drop(pdf);
+
+    let fields = detect_page(&path, 0);
+    remove_temp_pdf(&path);
+    assert_eq!(fields.len(), 1, "{fields:#?}");
+    let field = &fields[0];
+    assert_eq!(field.spec.kind, FieldKind::Checkbox, "{field:#?}");
+    let want = TextRect {
+        left: 40.,
+        top: 120.,
+        right: 51.,
+        bottom: 131.,
+    };
+    assert!(
+        iou(field.spec.rect, want) >= 0.5,
+        "the checkbox should sit on the bitmap: {field:#?}"
+    );
+}
+
+/// A dense prose cover page has no form controls. Letter fragments merging
+/// across tight line gaps must not pair into phantom checkbox blobs.
+/// Regression coverage for a filing cover letter that produced four false
+/// checkboxes in its headings, bullets, and body text.
+#[test]
+fn dense_prose_page_produces_no_false_positive_boxes() {
+    let (width, height) = (612., 792.);
+    let mut pdf = text_page(width, height);
+    let mut text = String::new();
+    // Tightly leaded small text: descenders and ascenders of adjacent lines
+    // nearly touch in the raster, the ink geometry behind the phantom boxes.
+    let lines = [
+        "The Business Entity Name you have chosen is Example Holdings LLC.",
+        "If your entity is a profit corporation, limited liability company,",
+        "or limited partnership, you are required to file an annual report.",
+        "1. File an Annual Report online quickly and easily. You will receive",
+        "a notice when the report is due. If your entity is a nonprofit you",
+        "may qualify for a fee exemption. Review the requirements carefully.",
+        "IMPORTANT: the registered agent must maintain a physical address.",
+    ];
+    for block in 0..5 {
+        for (row, line) in lines.iter().enumerate() {
+            let y = height - 56. - block as f32 * 108. - row as f32 * 10.;
+            text.push_str(&format!("BT /F1 8 Tf 56 {y} Td ({line}) Tj ET "));
+        }
+    }
+    set_content(&mut pdf, &text);
+    let path = temp_pdf("dense-prose");
+    pdf.save(path.to_str().unwrap()).unwrap();
+    drop(pdf);
+
+    let fields = detect_page(&path, 0);
+    remove_temp_pdf(&path);
+    assert!(
+        fields.is_empty(),
+        "dense prose without controls must produce no fields: {fields:#?}"
+    );
+}
+
+#[test]
+fn solid_bitmap_bullet_is_not_a_checkbox() {
+    let (width, height) = (440., 620.);
+    let mut pdf = PdfDocument::new();
+    pdf.new_page((width, height)).unwrap();
+    let font = pdf
+        .new_object_from_str("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+        .unwrap();
+    let font = pdf.add_object(&font).unwrap();
+    let mut fonts = pdf.new_dict().unwrap();
+    fonts.dict_put("F1", font).unwrap();
+    // A solid black square bitmap: a bullet in a styled list. Its fill is
+    // indistinguishable from a marked checkbox inside the raster pass, so
+    // size alone cannot exempt it from the artwork block.
+    let mut pix = mupdf::Pixmap::new_with_w_h(&Colorspace::device_gray(), 44, 44, false).unwrap();
+    pix.samples_mut().fill(0);
+    let image = Image::from_pixmap(&pix).unwrap();
+    let image = pdf.add_image(&image).unwrap();
+    let mut xobjects = pdf.new_dict().unwrap();
+    xobjects.dict_put("Im1", image).unwrap();
+    let mut resources = pdf.new_dict().unwrap();
+    resources.dict_put("Font", fonts).unwrap();
+    resources.dict_put("XObject", xobjects).unwrap();
+    let mut page = pdf.find_page(0).unwrap();
+    page.dict_put("Resources", resources).unwrap();
+    drop(page);
+    let text = format!(
+        "q 11 0 0 11 40 {} cm /Im1 Do Q BT /F1 9 Tf 58 {} Td (Email address for notices) Tj ET ",
+        height - 131.,
+        height - 128.
+    );
+    set_content(&mut pdf, &text);
+    let path = temp_pdf("bitmap-bullet");
+    pdf.save(path.to_str().unwrap()).unwrap();
+    drop(pdf);
+
+    let fields = detect_page(&path, 0);
+    remove_temp_pdf(&path);
+    assert!(
+        fields.is_empty(),
+        "a solid bitmap bullet is artwork, not a marked checkbox: {fields:#?}"
+    );
+}
+
+#[test]
+fn scan_with_ocr_text_layer_keeps_its_checkbox() {
+    let (width, height) = (440., 620.);
+    // The source layout: one vector checkbox with a caption beside it.
+    let mut source = text_page(width, height);
+    let layout = format!(
+        "60 {} 12 12 re S BT /F1 9 Tf 80 {} Td (Yes, keep me informed) Tj ET ",
+        height - 132.,
+        height - 129.
+    );
+    set_content(&mut source, &layout);
+    // Scan it: render the page and embed the raster as a page-covering image.
+    let pix = source
+        .load_page(0)
+        .unwrap()
+        .to_pixmap(
+            &Matrix::new_scale(3., 3.),
+            &Colorspace::device_rgb(),
+            false,
+            false,
+        )
+        .unwrap();
+    drop(source);
+    let image = Image::from_pixmap(&pix).unwrap();
+    let mut scan = PdfDocument::new();
+    scan.new_page((width, height)).unwrap();
+    let font = scan
+        .new_object_from_str("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+        .unwrap();
+    let font = scan.add_object(&font).unwrap();
+    let mut fonts = scan.new_dict().unwrap();
+    fonts.dict_put("F1", font).unwrap();
+    let image = scan.add_image(&image).unwrap();
+    let mut xobjects = scan.new_dict().unwrap();
+    xobjects.dict_put("Scan", image).unwrap();
+    let mut resources = scan.new_dict().unwrap();
+    resources.dict_put("Font", fonts).unwrap();
+    resources.dict_put("XObject", xobjects).unwrap();
+    let mut page = scan.find_page(0).unwrap();
+    page.dict_put("Resources", resources).unwrap();
+    drop(page);
+    // The invisible OCR text layer a scan service adds. It misreads the box
+    // as the token "[]"; masking that estimate would erase the scanned box
+    // strokes underneath.
+    let content = format!(
+        "q {width} 0 0 {height} 0 0 cm /Scan Do Q \
+         BT /F1 10 Tf 3 Tr 61 {} Td ([]) Tj ET \
+         BT /F1 9 Tf 3 Tr 80 {} Td (Yes, keep me informed) Tj ET ",
+        height - 129.,
+        height - 129.
+    );
+    let stream = scan
+        .add_stream(
+            &Buffer::from_bytes(content.as_bytes()).unwrap(),
+            None,
+            false,
+        )
+        .unwrap();
+    let mut page = scan.find_page(0).unwrap();
+    page.dict_put("Contents", stream).unwrap();
+    drop(page);
+    let path = temp_pdf("scan-ocr-layer");
+    scan.save(path.to_str().unwrap()).unwrap();
+    drop(scan);
+
+    let fields = detect_page(&path, 0);
+    remove_temp_pdf(&path);
+    let boxes = fields
+        .iter()
+        .filter(|f| matches!(f.spec.kind, FieldKind::Checkbox))
+        .count();
+    assert_eq!(
+        boxes, 1,
+        "the scanned checkbox must survive its OCR text layer: {fields:#?}"
+    );
+}
+
+/// Some scanners and PDF optimizers store one scanned page as several image
+/// tiles rather than a single page-covering image. No tile alone covers the
+/// page, so single-image scan detection misses the page and the text-ink
+/// mask erases scanned control strokes under OCR-layer words.
+#[test]
+fn tiled_scan_with_ocr_text_layer_keeps_its_checkbox() {
+    let (width, height) = (440., 620.);
+    let scale = 3.;
+    let (tile_w, tile_h) = ((width * scale) as i32, (height * scale / 2.) as i32);
+    // The scan ink: a hollow checkbox in the top half of the page, drawn
+    // straight into tile pixels. Box outline at PDF (60,488)-(72,500).
+    let mut top =
+        mupdf::Pixmap::new_with_w_h(&Colorspace::device_gray(), tile_w, tile_h, false).unwrap();
+    top.clear_with(255).unwrap();
+    // PDF y 488-500 is 120-132 pt below the visual page top: rows 360-396.
+    // Columns 180-216, stroke width 3 px like a 1 pt pen at this scale.
+    for col in 180..216 {
+        for row in [360, 361, 362, 393, 394, 395] {
+            top.set_pixel(col, row, mupdf::Pixel::gray(0)).unwrap();
+        }
+    }
+    for row in 360..396 {
+        for col in [180, 181, 182, 213, 214, 215] {
+            top.set_pixel(col, row, mupdf::Pixel::gray(0)).unwrap();
+        }
+    }
+    let mut bottom =
+        mupdf::Pixmap::new_with_w_h(&Colorspace::device_gray(), tile_w, tile_h, false).unwrap();
+    bottom.clear_with(255).unwrap();
+    let top_image = Image::from_pixmap(&top).unwrap();
+    let bottom_image = Image::from_pixmap(&bottom).unwrap();
+
+    let mut scan = PdfDocument::new();
+    scan.new_page((width, height)).unwrap();
+    let font = scan
+        .new_object_from_str("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+        .unwrap();
+    let font = scan.add_object(&font).unwrap();
+    let mut fonts = scan.new_dict().unwrap();
+    fonts.dict_put("F1", font).unwrap();
+    let top_image = scan.add_image(&top_image).unwrap();
+    let bottom_image = scan.add_image(&bottom_image).unwrap();
+    let mut xobjects = scan.new_dict().unwrap();
+    xobjects.dict_put("ScanTop", top_image).unwrap();
+    xobjects.dict_put("ScanBottom", bottom_image).unwrap();
+    let mut resources = scan.new_dict().unwrap();
+    resources.dict_put("Font", fonts).unwrap();
+    resources.dict_put("XObject", xobjects).unwrap();
+    let mut page = scan.find_page(0).unwrap();
+    page.dict_put("Resources", resources).unwrap();
+    drop(page);
+    // Two tiles reassemble the page. The invisible OCR text layer carries an
+    // alphanumeric token beside the box: its estimate overlaps the box's
+    // right edge enough for masking to erode the stroke, but little enough
+    // that word blocking does not apply.
+    let half = height / 2.;
+    let content = format!(
+        "q {width} 0 0 {half} 0 {half} cm /ScanTop Do Q \
+         q {width} 0 0 {half} 0 0 cm /ScanBottom Do Q \
+         BT /F1 10 Tf 3 Tr 71 {} Td (Off) Tj ET \
+         BT /F1 9 Tf 3 Tr 80 {} Td (Yes, keep me informed) Tj ET ",
+        height - 131.,
+        height - 129.
+    );
+    let stream = scan
+        .add_stream(
+            &Buffer::from_bytes(content.as_bytes()).unwrap(),
+            None,
+            false,
+        )
+        .unwrap();
+    let mut page = scan.find_page(0).unwrap();
+    page.dict_put("Contents", stream).unwrap();
+    drop(page);
+    let path = temp_pdf("scan-tiled-ocr-layer");
+    scan.save(path.to_str().unwrap()).unwrap();
+    drop(scan);
+
+    let fields = detect_page(&path, 0);
+    remove_temp_pdf(&path);
+    let boxes = fields
+        .iter()
+        .filter(|f| matches!(f.spec.kind, FieldKind::Checkbox))
+        .count();
+    assert_eq!(
+        boxes, 1,
+        "a tiled scan is still a scan: the checkbox must survive its OCR text layer: {fields:#?}"
+    );
+}
+
+/// Strip-encoded scans cut one page into full-width bands too small for any
+/// per-image size cutoff. The bands are still scan content: coverage must
+/// add up across all of them, and they must not be blocked as artwork.
+#[test]
+fn strip_scan_with_ocr_text_layer_keeps_its_checkbox() {
+    let (width, height) = (440., 480.);
+    let scale = 3.;
+    let strips = 8usize;
+    let strip_pt = height / strips as f32;
+    let (strip_w, strip_h) = ((width * scale) as i32, (strip_pt * scale) as i32);
+    let mut images = Vec::new();
+    for index in 0..strips {
+        let mut pix =
+            mupdf::Pixmap::new_with_w_h(&Colorspace::device_gray(), strip_w, strip_h, false)
+                .unwrap();
+        pix.clear_with(255).unwrap();
+        if index == 1 {
+            // The scan ink: a hollow checkbox at PDF (60,370)-(72,382), inside
+            // the second strip from the top. Strip-local rows 114-150.
+            for col in 180..216 {
+                for row in [114, 115, 116, 147, 148, 149] {
+                    pix.set_pixel(col, row, mupdf::Pixel::gray(0)).unwrap();
+                }
+            }
+            for row in 114..150 {
+                for col in [180, 181, 182, 213, 214, 215] {
+                    pix.set_pixel(col, row, mupdf::Pixel::gray(0)).unwrap();
+                }
+            }
+        }
+        images.push(Image::from_pixmap(&pix).unwrap());
+    }
+
+    let mut scan = PdfDocument::new();
+    scan.new_page((width, height)).unwrap();
+    let font = scan
+        .new_object_from_str("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+        .unwrap();
+    let font = scan.add_object(&font).unwrap();
+    let mut fonts = scan.new_dict().unwrap();
+    fonts.dict_put("F1", font).unwrap();
+    let mut xobjects = scan.new_dict().unwrap();
+    for (index, image) in images.iter().enumerate() {
+        let image = scan.add_image(image).unwrap();
+        xobjects
+            .dict_put(format!("Strip{index}").as_str(), image)
+            .unwrap();
+    }
+    let mut resources = scan.new_dict().unwrap();
+    resources.dict_put("Font", fonts).unwrap();
+    resources.dict_put("XObject", xobjects).unwrap();
+    let mut page = scan.find_page(0).unwrap();
+    page.dict_put("Resources", resources).unwrap();
+    drop(page);
+    // Strip 0 is the visual top of the page; each image maps onto its band.
+    // The invisible OCR text layer carries an alphanumeric token whose
+    // estimate overlaps the box's right edge, plus the option caption.
+    let mut content = String::new();
+    for index in 0..strips {
+        let bottom = height - strip_pt * (index + 1) as f32;
+        content.push_str(&format!(
+            "q {width} 0 0 {strip_pt} 0 {bottom} cm /Strip{index} Do Q "
+        ));
+    }
+    content.push_str(
+        "BT /F1 10 Tf 3 Tr 71 373 Td (Off) Tj ET \
+         BT /F1 9 Tf 3 Tr 90 375 Td (Yes, keep me informed) Tj ET ",
+    );
+    let stream = scan
+        .add_stream(
+            &Buffer::from_bytes(content.as_bytes()).unwrap(),
+            None,
+            false,
+        )
+        .unwrap();
+    let mut page = scan.find_page(0).unwrap();
+    page.dict_put("Contents", stream).unwrap();
+    drop(page);
+    let path = temp_pdf("scan-strips-ocr-layer");
+    scan.save(path.to_str().unwrap()).unwrap();
+    drop(scan);
+
+    let fields = detect_page(&path, 0);
+    remove_temp_pdf(&path);
+    let boxes = fields
+        .iter()
+        .filter(|f| matches!(f.spec.kind, FieldKind::Checkbox))
+        .count();
+    assert_eq!(
+        boxes, 1,
+        "a strip-encoded scan is still a scan: the checkbox must survive: {fields:#?}"
+    );
+}
+
+/// Some producers draw the same scan strip twice. The repeat adds no
+/// coverage, but it occupies the same band as the kept copy. Blocking that
+/// repeat as artwork would hide every control in the band.
+#[test]
+fn duplicated_scan_strip_keeps_its_checkbox() {
+    let (width, height) = (440., 480.);
+    let scale = 3.;
+    let strips = 8usize;
+    let strip_pt = height / strips as f32;
+    let (strip_w, strip_h) = ((width * scale) as i32, (strip_pt * scale) as i32);
+    let mut images = Vec::new();
+    for index in 0..strips {
+        let mut pix =
+            mupdf::Pixmap::new_with_w_h(&Colorspace::device_gray(), strip_w, strip_h, false)
+                .unwrap();
+        pix.clear_with(255).unwrap();
+        if index == 1 {
+            for col in 180..216 {
+                for row in [114, 115, 116, 147, 148, 149] {
+                    pix.set_pixel(col, row, mupdf::Pixel::gray(0)).unwrap();
+                }
+            }
+            for row in 114..150 {
+                for col in [180, 181, 182, 213, 214, 215] {
+                    pix.set_pixel(col, row, mupdf::Pixel::gray(0)).unwrap();
+                }
+            }
+        }
+        images.push(Image::from_pixmap(&pix).unwrap());
+    }
+
+    let mut scan = PdfDocument::new();
+    scan.new_page((width, height)).unwrap();
+    let font = scan
+        .new_object_from_str("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+        .unwrap();
+    let font = scan.add_object(&font).unwrap();
+    let mut fonts = scan.new_dict().unwrap();
+    fonts.dict_put("F1", font).unwrap();
+    let mut xobjects = scan.new_dict().unwrap();
+    for (index, image) in images.iter().enumerate() {
+        let image = scan.add_image(image).unwrap();
+        xobjects
+            .dict_put(format!("Strip{index}").as_str(), image)
+            .unwrap();
+    }
+    let mut resources = scan.new_dict().unwrap();
+    resources.dict_put("Font", fonts).unwrap();
+    resources.dict_put("XObject", xobjects).unwrap();
+    let mut page = scan.find_page(0).unwrap();
+    page.dict_put("Resources", resources).unwrap();
+    drop(page);
+    let mut content = String::new();
+    for index in 0..strips {
+        let bottom = height - strip_pt * (index + 1) as f32;
+        content.push_str(&format!(
+            "q {width} 0 0 {strip_pt} 0 {bottom} cm /Strip{index} Do Q "
+        ));
+    }
+    // Draw the checkbox strip a second time on top of itself.
+    let checkbox_bottom = height - strip_pt * 2.;
+    content.push_str(&format!(
+        "q {width} 0 0 {strip_pt} 0 {checkbox_bottom} cm /Strip1 Do Q "
+    ));
+    content.push_str(
+        "BT /F1 10 Tf 3 Tr 71 373 Td (Off) Tj ET \
+         BT /F1 9 Tf 3 Tr 90 375 Td (Yes, keep me informed) Tj ET ",
+    );
+    let stream = scan
+        .add_stream(
+            &Buffer::from_bytes(content.as_bytes()).unwrap(),
+            None,
+            false,
+        )
+        .unwrap();
+    let mut page = scan.find_page(0).unwrap();
+    page.dict_put("Contents", stream).unwrap();
+    drop(page);
+    let path = temp_pdf("scan-duplicated-strip");
+    scan.save(path.to_str().unwrap()).unwrap();
+    drop(scan);
+
+    let fields = detect_page(&path, 0);
+    remove_temp_pdf(&path);
+    let boxes = fields
+        .iter()
+        .filter(|f| matches!(f.spec.kind, FieldKind::Checkbox))
+        .count();
+    assert_eq!(
+        boxes, 1,
+        "a duplicated scan strip must not hide the checkbox it contains: {fields:#?}"
+    );
+}
+
+/// Some producers redraw two adjacent scan strips as one image. That
+/// reprint is still scan content: blocking it as artwork would hide every
+/// control in the combined band.
+#[test]
+fn reassembled_scan_strips_keep_their_checkbox() {
+    let (width, height) = (440., 480.);
+    let scale = 3.;
+    let strips = 16usize;
+    let strip_pt = height / strips as f32;
+    let (strip_w, strip_h) = ((width * scale) as i32, (strip_pt * scale) as i32);
+    let mut images = Vec::new();
+    for index in 0..strips {
+        let mut pix =
+            mupdf::Pixmap::new_with_w_h(&Colorspace::device_gray(), strip_w, strip_h, false)
+                .unwrap();
+        pix.clear_with(255).unwrap();
+        if index == 1 {
+            // Checkbox at PDF (60,428)-(72,440), inside strip 1. Strip-local
+            // rows 30-66 at this scale.
+            for col in 180..216 {
+                for row in [30, 31, 32, 63, 64, 65] {
+                    pix.set_pixel(col, row, mupdf::Pixel::gray(0)).unwrap();
+                }
+            }
+            for row in 30..66 {
+                for col in [180, 181, 182, 213, 214, 215] {
+                    pix.set_pixel(col, row, mupdf::Pixel::gray(0)).unwrap();
+                }
+            }
+        }
+        images.push(Image::from_pixmap(&pix).unwrap());
+    }
+    let mut combined =
+        mupdf::Pixmap::new_with_w_h(&Colorspace::device_gray(), strip_w, strip_h * 2, false)
+            .unwrap();
+    combined.clear_with(255).unwrap();
+    for col in 180..216 {
+        for row in [30, 31, 32, 63, 64, 65] {
+            combined.set_pixel(col, row, mupdf::Pixel::gray(0)).unwrap();
+        }
+    }
+    for row in 30..66 {
+        for col in [180, 181, 182, 213, 214, 215] {
+            combined.set_pixel(col, row, mupdf::Pixel::gray(0)).unwrap();
+        }
+    }
+
+    let mut scan = PdfDocument::new();
+    scan.new_page((width, height)).unwrap();
+    let font = scan
+        .new_object_from_str("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+        .unwrap();
+    let font = scan.add_object(&font).unwrap();
+    let mut fonts = scan.new_dict().unwrap();
+    fonts.dict_put("F1", font).unwrap();
+    let mut xobjects = scan.new_dict().unwrap();
+    for (index, image) in images.iter().enumerate() {
+        let image = scan.add_image(image).unwrap();
+        xobjects
+            .dict_put(format!("Strip{index}").as_str(), image)
+            .unwrap();
+    }
+    let combined = Image::from_pixmap(&combined).unwrap();
+    let combined = scan.add_image(&combined).unwrap();
+    xobjects.dict_put("Combined", combined).unwrap();
+    let mut resources = scan.new_dict().unwrap();
+    resources.dict_put("Font", fonts).unwrap();
+    resources.dict_put("XObject", xobjects).unwrap();
+    let mut page = scan.find_page(0).unwrap();
+    page.dict_put("Resources", resources).unwrap();
+    drop(page);
+    let mut content = String::new();
+    for index in 0..strips {
+        let bottom = height - strip_pt * (index + 1) as f32;
+        content.push_str(&format!(
+            "q {width} 0 0 {strip_pt} 0 {bottom} cm /Strip{index} Do Q "
+        ));
+    }
+    // Redraw strips 1 and 2 as one image covering both bands.
+    let combined_bottom = height - strip_pt * 3.;
+    let combined_height = strip_pt * 2.;
+    content.push_str(&format!(
+        "q {width} 0 0 {combined_height} 0 {combined_bottom} cm /Combined Do Q "
+    ));
+    content.push_str(
+        "BT /F1 10 Tf 3 Tr 71 431 Td (Off) Tj ET \
+         BT /F1 9 Tf 3 Tr 90 433 Td (Yes, keep me informed) Tj ET ",
+    );
+    let stream = scan
+        .add_stream(
+            &Buffer::from_bytes(content.as_bytes()).unwrap(),
+            None,
+            false,
+        )
+        .unwrap();
+    let mut page = scan.find_page(0).unwrap();
+    page.dict_put("Contents", stream).unwrap();
+    drop(page);
+    let path = temp_pdf("scan-reassembled-strips");
+    scan.save(path.to_str().unwrap()).unwrap();
+    drop(scan);
+
+    let fields = detect_page(&path, 0);
+    remove_temp_pdf(&path);
+    let boxes = fields
+        .iter()
+        .filter(|f| matches!(f.spec.kind, FieldKind::Checkbox))
+        .count();
+    assert_eq!(
+        boxes, 1,
+        "strips redrawn as one image must not hide the checkbox they contain: {fields:#?}"
+    );
+}
