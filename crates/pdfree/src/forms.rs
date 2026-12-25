@@ -3524,6 +3524,9 @@ impl State {
                 }
                 self.forms.wanted.clear();
                 ui.set_form_status("".into());
+                if opening {
+                    self.fit_form_page(ui);
+                }
             }
             "form-close" => {
                 if !self.form_commit_then(ui, action) {
@@ -5889,6 +5892,56 @@ impl State {
         self.set_review_controls(ui);
         self.form_overlays(ui);
     }
+    fn fit_form_page(&mut self, ui: &AppWindow) {
+        if self.viewport.sizes.is_empty() || !ui.get_ready() {
+            return;
+        }
+        self.viewport.fit_width = true;
+        self.viewport.last_view_width = ui.get_view_width();
+        if let Some(zoom) = self.viewport.compute_zoom(ui, "fit-width")
+            && (zoom - self.viewport.zoom).abs() > 0.001
+        {
+            self.viewport.apply_zoom(
+                ui,
+                zoom,
+                ui.get_view_width() / 2.0,
+                ui.get_view_height() / 2.0,
+            );
+            ui.set_fit_page(false);
+        }
+    }
+
+    pub fn form_draft_preview(&self, ui: &AppWindow) {
+        let Some(id) = self.forms.selected else {
+            return;
+        };
+        let draft = ui.get_form_value().trim().to_string();
+        let blank = draft.is_empty();
+        let copy = crate::i18n::text(crate::i18n::locale_for_index(ui.get_form_locale()));
+        let value = if blank {
+            copy.field_blank.to_string()
+        } else {
+            short_text(&draft)
+        };
+        let mut rows = ui.get_form_browser_rows().iter().collect::<Vec<_>>();
+        let mut changed = false;
+        for row in &mut rows {
+            if row.kind == 1
+                && row.field == id.field
+                && row.widget == id.widget
+                && row.page == id.page as i32
+            {
+                row.value = value.clone().into();
+                row.blank = blank;
+                changed = true;
+            }
+        }
+        if changed {
+            ui.set_form_browser_rows(ModelRc::new(VecModel::from(rows)));
+            update_browser_window(ui);
+        }
+    }
+
     fn form_overlays(&self, ui: &AppWindow) {
         let scale = self.viewport.zoom * 96. / 72.;
         // The page editor is positioned from these values. It lives outside
@@ -5956,6 +6009,7 @@ impl State {
                         .into(),
                     selected: Some(f.id) == self.forms.selected,
                     review: f.spec.review,
+                    locked: !f.editable,
                     kind: kind_index(f.spec.kind),
                 })
             })

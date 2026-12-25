@@ -551,6 +551,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.on_form_focus_left(move || {
         form_focus_left_state.borrow_mut().form_focus_left();
     });
+    let form_draft_state = state.clone();
+    let form_draft_ui = ui.as_weak();
+    ui.on_form_draft_preview(move || {
+        if let Some(ui) = form_draft_ui.upgrade() {
+            form_draft_state.borrow().form_draft_preview(&ui);
+        }
+    });
     let form_state = state.clone();
     let form_ui = ui.as_weak();
     ui.on_form_option(move |index, selected| {

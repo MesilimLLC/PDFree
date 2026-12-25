@@ -18,7 +18,7 @@ export struct ThumbnailSurface { number: int, pixels: image }
 export struct AnnotationSurface { x: float, y: float, w: float, h: float, kind: int, label: string, index: int }
 export struct BookmarkItem { index: int, title: string }
 export struct AnnotationItem { index: int, label: string, editable: bool }
-export struct FormSurface { index: int, x: float, y: float, w: float, h: float, label: string, selected: bool, review: bool, kind: int }
+export struct FormSurface { index: int, x: float, y: float, w: float, h: float, label: string, selected: bool, review: bool, locked: bool, kind: int }
 export struct ShortcutRow { action: string, keys: string }
 export struct SignatureDetailRow { label: string, value: string }
 export struct DeckRow { label: string, detail: string, available: bool, group: string, column: int, top: float }
@@ -749,6 +749,7 @@ component WorkbenchLine inherits InputFrame {
     in property <string> placeholder-text;
     in property <InputType> input-type <=> editor.input-type;
     in property <bool> read-only: false;
+    in property <length> font-size: Theme.font-m;
     out property <bool> has-focus: editor.has-focus;
     callback accepted <=> editor.accepted;
     callback edited <=> editor.edited;
@@ -780,7 +781,7 @@ component WorkbenchLine inherits InputFrame {
             vertical-alignment: center;
             single-line: true;
             color: root.enabled ? Theme.text-primary : Theme.text-secondary;
-            font-size: Theme.font-m;
+            font-size: root.font-size;
             selection-background-color: Theme.accent-soft;
             selection-foreground-color: Theme.text-primary;
             enabled: root.enabled;
@@ -1338,6 +1339,7 @@ export component AppWindow inherits Window {
     // A user moved focus out of a form editor, value control, or page handle.
     // A delayed focus restore must not take it back from the new control.
     callback form-focus-left();
+    callback form-draft-preview();
     callback form-issue-select(int);
     in-out property <int> form-choice: -1;
     in-out property <[string]> form-choice-labels;
@@ -1582,7 +1584,7 @@ export component AppWindow inherits Window {
         review_uncertain: "Review suggested fields",
         cancel_detection: "Stop looking for fields",
         clear_cache: "Clear saved scan results",
-        select_all_shown: "Select all shown",
+        select_all_shown: "Select deletable shown",
         values_file: "Form answers",
         values_help: "Save or load answers as a CSV file. Leave the Name column unchanged so answers go into the right fields.",
         export_values: "Save answers",
@@ -2765,6 +2767,7 @@ export component AppWindow inherits Window {
                                     input-label: (root.form-password ? root.form-text.password_for : root.form-text.value_for) + (root.form-label == "" ? root.form-text.selected_field : root.form-label);
                                     input-type: root.form-password ? InputType.password : InputType.text;
                                     text <=> root.form-value; enabled: root.form-editable && !root.file-busy;
+                                    edited => { root.form-draft-preview(); }
                                     accepted => { root.action("form-commit"); }
                                     changed has-focus => { if !self.has-focus { root.form-blur += 1; root.form-focus-left-user(); } }
                                     key-pressed(event) => {
@@ -3067,7 +3070,13 @@ export component AppWindow inherits Window {
                             background: Theme.review; border-radius: Theme.radius-s;
                             Text { width: 100%; height: 100%; text: root.form-text.review_badge; color: Theme.review-text; font-size: Theme.font-s; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
                         }
+                        if field.locked && !field.review: Rectangle {
+                            x: -2px; y: -18px; width: 62px; height: 16px;
+                            background: Theme.surface-alt; border-radius: Theme.radius-s; border-width: 1px; border-color: Theme.border;
+                            Text { width: 100%; height: 100%; text: root.form-text.read_only; color: Theme.text-primary; font-size: Theme.font-s; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                        }
                         TouchArea {
+                            x: -4px; y: -4px; width: parent.width + 8px; height: parent.height + 8px;
                             mouse-cursor: pointer;
                             accessible-role: AccessibleRole.none;
                             clicked => { root.form-select(field.index); }
@@ -3079,10 +3088,10 @@ export component AppWindow inherits Window {
                                     root.context-visible = true;
                                 }
                                 if event.button==PointerEventButton.left {
-                                if event.kind==PointerEventKind.down {root.form-drag(field.index,self.mouse-x / 1px+field.x,self.mouse-y / 1px+field.y,0,false);}
-                                if event.kind==PointerEventKind.up {root.form-drag(field.index,self.mouse-x / 1px+field.x,self.mouse-y / 1px+field.y,2,false);}
+                                if event.kind==PointerEventKind.down {root.form-drag(field.index,self.mouse-x / 1px+field.x - 4,self.mouse-y / 1px+field.y - 4,0,false);}
+                                if event.kind==PointerEventKind.up {root.form-drag(field.index,self.mouse-x / 1px+field.x - 4,self.mouse-y / 1px+field.y - 4,2,false);}
                             } }
-                            moved => {if self.pressed {root.form-drag(field.index,self.mouse-x / 1px+field.x,self.mouse-y / 1px+field.y,1,false);} }
+                            moved => {if self.pressed {root.form-drag(field.index,self.mouse-x / 1px+field.x - 4,self.mouse-y / 1px+field.y - 4,1,false);} }
                         }
                     }
                     // The selected field's editor is a stable sibling of the
@@ -3107,6 +3116,7 @@ export component AppWindow inherits Window {
                         width: root.form-edit-w * 1px;
                         height: max(root.form-edit-h * 1px, 22px);
                         min-height: 0px;
+                        font-size: max(11px, min(16px, root.form-edit-h * 0.62px));
                         init => { if root.form-edit-focus-pending { root.form-edit-focus-pending = false; self.focus(); } }
                         property <int> focus-sequence: root.form-focus;
                         // A recreated editor can receive the current sequence
@@ -3118,7 +3128,7 @@ export component AppWindow inherits Window {
                         // always show the same value.
                         text: root.form-value;
                         enabled: !root.file-busy;
-                        edited => { root.form-value = self.text; }
+                        edited => { root.form-value = self.text; root.form-draft-preview(); }
                         accepted => { root.form-value = self.text; root.action("form-commit"); }
                         changed has-focus => { if self.has-focus { root.page-editor-focus = true; } else { root.page-editor-focus = false; root.form-value = self.text; root.form-blur += 1; root.form-focus-left-user(); } }
                         key-pressed(event) => {
