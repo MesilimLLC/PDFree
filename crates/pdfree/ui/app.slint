@@ -2184,18 +2184,14 @@ export component AppWindow inherits Window {
             }
             Rectangle { visible: root.ready; height: 1px; background: Theme.border; }
             Rectangle {
-                vertical-stretch: 1;
-            Rectangle {
                 visible: root.rename-active || root.file-message != "";
-                x: 0px; y: 0px; width: 100%;
                 height: self.visible ? clamp(file-notice.preferred-height + 12px, 30px, 80px) : 0px;
                 background: Theme.warning-background;
                 file-notice := Text { x: 16px; width: parent.width - 32px; height: 100%; text: root.file-message != "" ? root.file-message : "Enter to save and rename • Esc to cancel"; color: Theme.warning; wrap: word-wrap; overflow: elide; vertical-alignment: center; font-size: Theme.font-s; }
             }
             HorizontalLayout {
                 spacing: 0px;
-                width: 100%;
-                height: 100%;
+                vertical-stretch: 1;
                 if root.bookmarks-visible && root.ready: Rectangle {
                     width: root.bookmarks-width; background: Theme.surface-alt;
                     opacity: root.calm-motion > 0ms ? root.bookmarks-reveal : 1;
@@ -3649,7 +3645,6 @@ export component AppWindow inherits Window {
                 }
             }
         }
-            }
     }
     Rectangle {
         visible: root.page-menu-visible;

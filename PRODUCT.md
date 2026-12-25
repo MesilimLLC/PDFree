@@ -35,7 +35,8 @@ Offline and private by design: no network services, no telemetry, no JavaScript 
 - Annotation and history: highlights (yellow, green, blue, pink) and sticky notes; shared undo and redo (200 commands, 128 MiB of snapshots); Save as an in-place commit; Save As to a new file only.
 - Pages: rotate, move, delete, insert blank, insert or merge up to 16 unpassworded PDFs, extract, and split. Editing supports up to 100,000 pages.
 - Forms: existing AcroForm filling; manual form authoring; date and number fields; offline automatic field detection (English or Spanish OCR, following the panel language, the whole document in 100-page chunks); visual signatures; digital signatures (Windows, one signer, trust not evaluated).
-- Out of scope in the prototype: secure redaction, searchable-text OCR, compression, conversion, and a PDFium fallback.
+- Searchable OCR reads sparse or image-only pages in the open session, so Find, selection, copy, and Read page text can use that text. **Make searchable copy** writes a new PDF with an invisible text layer. The original scan stays unchanged.
+- Out of scope in the prototype: secure redaction, compression, conversion, and a PDFium fallback.
 - Terminology to keep consistent: "Extract" and "Split" are not secure redaction. Page extraction and deletion can leave content in metadata or other references.
 - Linux packages target Ubuntu 24.04 LTS and Debian 13. Print uses the Windows default PDF handler or CUPS on Linux.
 - Undecided: accessibility requirements have not been captured.

@@ -19,6 +19,7 @@ pub use error::*;
 pub use forms_detect::{DetectScope, PACKAGED_OCR_LANGUAGES, validate_ocr_language};
 pub use mutation::validate_new_output;
 pub use pdf_engine::SecretPassword;
+pub use pdf_engine::write_searchable_copy;
 pub use print::{PrintCopyTarget, cleanup_print_target, create_print_target, invoke_system_print};
 pub use session::{AutomationSession, OpenOptions};
 pub(crate) use session::{SessionState, external_page, external_pages, file_size};

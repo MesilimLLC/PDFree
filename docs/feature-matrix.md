@@ -49,6 +49,7 @@ Statuses describe application behavior, not everything MuPDF could support.
 | Live window access for local agents | Implemented, experimental | Off by default; token-protected IPC with read, control and full modes; optional Slint MCP debug server without authentication |
 | Agent CLI | Implemented, experimental | `pdfree-cli`: one JSON report per command, stable exit codes, passwords by environment variable only; Windows and Linux |
 | MCP server | Implemented, experimental | `pdfree-cli mcp`: stdio only; saving in place, renaming, signing and printing each need their own flag; Windows and Linux |
-| Redaction, searchable-text OCR, compression, conversion | Unsupported in prototype | Detection OCR does not add a text layer |
+| Searchable-text OCR | Implemented, experimental | Sparse pages are recognized offline for Find, selection, copy, and Read page text; `make-searchable` writes a new PDF with an invisible text layer |
+| Redaction, compression, conversion | Unsupported in prototype | Separate from form detection and searchable OCR |
 | Existing content editing | Unsupported in prototype | Separate fidelity research |
 | AI, cloud, telemetry | Unsupported in prototype | No startup services or network runtime |

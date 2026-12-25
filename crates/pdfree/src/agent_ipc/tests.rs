@@ -104,6 +104,8 @@ fn catalog_covers_exactly_the_actions_in_the_window() {
     // Only the Command Deck starts this one, so the window file never names it.
     assert!(include_str!("../workbench.rs").contains(r#""read-page-text", "","#));
     used.insert("read-page-text");
+    assert!(include_str!("../workbench.rs").contains(r#""make-searchable", "","#));
+    used.insert("make-searchable");
     let listed: Vec<_> = action_catalog().iter().map(|action| action.name).collect();
     assert!(listed.is_sorted(), "binary search needs a sorted catalog");
     let listed: BTreeSet<_> = listed.into_iter().collect();

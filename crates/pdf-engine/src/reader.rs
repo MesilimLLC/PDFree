@@ -1,8 +1,11 @@
 use crate::{Event, Shared};
-use mupdf::{Document, Quad, TextPageFlags, text_page::SearchHitResponse};
+use mupdf::{Document, Quad, TextPageFlags, pdf::PdfDocument, text_page::SearchHitResponse};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    sync::{Arc, atomic::Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use viewer_core::{PageText, PixelTile, SearchHit, TextGlyph, TextRect, TileKey};
 
@@ -11,6 +14,7 @@ pub(crate) struct Reader {
     text: VecDeque<usize>,
     reading_text: Option<usize>,
     text_cache: HashMap<usize, Arc<PageText>>,
+    ocr_cache: HashMap<usize, Arc<PageText>>,
     thumbnails: VecDeque<usize>,
     thumbnail_cache: HashMap<usize, (TileKey, Arc<PixelTile>)>,
     thumbnail_wanted: HashSet<usize>,
@@ -86,7 +90,7 @@ impl Reader {
     }
     pub fn tick(
         &mut self,
-        doc: &Document,
+        doc: &PdfDocument,
         document: u64,
         count: usize,
         can_copy: bool,
@@ -102,7 +106,7 @@ impl Reader {
                 });
             }
             let result = if can_copy {
-                extract(doc, page)
+                page_text(self, doc, page, shared)
             } else {
                 Ok(PageText::default())
             };
@@ -122,48 +126,68 @@ impl Reader {
                     document,
                     operation: "text",
                     page: Some(page),
-                    message: error.to_string(),
+                    message: error,
                 },
             });
         }
-        let task = self.search.as_mut()?;
-        if shared.search.load(Ordering::Acquire) != task.id || !shared.current_document(document) {
-            self.search = None;
-            return None;
-        }
-        let page = task.cursor;
-        let mut hits = Vec::new();
-        if !task.query.is_empty() && page < count {
-            let result = doc.load_page(page as i32).and_then(|p| {
-                let bounds = p.bounds()?;
-                let text = p.to_text_page(TextPageFlags::empty())?;
-                text.search_cb(&task.query, &mut hits, |hits, quads| {
-                    if !shared.current_document(document)
-                        || shared.search.load(Ordering::Acquire) != task.id
-                        || task.hits + hits.len() >= crate::constants::MAX_HITS
-                    {
-                        return SearchHitResponse::AbortSearch;
-                    }
-                    hits.push(SearchHit {
-                        page,
-                        rects: quads
-                            .iter()
-                            .map(|q| rect(q, bounds.x0, bounds.y0))
-                            .collect(),
-                    });
-                    SearchHitResponse::ContinueSearch
-                })?;
-                Ok(())
-            });
-            if result.is_err() {
-                task.errors += 1;
+        let (search_id, query, page, hits_so_far) = {
+            let task = self.search.as_ref()?;
+            if shared.search.load(Ordering::Acquire) != task.id
+                || !shared.current_document(document)
+            {
+                self.search = None;
+                return None;
             }
+            (task.id, task.query.clone(), task.cursor, task.hits)
+        };
+        let mut hits = Vec::new();
+        let mut errors = 0;
+        if !query.is_empty() && page < count {
+            let native = extract(doc, page);
+            let sparse = native
+                .as_ref()
+                .map(crate::ocr_text::needs_ocr)
+                .unwrap_or(true);
+            if sparse {
+                match page_text(self, doc, page, shared) {
+                    Ok(text) => hits.extend(crate::ocr_text::search_page(page, &text, &query)),
+                    Err(_) => errors += 1,
+                }
+            } else {
+                let result = doc.load_page(page as i32).and_then(|p| {
+                    let bounds = p.bounds()?;
+                    let text = p.to_text_page(TextPageFlags::empty())?;
+                    text.search_cb(&query, &mut hits, |hits, quads| {
+                        if !shared.current_document(document)
+                            || shared.search.load(Ordering::Acquire) != search_id
+                            || hits_so_far + hits.len() >= crate::constants::MAX_HITS
+                        {
+                            return SearchHitResponse::AbortSearch;
+                        }
+                        hits.push(SearchHit {
+                            page,
+                            rects: quads
+                                .iter()
+                                .map(|q| rect(q, bounds.x0, bounds.y0))
+                                .collect(),
+                        });
+                        SearchHitResponse::ContinueSearch
+                    })?;
+                    Ok(())
+                });
+                if result.is_err() {
+                    errors += 1;
+                }
+            }
+        }
+        let task = self.search.as_mut()?;
+        if !query.is_empty() && page < count {
             task.cursor += 1;
         }
         task.hits += hits.len();
+        task.errors += errors;
         let truncated = task.hits >= crate::constants::MAX_HITS;
         let done = task.query.is_empty() || task.cursor >= count || truncated;
-        let search_id = task.id;
         let event = Event::SearchPage {
             document,
             search: search_id,
@@ -199,6 +223,30 @@ fn rect(quad: &Quad, x: f32, y: f32) -> TextRect {
             .iter()
             .map(|p| p.y - y)
             .fold(f32::NEG_INFINITY, f32::max),
+    }
+}
+
+fn page_text(
+    reader: &mut Reader,
+    doc: &PdfDocument,
+    page: usize,
+    _shared: &Shared,
+) -> Result<PageText, String> {
+    let native = extract(doc, page).map_err(|error| error.to_string())?;
+    if !crate::ocr_text::needs_ocr(&native) {
+        return Ok(native);
+    }
+    if let Some(cached) = reader.ocr_cache.get(&page) {
+        return Ok(crate::ocr_text::merge_text(native, (**cached).clone()));
+    }
+    let cancel = AtomicBool::new(false);
+    match crate::ocr_text::recognize_page(doc, page, "eng", &cancel) {
+        Ok(ocr) => {
+            let ocr = Arc::new(ocr);
+            reader.ocr_cache.insert(page, ocr.clone());
+            Ok(crate::ocr_text::merge_text(native, (*ocr).clone()))
+        }
+        Err(_) => Ok(native),
     }
 }
 

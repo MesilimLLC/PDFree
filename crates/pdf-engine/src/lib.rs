@@ -8,12 +8,14 @@ mod digital_signatures;
 mod editing;
 mod files;
 mod forms;
+mod ocr_text;
 mod signature_cert;
 mod visual_signatures;
 pub use digital_signatures::{
     SecretPassword, SignatureDetails, SignatureIntegrity, SigningDetails, SigningRequest,
     verify_signature,
 };
+pub use ocr_text::write_searchable_copy;
 pub use signature_cert::CertificateInfo;
 mod navigation;
 mod page_raster;

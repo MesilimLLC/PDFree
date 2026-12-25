@@ -1,0 +1,327 @@
+//! Session OCR text for pages whose native text layer is missing or sparse.
+//! Recognized words stay in memory for search, selection, and copy. This does
+//! not rewrite the PDF until a later save path asks for a text layer.
+
+use crate::detection::{ocr, snapshot};
+use mupdf::{Buffer, pdf::PdfDocument};
+use std::{path::Path, sync::atomic::AtomicBool};
+use viewer_core::{PageText, SearchHit, TextGlyph, TextRect};
+
+const SPARSE_GLYPHS: usize = 40;
+
+pub(crate) fn needs_ocr(text: &PageText) -> bool {
+    text.glyphs
+        .iter()
+        .filter(|glyph| !glyph.ch.is_whitespace())
+        .count()
+        < SPARSE_GLYPHS
+}
+
+pub(crate) fn recognize_page(
+    doc: &PdfDocument,
+    page: usize,
+    language: &str,
+    cancel: &AtomicBool,
+) -> Result<PageText, String> {
+    let input = snapshot(doc, page, format!("ocr-text-{page}"))?;
+    let words = ocr(&input, 1, "6", language, cancel)?;
+    Ok(page_text_from_words(&words))
+}
+
+pub(crate) fn merge_text(native: PageText, ocr: PageText) -> PageText {
+    if native.glyphs.is_empty() {
+        return ocr;
+    }
+    let mut merged = native;
+    let line = merged
+        .glyphs
+        .last()
+        .map(|glyph| glyph.line + 1)
+        .unwrap_or(0);
+    for mut glyph in ocr.glyphs {
+        if overlaps_native(&merged, glyph.bounds) {
+            continue;
+        }
+        glyph.line += line;
+        merged.glyphs.push(glyph);
+    }
+    merged
+}
+
+pub(crate) fn search_page(page: usize, text: &PageText, query: &str) -> Vec<SearchHit> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let mut hits = Vec::new();
+    let mut line_start = 0;
+    while line_start < text.glyphs.len() {
+        let line = text.glyphs[line_start].line;
+        let mut line_end = line_start + 1;
+        while line_end < text.glyphs.len() && text.glyphs[line_end].line == line {
+            line_end += 1;
+        }
+        let hay: String = text.glyphs[line_start..line_end]
+            .iter()
+            .map(|glyph| glyph.ch)
+            .collect::<String>()
+            .to_lowercase();
+        let mut from = 0;
+        while let Some(offset) = hay[from..].find(&needle) {
+            let start = from + offset;
+            let end = start + needle.len();
+            let rects = text.glyphs[line_start..line_end]
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| {
+                    let glyph_start = hay[..*index].chars().count();
+                    let glyph_end = glyph_start + 1;
+                    glyph_end > start && glyph_start < end
+                })
+                .map(|(_, glyph)| glyph.bounds)
+                .collect::<Vec<_>>();
+            if !rects.is_empty() {
+                hits.push(SearchHit { page, rects });
+            }
+            from = start + needle.len().max(1);
+        }
+        line_start = line_end;
+    }
+    hits
+}
+
+fn page_text_from_words(words: &[crate::detection::Word]) -> PageText {
+    let mut output = PageText::default();
+    let mut line = 0usize;
+    let mut previous: Option<TextRect> = None;
+    for word in words {
+        if word.text.trim().is_empty() {
+            continue;
+        }
+        if let Some(prev) = previous {
+            let same_line =
+                (word.rect.top - prev.top).abs() < (prev.bottom - prev.top).max(1.0) * 0.6;
+            if !same_line {
+                line += 1;
+            } else {
+                output.glyphs.push(TextGlyph {
+                    ch: ' ',
+                    line,
+                    bounds: TextRect {
+                        left: prev.right,
+                        top: prev.top.min(word.rect.top),
+                        right: word.rect.left.max(prev.right),
+                        bottom: prev.bottom.max(word.rect.bottom),
+                    },
+                });
+            }
+        }
+        let chars: Vec<char> = word.text.chars().collect();
+        let width = (word.rect.right - word.rect.left).max(0.1);
+        let step = width / chars.len().max(1) as f32;
+        for (index, ch) in chars.iter().enumerate() {
+            output.glyphs.push(TextGlyph {
+                ch: *ch,
+                line,
+                bounds: TextRect {
+                    left: word.rect.left + step * index as f32,
+                    top: word.rect.top,
+                    right: word.rect.left + step * (index + 1) as f32,
+                    bottom: word.rect.bottom,
+                },
+            });
+        }
+        previous = Some(word.rect);
+        if output.glyphs.len() >= crate::constants::MAX_GLYPHS {
+            output.truncated = true;
+            break;
+        }
+    }
+    output
+}
+
+/// Write a new PDF whose sparse pages carry an invisible OCR text layer.
+pub fn write_searchable_copy(input: &Path, output: &Path, language: &str) -> Result<usize, String> {
+    if output.exists() {
+        return Err("The output file already exists.".into());
+    }
+    let mut doc = PdfDocument::open(input.to_str().ok_or("The PDF path is not valid text.")?)
+        .map_err(|error| error.to_string())?;
+    let pages = doc.page_count().map_err(|error| error.to_string())? as usize;
+    let cancel = AtomicBool::new(false);
+    let mut written = 0usize;
+    for page in 0..pages {
+        let native = native_page_text(&doc, page)?;
+        if !needs_ocr(&native) {
+            continue;
+        }
+        let ocr = recognize_page(&doc, page, language, &cancel)?;
+        let text = merge_text(native, ocr);
+        if text.glyphs.is_empty() {
+            continue;
+        }
+        append_invisible_text(&mut doc, page, &text)?;
+        written += 1;
+    }
+    doc.save(
+        output
+            .to_str()
+            .ok_or("The output path is not valid text.")?,
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(written)
+}
+
+fn native_page_text(doc: &PdfDocument, page: usize) -> Result<PageText, String> {
+    let loaded = doc
+        .load_page(page as i32)
+        .map_err(|error| error.to_string())?;
+    let bounds = loaded.bounds().map_err(|error| error.to_string())?;
+    let text = loaded
+        .to_text_page(mupdf::TextPageFlags::empty())
+        .map_err(|error| error.to_string())?;
+    let mut output = PageText::default();
+    let mut line = 0;
+    for block in text.blocks() {
+        for row in block.lines() {
+            for ch in row.chars() {
+                if let Some(value) = ch.char() {
+                    let quad = ch.quad();
+                    let points = [quad.ul, quad.ur, quad.ll, quad.lr];
+                    output.glyphs.push(TextGlyph {
+                        ch: value,
+                        line,
+                        bounds: TextRect {
+                            left: points
+                                .iter()
+                                .map(|p| p.x - bounds.x0)
+                                .fold(f32::INFINITY, f32::min),
+                            top: points
+                                .iter()
+                                .map(|p| p.y - bounds.y0)
+                                .fold(f32::INFINITY, f32::min),
+                            right: points
+                                .iter()
+                                .map(|p| p.x - bounds.x0)
+                                .fold(f32::NEG_INFINITY, f32::max),
+                            bottom: points
+                                .iter()
+                                .map(|p| p.y - bounds.y0)
+                                .fold(f32::NEG_INFINITY, f32::max),
+                        },
+                    });
+                }
+            }
+            line += 1;
+        }
+    }
+    Ok(output)
+}
+
+fn append_invisible_text(
+    doc: &mut PdfDocument,
+    page: usize,
+    text: &PageText,
+) -> Result<(), String> {
+    let loaded = doc
+        .load_page(page as i32)
+        .map_err(|error| error.to_string())?;
+    let bounds = loaded.bounds().map_err(|error| error.to_string())?;
+    let font = doc
+        .new_object_from_str(
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+        )
+        .map_err(|error| error.to_string())?;
+    let font = doc.add_object(&font).map_err(|error| error.to_string())?;
+    let mut page_obj = doc
+        .find_page(page as i32)
+        .map_err(|error| error.to_string())?;
+    let mut resources = page_obj
+        .get_dict("Resources")
+        .map_err(|error| error.to_string())?
+        .unwrap_or_else(|| doc.new_dict().unwrap());
+    let mut fonts = resources
+        .get_dict("Font")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| doc.new_dict().unwrap());
+    fonts
+        .dict_put("PDFreeOCR", font)
+        .map_err(|error| error.to_string())?;
+    resources
+        .dict_put("Font", fonts)
+        .map_err(|error| error.to_string())?;
+    page_obj
+        .dict_put("Resources", resources)
+        .map_err(|error| error.to_string())?;
+
+    let mut content = String::from("q BT 3 Tr /PDFreeOCR 1 Tf\n");
+    let mut line = None;
+    let mut cursor = (0.0, 0.0);
+    for glyph in &text.glyphs {
+        if glyph.ch.is_control() {
+            continue;
+        }
+        let size = (glyph.bounds.bottom - glyph.bounds.top).clamp(4.0, 72.0);
+        let x = bounds.x0 + glyph.bounds.left;
+        let y = bounds.y1 - glyph.bounds.bottom;
+        if line != Some(glyph.line) {
+            content.push_str(&format!("{size:.2} Tf 1 0 0 1 {x:.2} {y:.2} Tm\n"));
+            line = Some(glyph.line);
+            cursor = (x, y);
+        } else if (x - cursor.0).abs() > 0.4 || (y - cursor.1).abs() > 0.4 {
+            content.push_str(&format!("1 0 0 1 {x:.2} {y:.2} Tm\n"));
+            cursor = (x, y);
+        }
+        content.push('(');
+        for ch in glyph.ch.to_string().chars() {
+            match ch {
+                '(' | ')' | '\\' => {
+                    content.push('\\');
+                    content.push(ch);
+                }
+                c if c.is_ascii() => content.push(c),
+                _ => content.push('?'),
+            }
+        }
+        content.push_str(") Tj\n");
+        cursor.0 += glyph.bounds.right - glyph.bounds.left;
+    }
+    content.push_str("ET Q\n");
+    let stream = doc
+        .add_stream(
+            &Buffer::from_bytes(content.as_bytes()).map_err(|error| error.to_string())?,
+            None,
+            false,
+        )
+        .map_err(|error| error.to_string())?;
+    // Keep the original page content and append the invisible text layer.
+    let existing = page_obj
+        .get_dict("Contents")
+        .map_err(|error| error.to_string())?;
+    if let Some(existing) = existing {
+        let mut array = doc.new_array().map_err(|error| error.to_string())?;
+        array
+            .array_push(existing)
+            .map_err(|error| error.to_string())?;
+        array
+            .array_push(stream)
+            .map_err(|error| error.to_string())?;
+        page_obj
+            .dict_put("Contents", array)
+            .map_err(|error| error.to_string())?;
+    } else {
+        page_obj
+            .dict_put("Contents", stream)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+fn overlaps_native(native: &PageText, bounds: TextRect) -> bool {
+    native.glyphs.iter().any(|glyph| {
+        let overlap_w = glyph.bounds.right.min(bounds.right) - glyph.bounds.left.max(bounds.left);
+        let overlap_h = glyph.bounds.bottom.min(bounds.bottom) - glyph.bounds.top.max(bounds.top);
+        overlap_w > 0.0 && overlap_h > 0.0
+    })
+}

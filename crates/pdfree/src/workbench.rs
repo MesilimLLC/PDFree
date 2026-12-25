@@ -36,6 +36,7 @@ const ACTIONS: &[(&str, &str, &str, &str)] = &[
     ("Find in document", "find", "Ctrl+F", "Go to"),
     ("Go to page", "page-picker", "", "Go to"),
     ("Read page text", "read-page-text", "", "Go to"),
+    ("Make searchable copy", "make-searchable", "", ""),
     ("Pages", "thumbnails", "", "Go to"),
     ("Bookmarks", "bookmarks", "", "Go to"),
     ("Zoom in", "zoom-in", "Ctrl++", "View"),
@@ -154,6 +155,7 @@ impl State {
             {
                 "Select text on one page"
             }
+            "make-searchable" if !ui.get_can_copy() => "Copying is not permitted",
             "undo" if !ui.get_can_undo() => "Nothing to undo",
             "redo" if !ui.get_can_redo() => "Nothing to redo",
             _ => "",
@@ -166,6 +168,11 @@ impl State {
                 if ui.get_ready() && !self.workbench_blocked(ui) {
                     self.show_page_text(ui, (ui.get_current_page_number() - 1).max(0) as usize);
                     ui.invoke_focus_page_text();
+                }
+            }
+            "make-searchable" => {
+                if ui.get_ready() && !self.workbench_blocked(ui) {
+                    self.make_searchable_copy(ui);
                 }
             }
             "page-text-previous" | "page-text-next" => {
@@ -637,6 +644,40 @@ impl State {
             }
         }
         ui.set_map_ticks(ModelRc::new(VecModel::from(ticks)));
+    }
+
+    fn make_searchable_copy(&mut self, ui: &AppWindow) {
+        let Some(path) = self.document.path.clone() else {
+            ui.set_file_message("Open a PDF first.".into());
+            return;
+        };
+        let stem = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("document");
+        let output = path.with_file_name(format!("{stem}-searchable.pdf"));
+        if output.exists() {
+            ui.set_file_message(
+                format!(
+                    "{} already exists. Choose another name or move that file.",
+                    output.display()
+                )
+                .into(),
+            );
+            return;
+        }
+        ui.set_file_message("Recognizing sparse pages…".into());
+        match pdfree_automation::write_searchable_copy(&path, &output, "eng") {
+            Ok(pages) => ui.set_file_message(
+                format!(
+                    "Wrote {} with a searchable text layer on {pages} page{}.",
+                    output.display(),
+                    if pages == 1 { "" } else { "s" }
+                )
+                .into(),
+            ),
+            Err(error) => ui.set_file_message(error.into()),
+        }
     }
 
     pub fn zoom_at(&mut self, ui: &AppWindow, zoom_in: bool, x: f32, y: f32) {

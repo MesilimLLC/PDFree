@@ -22,6 +22,10 @@ pub struct Source {
 }
 
 impl Source {
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
     pub fn new(source: &SourceArgs, timeout_ms: u64) -> Result<Self, AutoError> {
         let password = source
             .password_env

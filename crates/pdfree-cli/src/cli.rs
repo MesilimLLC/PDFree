@@ -59,6 +59,8 @@ pub enum Command {
     Split(SplitArgs),
     /// Detect form fields with offline OCR and write a new PDF
     DetectForms(DetectFormsArgs),
+    /// Write a new PDF with an invisible OCR text layer on sparse pages
+    MakeSearchable(MakeSearchableArgs),
     /// Sign a digital signature field into a new PDF
     Sign(SignArgs),
     /// Verify digital signatures
@@ -219,6 +221,18 @@ pub struct SplitArgs {
     /// Existing folder that receives both parts
     #[arg(long, value_name = "DIR")]
     pub output_dir: PathBuf,
+}
+
+#[derive(Debug, Args)]
+pub struct MakeSearchableArgs {
+    #[command(flatten)]
+    pub common: InputArgs,
+    /// PDF to create; it must not exist
+    #[arg(long, value_name = "PDF")]
+    pub output: PathBuf,
+    /// OCR language: eng or spa
+    #[arg(long, value_name = "CODE", default_value = "eng")]
+    pub language: String,
 }
 
 #[derive(Debug, Args)]

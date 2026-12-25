@@ -233,6 +233,10 @@ are written or neither is.
 still contain traces of removed pages. The report includes a
 `not_secure_redaction` warning.
 
+### `pdfree-cli make-searchable <PDF> --output PDF [--language CODE]`
+
+Writes a new PDF. Sparse or image-only pages get an invisible OCR text layer so other readers can search and copy that text. The input file is not changed. `--language` is `eng` or `spa`. The result reports how many pages received a text layer.
+
 ### `pdfree-cli detect-forms <PDF> (--pages RANGE | --document) --output PDF [--confirm] [--language CODE]`
 
 Finds form fields on flat or scanned pages with offline OCR. Without `--confirm`

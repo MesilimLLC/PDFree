@@ -207,6 +207,10 @@ static ACTIONS: &[ActionSpec] = &[
     full("insert-pdf", "Insert a PDF through a native dialog"),
     safe("keyboard-help", "Show keyboard shortcuts"),
     safe("last", "Go to the last page"),
+    full(
+        "make-searchable",
+        "Write a new PDF with an invisible OCR text layer",
+    ),
     full("merge-pdf", "Append PDFs through a native dialog"),
     full("move-page", "Move the current page"),
     safe("next", "Go to the next page"),
