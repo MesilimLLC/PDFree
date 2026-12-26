@@ -33,11 +33,17 @@ fn collect_rust(dir: &Path, files: &mut Vec<PathBuf>) {
 
 fn main() {
     println!("cargo:rerun-if-changed=src/pkcs12_keys.c");
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
-        cc::Build::new()
-            .file("src/pkcs12_keys.c")
-            .warnings(true)
-            .compile("pdfree_pkcs12_keys");
+    if matches!(
+        std::env::var("CARGO_CFG_TARGET_OS").as_deref(),
+        Ok("linux" | "macos")
+    ) {
+        let mut build = cc::Build::new();
+        build.file("src/pkcs12_keys.c").warnings(true);
+        // Vendored OpenSSL on macOS exposes headers through openssl-sys.
+        if let Some(include) = std::env::var_os("DEP_OPENSSL_INCLUDE") {
+            build.include(include);
+        }
+        build.compile("pdfree_pkcs12_keys");
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let workspace = root

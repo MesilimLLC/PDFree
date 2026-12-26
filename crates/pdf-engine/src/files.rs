@@ -641,7 +641,7 @@ pub(crate) fn publish(
 
 /// Publish an unencrypted print-only copy after the caller has checked print
 /// permission. Encrypted source PDFs can otherwise be rejected by CUPS filters.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn publish_unencrypted(
     doc: &PdfDocument,
     copy: &mut PdfDocument,
@@ -846,7 +846,43 @@ fn move_no_replace_with_links(source: &Path, target: &Path) -> std::io::Result<(
     Ok(())
 }
 
-#[cfg(all(not(windows), not(target_os = "linux")))]
+#[cfg(target_os = "macos")]
+pub(crate) fn move_no_replace(source: &Path, target: &Path) -> std::io::Result<()> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+
+    const RENAME_EXCL: u32 = 0x0000_0004;
+
+    unsafe extern "C" {
+        fn renamex_np(
+            from: *const std::ffi::c_char,
+            to: *const std::ffi::c_char,
+            flags: u32,
+        ) -> i32;
+    }
+
+    let source_c = CString::new(source.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "Path contains NUL"))?;
+    let target_c = CString::new(target.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "Path contains NUL"))?;
+    let result = unsafe { renamex_np(source_c.as_ptr(), target_c.as_ptr(), RENAME_EXCL) };
+    if result != 0 {
+        let error = std::io::Error::last_os_error();
+        if matches!(
+            error.raw_os_error(),
+            Some(libc::EINVAL) | Some(libc::ENOTSUP) | Some(libc::EOPNOTSUPP)
+        ) {
+            // Some volumes reject RENAME_EXCL. Linking creates the destination
+            // exclusively; unlinking the source afterward preserves no-overwrite.
+            move_no_replace_with_links(source, target)?;
+        } else {
+            return Err(error);
+        }
+    }
+    sync_parent(target);
+    Ok(())
+}
+
+#[cfg(all(not(windows), not(any(target_os = "linux", target_os = "macos"))))]
 pub(crate) fn move_no_replace(source: &Path, target: &Path) -> std::io::Result<()> {
     // The same partial-failure discipline as the Linux fallback: when the
     // unlink fails the destination is cleaned up, or the error says exactly
@@ -1050,7 +1086,7 @@ mod transaction_tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn no_replace_move_keeps_both_files_when_destination_exists() {
         let dir = temp_dir();
@@ -1067,7 +1103,7 @@ mod transaction_tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn hard_link_move_fallback_preserves_no_overwrite_and_source_data() {
         let dir = temp_dir();

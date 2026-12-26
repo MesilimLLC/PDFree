@@ -114,7 +114,9 @@ if [[ ! -x "$ocr_dir/env/bin/tesseract" ]]; then
     if [[ ! -f "$archive" ]] || [[ $(hash_file "$archive") != "$micromamba_sha" ]]; then
         echo "Downloading micromamba 2.10.0..."
         download="$archive.tmp.$$"
-        curl -LfsS "https://micro.mamba.pm/api/micromamba/$platform/2.10.0" -o "$download"
+        # The micro.mamba.pm version URL follows the latest rebuild of 2.10.0.
+        # Pin the GitHub 2.10.0-0 archive that matches the checksums above.
+        curl -LfsS "https://github.com/mamba-org/micromamba-releases/releases/download/2.10.0-0/micromamba-$platform.tar.bz2" -o "$download"
         if [[ $(hash_file "$download") != "$micromamba_sha" ]]; then
             echo "Micromamba checksum mismatch: $download" >&2
             rm -f "$download"

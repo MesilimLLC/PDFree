@@ -24,13 +24,23 @@ fn package_scripts_include_the_cli_and_agent_documentation() {
     assert!(linux.contains("/usr/bin/pdfree-cli"));
     assert!(linux.contains("docs/agent assets/agent"));
     assert!(linux.contains("/usr/share/doc/pdfree/"));
+
+    let macos = read("scripts/package-macos.sh");
+    assert!(macos.contains("-p pdfree-cli"));
+    assert!(macos.contains("Contents/MacOS/pdfree-cli"));
+    assert!(macos.contains("docs/agent assets/agent"));
+    assert!(macos.contains("cp -RL"));
+    assert!(macos.contains("Contents/MacOS/lib"));
+    assert!(macos.contains("ocr/tesseract\" --version"));
 }
 
 #[test]
 fn workflows_run_the_packaged_cli() {
     let ci = read(".github/workflows/ci.yml");
     assert_eq!(ci.matches("/usr/bin/pdfree-cli capabilities").count(), 2);
+    assert!(ci.contains("pdfree-cli capabilities"));
     let release = read(".github/workflows/release.yml");
     assert!(release.contains("/usr/bin/pdfree-cli capabilities"));
     assert!(release.contains("pdfree-cli.exe' capabilities"));
+    assert!(release.contains("pdfree-cli capabilities"));
 }

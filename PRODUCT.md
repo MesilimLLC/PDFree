@@ -6,7 +6,7 @@
 
 desktop
 
-Native desktop application for Windows 11 x64 and Linux x86-64 (Rust + Slint UI, MuPDF rendering). Recorded as `desktop` per the user's answer; the schema's enumerated values (`web`, `ios`, `android`, `adaptive`) do not cover it. Mobile and web design guidance does not apply.
+Native desktop application for Windows 11 x64, Linux x86-64, and macOS on Apple silicon (Rust + Slint UI, MuPDF rendering). Recorded as `desktop` per the user's answer; the schema's enumerated values (`web`, `ios`, `android`, `adaptive`) do not cover it. Mobile and web design guidance does not apply.
 
 ## Users
 
@@ -27,7 +27,7 @@ Offline and private by design: no network services, no telemetry, no JavaScript 
 - Distributed as a portable ZIP from GitHub Releases, with a SHA-256 checksum and provenance attestation.
 - Registered per Windows account with `register-pdfree.ps1`, without admin rights or changing the current default.
 - Opens PDFs from disk, via the command line, or through the native Open dialog. Print hands the copy to the Windows printer through `ShellExecuteW`, or to CUPS on Linux.
-- Built from source with Rust 1.97.1. Windows uses MSVC and Visual Studio C++ Build Tools; Linux uses the packages listed in CI.
+- Built from source with Rust 1.97.1. Windows uses MSVC and Visual Studio C++ Build Tools; Linux uses the packages listed in CI; macOS uses Xcode command-line tools and CMake.
 
 ## Capabilities and Constraints
 
@@ -38,7 +38,7 @@ Offline and private by design: no network services, no telemetry, no JavaScript 
 - Searchable OCR reads sparse or image-only pages in the open session, so Find, selection, copy, and Read page text can use that text. **Make searchable copy** writes a new PDF with an invisible text layer. The original scan stays unchanged.
 - Out of scope in the prototype: secure redaction, compression, conversion, and a PDFium fallback.
 - Terminology to keep consistent: "Extract" and "Split" are not secure redaction. Page extraction and deletion can leave content in metadata or other references.
-- Linux packages target Ubuntu 24.04 LTS and Debian 13. Print uses the Windows default PDF handler or CUPS on Linux.
+- Linux packages target Ubuntu 24.04 LTS and Debian 13. macOS ships an Apple silicon `PDFree.app`. Print uses the Windows default PDF handler or CUPS on Linux and macOS.
 - Undecided: accessibility requirements have not been captured.
 
 ## Brand Commitments

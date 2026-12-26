@@ -2,7 +2,7 @@
 
 ## Goal and current scope
 
-A personal, offline PDF viewer for Windows 11 x64 and Linux x86-64 (Ubuntu 24.04 LTS and Debian 13). Startup, rendering latency, scrolling, zoom, and bounded raster residency remain core viewer requirements alongside editing features.
+A personal, offline PDF viewer for Windows 11 x64, Linux x86-64 (Ubuntu 24.04 LTS and Debian 13), and macOS on Apple silicon. Startup, rendering latency, scrolling, zoom, and bounded raster residency remain core viewer requirements alongside editing features.
 
 ## Decision
 
@@ -48,6 +48,8 @@ The installed Visual Studio 18 toolset is v145. mupdf-sys 0.8.0 defaults incorre
 
 Linux builds use the distro OpenSSL, font, X11/Wayland, and MuPDF toolchain. MuPDF binding generation needs `BINDGEN_EXTRA_CLANG_ARGS='-include stddef.h'` so its generated bindings include `max_align_t`. The GUI uses Slint's Winit backend and XDG Portal file dialogs. `.deb` packages are built separately on Ubuntu 24.04 and Debian 13 and depend on the distro OpenSSL, Tesseract English model, CUPS client, and XDG utilities. CI checks both distro build/test environments; clean GNOME Wayland and X11 sessions still require manual qualification.
 
+macOS builds use Xcode clang, CMake, and a vendored OpenSSL for certificate signing. File dialogs use the native AppKit panels, Finder open events arrive through the existing AppKit application delegate, web links open with `open`, and printing submits through CUPS `lp`. The packaged app is `PDFree.app` for Apple silicon.
+
 MuPDF default features are disabled; Base14 fonts are enabled. JavaScript, OCR, and other document format features are excluded at the Rust feature boundary. Upstream's Windows solution may still compile unused third-party projects; feature selection is not a claim that every native object or library is absent.
 
 ## Evidence and measurement
@@ -58,7 +60,7 @@ Official references: [MuPDF threading](https://github.com/artifexsoftware/mupdf/
 
 ## Forms and signing
 
-The owned form model and isolated native adapter extend the shared journal and safe-save pipeline. Offline recognition uses a separate cancellable Tesseract process. Visual marks are ordinary annotation appearances. Certificate signing has a dedicated incremental path and never uses the full-rewrite save path. Windows uses CryptoAPI; Linux uses OpenSSL SHA-256/CMS and validates the number of private-key bags before import. Trust evaluation remains outside the signature-integrity boundary. See [forms](forms.md) for contracts, limits, and qualification commands.
+The owned form model and isolated native adapter extend the shared journal and safe-save pipeline. Offline recognition uses a separate cancellable Tesseract process. Visual marks are ordinary annotation appearances. Certificate signing has a dedicated incremental path and never uses the full-rewrite save path. Windows uses CryptoAPI; Linux and macOS use OpenSSL SHA-256/CMS and validate the number of private-key bags before import. Trust evaluation remains outside the signature-integrity boundary. See [forms](forms.md) for contracts, limits, and qualification commands.
 
 ## Agent automation layer
 

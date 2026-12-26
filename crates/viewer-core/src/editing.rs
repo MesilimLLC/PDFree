@@ -179,7 +179,7 @@ impl EditHistory {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn validate_pdf_name(name: &str) -> Result<String, String> {
     if name.trim().is_empty()
         || name == "."
@@ -196,12 +196,12 @@ pub fn validate_pdf_name(name: &str) -> Result<String, String> {
         format!("{name}.pdf")
     };
     if name.len() > 255 {
-        return Err("Filename exceeds the 255-byte Linux filename limit.".into());
+        return Err("Filename exceeds the 255-byte filename limit.".into());
     }
     Ok(name)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn validate_pdf_name(name: &str) -> Result<String, String> {
     if name.trim().is_empty()
         || name == "."

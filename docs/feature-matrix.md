@@ -4,7 +4,7 @@ Statuses describe application behavior, not everything MuPDF could support.
 
 | Capability | Status | Evidence / limit |
 |---|---|---|
-| Native Open dialog / command-line PDF | Implemented | Windows native picker; Linux XDG Portal picker; coordinator-owned document |
+| Native Open dialog / command-line PDF | Implemented | Windows native picker; Linux XDG Portal picker; macOS AppKit panels; coordinator-owned document |
 | Continuous view and page navigation | Implemented | Virtual page/tile models; page entry and shortcuts |
 | Zoom 25–400%, fit width/page | Implemented | DPI-aware tiles; temporary scaled previews |
 | Background rendering / bounded queue | Implemented | Coordinator plus up to four workers |
@@ -30,7 +30,7 @@ Statuses describe application behavior, not everything MuPDF could support.
 | Rotate / move / delete / blank page | Implemented, experimental | Shared undo; must retain one page; ASSEMBLE permission |
 | Insert / merge | Partial | Up to 16 unpassworded PDFs; supported links/destinations, popup/annotation graphs and AcroForm fields preserved; incompatible forms/actions rejected |
 | Extract / split | Implemented, experimental | New files only; COPY and ASSEMBLE; bookmarks removed; not secure redaction |
-| Print (Ctrl+P, toolbar, context menu) | Implemented, experimental | Windows uses the default PDF handler; Linux enforces PRINT permission, submits an unencrypted private temporary copy to CUPS, then removes it |
+| Print (Ctrl+P, toolbar, context menu) | Implemented, experimental | Windows uses the default PDF handler; Linux and macOS enforce PRINT permission, submit an unencrypted private temporary copy to CUPS, then remove it |
 | Existing AcroForm filling | Implemented, experimental | Owned field/widget identities, text/button/choice/list values, linked widgets, permissions, shared undo and verified save |
 | Manual form authoring | Implemented, experimental | Draw/move/resize/duplicate/delete, simple type conversion, labels and properties; imported complex trees remain fill-only |
 | Date / Number / Currency formats | Implemented | Standard text widgets with PDFree metadata for date, number and currency patterns; local separators and symbols accepted; other readers see ordinary text fields |
@@ -39,16 +39,16 @@ Statuses describe application behavior, not everything MuPDF could support.
 | Multi-line text fields | Implemented | Empty tall boxes and tall table cells detected as multi-line; line breaks and resizing supported |
 | Automatic field detection | Implemented, experimental | Offline native/raster/OCR analysis, three pages at once, per-page reuse for unchanged files, whole document in 100-page chunks, atomic install and review; English and Spanish, measured synthetic qualification |
 | Visual signatures | Implemented, experimental | Typed/drawn/PNG/JPEG marks as Stamp appearances; separate from digital signature fields |
-| Digital signatures | Implemented, experimental | Local PKCS#12, incremental new output, SHA-256 integrity verification and read-only reopen; Windows and Linux, one signer, trust not evaluated |
+| Digital signatures | Implemented, experimental | Local PKCS#12, incremental new output, SHA-256 integrity verification and read-only reopen; Windows, Linux, and macOS, one signer, trust not evaluated |
 | Agent wire protocol | Implemented, experimental | Versioned DTOs, fixed error-code inventory, operation batches, JSON Schema generation; 1-based pages |
 | Automation sessions and queries | Implemented, experimental | Blocking library facade; password-aware open; text, search, outlines, links, annotations, forms, page raster; cancellation and timeout semantics |
 | Automation mutations and outputs | Implemented, experimental | Atomic validated batches with undo/redo; save (in place), rename, save-as, extract, split; staged publication; save-as, extract, and split never overwrite |
 | Automation form detection | Implemented, experimental | OCR language threading, preview/install modes, mid-flight cancellation; same offline qualification limits as GUI detection |
 | Automation signing and verification | Implemented, experimental | Incremental signing of one unsigned field; encrypted-document verification through coordinator inspection; certificate claims reported without secret material |
-| Automation printing | Implemented, experimental | Shared primitives with the GUI; Windows copy retained for spooler, Linux private copy removed after CUPS resolution |
+| Automation printing | Implemented, experimental | Shared primitives with the GUI; Windows copy retained for spooler, Linux and macOS private copy removed after CUPS resolution |
 | Live window access for local agents | Implemented, experimental | Off by default; token-protected IPC with read, control and full modes; optional Slint MCP debug server without authentication |
-| Agent CLI | Implemented, experimental | `pdfree-cli`: one JSON report per command, stable exit codes, passwords by environment variable only; Windows and Linux |
-| MCP server | Implemented, experimental | `pdfree-cli mcp`: stdio only; saving in place, renaming, signing and printing each need their own flag; Windows and Linux |
+| Agent CLI | Implemented, experimental | `pdfree-cli`: one JSON report per command, stable exit codes, passwords by environment variable only; Windows, Linux, and macOS |
+| MCP server | Implemented, experimental | `pdfree-cli mcp`: stdio only; saving in place, renaming, signing and printing each need their own flag; Windows, Linux, and macOS |
 | Searchable-text OCR | Implemented, experimental | Sparse pages are recognized offline for Find, selection, copy, and Read page text; `make-searchable` writes a new PDF with an invisible text layer |
 | Redaction, compression, conversion | Unsupported in prototype | Separate from form detection and searchable OCR |
 | Existing content editing | Unsupported in prototype | Separate fidelity research |

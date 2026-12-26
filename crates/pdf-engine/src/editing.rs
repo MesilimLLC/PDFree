@@ -998,11 +998,11 @@ pub(crate) fn print_copy(
 ) -> Result<PathBuf, String> {
     print_rights(doc)?;
     let mut copy = restore(&serialize(doc)?, password)?;
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         files::publish_unencrypted(doc, &mut copy, source, target, current, cancel)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         files::publish(doc, &mut copy, source, password, target, current, cancel)
     }

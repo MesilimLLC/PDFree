@@ -33,7 +33,13 @@ Linux:
 bash scripts/check-linux.sh
 ```
 
-Both run `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
+macOS:
+
+```bash
+bash scripts/check-macos.sh
+```
+
+These run `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
 and `cargo test --workspace --locked`. All three must pass before committing.
 Do not use `--lib` or `-p` filters when verifying a final state; that silently
 drops integration suites. The full Windows run takes tens of minutes because
@@ -62,6 +68,10 @@ Linux builds need the system packages installed by the Linux jobs in
 `.github/workflows/ci.yml` (OpenSSL, font/X11/Wayland, MuPDF build chain,
 Tesseract with English and Spanish data, CUPS client) plus
 `BINDGEN_EXTRA_CLANG_ARGS='-include stddef.h'`.
+
+macOS builds need Xcode command-line tools and CMake, plus
+`BINDGEN_EXTRA_CLANG_ARGS='-include stddef.h'`. Certificate signing uses a
+vendored OpenSSL.
 
 Never edit dependency sources, vendored trees, or system toolchains. Pinned
 versions live in `Cargo.lock` and `assets/forms-tools.lock.json`; update them

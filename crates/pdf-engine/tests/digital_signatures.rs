@@ -1,4 +1,4 @@
-#![cfg(any(windows, target_os = "linux"))]
+#![cfg(any(windows, target_os = "linux", target_os = "macos"))]
 use pdf_engine::{
     EditCommand, Engine, Event, SecretPassword, SigningDetails, SigningRequest, verify_signature,
 };
@@ -211,7 +211,7 @@ fn run(encrypted: bool) {
     };
     assert!(integrity.integrity_verified);
     assert!(!integrity.certificate_trust_evaluated);
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     assert_eq!(integrity.signer, "PDFree Test Signer");
     assert_eq!(std::fs::read(&unsigned).unwrap(), original);
     assert!(std::fs::read(&signed).unwrap().starts_with(&original));
@@ -241,7 +241,7 @@ fn run(encrypted: bool) {
     assert!(cert.not_after.len() == cert.not_before.len() && cert.not_after.ends_with(" UTC"));
     assert_eq!(cert.sha256.matches(':').count(), 31);
     assert_eq!(integrity.details, verified.details);
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     assert_eq!(verified.signer, "PDFree Test Signer");
     // Independent cryptographic implementation, using byte ranges parsed from the PDF.
     let mut pdf = mupdf::Document::open(signed.to_str().unwrap())

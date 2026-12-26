@@ -11,6 +11,9 @@ use std::{cell::RefCell, rc::Rc, time::Instant};
 
 // Every test needs `#[serial]`: setup and teardown create Slint windows and
 // native engines that interfere when tests overlap.
+fn commands_accessible_label() -> String {
+    format!("Commands, {}+K", crate::shortcuts::modifier_name())
+}
 #[test]
 #[serial]
 fn deck_shortcut_returns_to_find_input() {
@@ -93,7 +96,7 @@ fn command_launcher_is_accessible_responsive_and_closes() {
     });
     ui.set_ready(true);
     let launcher_width = || {
-        ElementHandle::find_by_accessible_label(&ui, "Commands, Ctrl+K")
+        ElementHandle::find_by_accessible_label(&ui, &commands_accessible_label())
             .next()
             .expect("the command launcher must be accessible")
             .size()
@@ -101,20 +104,20 @@ fn command_launcher_is_accessible_responsive_and_closes() {
     };
     let wide = launcher_width();
     assert_eq!(
-        ElementHandle::find_by_accessible_label(&ui, "Commands, Ctrl+K")
+        ElementHandle::find_by_accessible_label(&ui, &commands_accessible_label())
             .next()
             .unwrap()
             .accessible_checked(),
         Some(false)
     );
     crate::capture::snapshot(&ui, "command-launcher-wide").unwrap();
-    ElementHandle::find_by_accessible_label(&ui, "Commands, Ctrl+K")
+    ElementHandle::find_by_accessible_label(&ui, &commands_accessible_label())
         .next()
         .unwrap()
         .invoke_accessible_default_action();
     wait(&mut state.borrow_mut(), &ui, |_, ui| ui.get_deck_visible());
     assert_eq!(
-        ElementHandle::find_by_accessible_label(&ui, "Commands, Ctrl+K")
+        ElementHandle::find_by_accessible_label(&ui, &commands_accessible_label())
             .next()
             .unwrap()
             .accessible_checked(),
@@ -123,7 +126,7 @@ fn command_launcher_is_accessible_responsive_and_closes() {
     press_key(&ui, Key::Escape.into());
     assert!(!ui.get_deck_visible());
     assert_eq!(
-        ElementHandle::find_by_accessible_label(&ui, "Commands, Ctrl+K")
+        ElementHandle::find_by_accessible_label(&ui, &commands_accessible_label())
             .next()
             .unwrap()
             .accessible_checked(),
@@ -2625,7 +2628,7 @@ fn detect_fields_on_flat_printed_form_are_shown_and_fillable() {
     assert_ne!(second, first, "print copies must not reuse leftover names");
     let _ = std::fs::remove_file(&first);
     let _ = std::fs::remove_file(&second);
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         // The targets' Drop removes the private print directories; clearing
         // the state field here just releases them a little earlier.
@@ -4486,7 +4489,9 @@ fn editing_flows(state: &Rc<RefCell<State>>, ui: &AppWindow, window: &Rc<Minimal
     assert_eq!(ui.get_page_entry(), "2");
     assert!(
         ui.get_page_tools_message().contains("Inserted blank page")
-            && ui.get_page_tools_message().contains("Ctrl+S to save")
+            && ui
+                .get_page_tools_message()
+                .contains(&crate::shortcuts::save_hint())
             && !ui.get_page_tools_error()
     );
     state.borrow_mut().action(ui, "page-tools");
@@ -6329,7 +6334,19 @@ fn signing_dialog_note_fields_sign_as_one_line_without_rewriting_them() {
     // stays right after a paste made in front of existing text.
     press_key(&ui, Key::Tab.into());
     paste("Approved");
-    press_key(&ui, Key::Home.into());
+    // Slint leaves Home/End to page scrolling on Apple platforms. Control+Left
+    // is the text-field start-of-line shortcut there.
+    if cfg!(target_os = "macos") {
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Control.into(),
+        });
+        press_key(&ui, Key::LeftArrow.into());
+        ui.window().dispatch_event(WindowEvent::KeyReleased {
+            text: Key::Control.into(),
+        });
+    } else {
+        press_key(&ui, Key::Home.into());
+    }
     paste("QA\r\nreview ");
     for key in "team ".chars() {
         press_key(&ui, key.into());
@@ -9864,7 +9881,10 @@ fn browser_checked_action_respects_the_measured_minimum_list_height() {
 fn form_help_toggle_reveals_and_hides_keyboard_help() {
     let (window, ui, state) = browser_three_field_form(false);
     wait_browser_rows(&state, &ui, "3 fields", 3, |_, _| true);
-    let help_text = "Click a field on the page and type. In a list, Tab and the arrow keys move between choices. Elsewhere, Tab moves to the next field. F6 moves between the page and this panel. Ctrl+Shift+C checks the form.";
+    let help_text = format!(
+        "Click a field on the page and type. In a list, Tab and the arrow keys move between choices. Elsewhere, Tab moves to the next field. F6 moves between the page and this panel. {}+Shift+C checks the form.",
+        crate::shortcuts::modifier_name()
+    );
     let mut buffer = vec![slint::Rgb8Pixel::default(); 1180 * 850];
     let mut settle = || {
         ui.window().request_redraw();
@@ -9894,7 +9914,7 @@ fn form_help_toggle_reveals_and_hides_keyboard_help() {
     settle();
     assert!(!ui.get_form_help_open());
     assert!(
-        ElementHandle::find_by_accessible_label(&ui, help_text)
+        ElementHandle::find_by_accessible_label(&ui, &help_text)
             .next()
             .is_none(),
         "the full keyboard help must start hidden"
@@ -9903,7 +9923,7 @@ fn form_help_toggle_reveals_and_hides_keyboard_help() {
     settle();
     assert!(ui.get_form_help_open());
     assert!(
-        ElementHandle::find_by_accessible_label(&ui, help_text)
+        ElementHandle::find_by_accessible_label(&ui, &help_text)
             .next()
             .is_some(),
         "the help toggle must reveal the full keyboard help"
@@ -9912,7 +9932,7 @@ fn form_help_toggle_reveals_and_hides_keyboard_help() {
     settle();
     assert!(!ui.get_form_help_open());
     assert!(
-        ElementHandle::find_by_accessible_label(&ui, help_text)
+        ElementHandle::find_by_accessible_label(&ui, &help_text)
             .next()
             .is_none(),
         "the help toggle must hide the full keyboard help again"

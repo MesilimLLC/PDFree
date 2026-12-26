@@ -23,7 +23,15 @@ pub fn ocr_language(locale: Locale) -> &'static str {
 }
 
 pub fn apply(ui: &AppWindow, locale: Locale) {
-    ui.set_form_text(text(locale));
+    ui.set_form_text(localize_shortcuts(text(locale)));
+}
+
+fn localize_shortcuts(mut copy: FormText) -> FormText {
+    if cfg!(target_os = "macos") {
+        copy.help = copy.help.replace("Ctrl+", "Cmd+").into();
+        copy.issue_help = copy.issue_help.replace("Ctrl+", "Cmd+").into();
+    }
+    copy
 }
 
 /// Apply both the panel copy and the locale defaults for new fields.
