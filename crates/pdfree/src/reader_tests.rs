@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(target_os = "macos")]
+use crate::Theme;
 use crate::app::new_window;
 use i_slint_backend_testing::ElementHandle;
 use serial_test::serial;
@@ -9834,6 +9836,8 @@ fn browser_checked_action_respects_the_measured_minimum_list_height() {
         .into_iter()
         .next()
         .expect("a deletable field row");
+    #[cfg(target_os = "macos")]
+    ui.global::<Theme>().set_apple(true);
 
     ui.window().dispatch_event(WindowEvent::Resized {
         size: slint::LogicalSize::new(700., 360.),
@@ -12847,7 +12851,7 @@ fn signing_dialog_long_output_path_scrolls_from_the_keyboard() {
     press_key(&ui, Key::UpArrow.into());
     assert_eq!(offset(), 0.);
     press_key(&ui, Key::PageDown.into());
-    assert_eq!(offset(), -shown(&long));
+    assert_eq!(offset(), -ui.get_digital_target_page());
     press_key(&ui, Key::End.into());
     let end = offset();
     assert!(end < -300., "End stopped at {end}");
