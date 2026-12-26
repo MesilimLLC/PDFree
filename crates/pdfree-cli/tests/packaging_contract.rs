@@ -29,6 +29,9 @@ fn package_scripts_include_the_cli_and_agent_documentation() {
     assert!(macos.contains("-p pdfree-cli"));
     assert!(macos.contains("Contents/MacOS/pdfree-cli"));
     assert!(macos.contains("docs/agent assets/agent"));
+    assert!(macos.contains("cp -RL"));
+    assert!(macos.contains("Contents/MacOS/lib"));
+    assert!(macos.contains("ocr/tesseract\" --version"));
 }
 
 #[test]

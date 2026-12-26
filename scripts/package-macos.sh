@@ -52,14 +52,57 @@ done
 # still falls back to `tesseract` on PATH.
 ocr_dir=${PDFREE_OCR_DIR:-"$root/.tools/forms/ocr"}
 if [[ -x "$ocr_dir/tesseract" && -f "$ocr_dir/tessdata/eng.traineddata" && -f "$ocr_dir/tessdata/spa.traineddata" ]]; then
-    mkdir -p "$app/Contents/MacOS/ocr/tessdata"
+    mkdir -p "$app/Contents/MacOS/ocr/tessdata" "$app/Contents/MacOS/lib"
     cp -L "$ocr_dir/tesseract" "$app/Contents/MacOS/ocr/tesseract"
     chmod 0755 "$app/Contents/MacOS/ocr/tesseract"
     cp "$ocr_dir/tessdata/eng.traineddata" "$app/Contents/MacOS/ocr/tessdata/eng.traineddata"
     cp "$ocr_dir/tessdata/spa.traineddata" "$app/Contents/MacOS/ocr/tessdata/spa.traineddata"
     if [[ -d "$ocr_dir/tessdata/configs" ]]; then
-        cp -R "$ocr_dir/tessdata/configs" "$app/Contents/MacOS/ocr/tessdata/configs"
+        # configs is often an absolute symlink into the checkout; copy the files.
+        cp -RL "$ocr_dir/tessdata/configs" "$app/Contents/MacOS/ocr/tessdata/configs"
     fi
+    python3 - "$ocr_dir/tesseract" "$app/Contents/MacOS/lib" <<'PY'
+import os, shutil, subprocess, sys
+from pathlib import Path
+
+worker = Path(sys.argv[1]).resolve()
+dest = Path(sys.argv[2])
+search = [worker.parent, worker.parent.parent / "lib", worker.parent / "lib"]
+seen = set()
+queue = [worker]
+while queue:
+    current = queue.pop()
+    resolved = current.resolve()
+    if resolved in seen or not resolved.exists():
+        continue
+    seen.add(resolved)
+    listing = subprocess.check_output(["otool", "-L", str(resolved)], text=True)
+    for line in listing.splitlines()[1:]:
+        dep = line.strip().split(" ", 1)[0]
+        if dep.startswith("/usr/lib/") or dep.startswith("/System/"):
+            continue
+        name = os.path.basename(dep)
+        found = None
+        if dep.startswith("/"):
+            candidate = Path(dep)
+            if candidate.exists():
+                found = candidate
+        else:
+            for base in [resolved.parent, *search]:
+                candidate = base / name
+                if candidate.exists():
+                    found = candidate
+                    break
+        if found is None:
+            raise SystemExit(f"Missing OCR library {dep} needed by {resolved}")
+        target = dest / name
+        if not target.exists():
+            shutil.copy2(found.resolve(), target)
+        queue.append(found)
+PY
+    "$app/Contents/MacOS/ocr/tesseract" --version >/dev/null
+    test -f "$app/Contents/MacOS/ocr/tessdata/configs/tsv"
+    test ! -L "$app/Contents/MacOS/ocr/tessdata/configs"
 fi
 
 cat > "$app/Contents/Info.plist" <<EOF

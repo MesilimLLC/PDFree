@@ -151,18 +151,31 @@ fn start_motion_preference_monitor() {
 
 #[cfg(target_os = "macos")]
 fn reduced_motion() -> bool {
-    let output = std::process::Command::new("defaults")
-        .args(["read", "com.apple.universalaccess", "reduceMotion"])
-        .output()
-        .ok()
-        .filter(|output| output.status.success());
-    matches!(
-        output
-            .as_ref()
-            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-            .as_deref(),
-        Some("1")
-    )
+    macos_open::reduced_motion()
+}
+
+#[cfg(target_os = "macos")]
+fn poll_macos_quit(state: &mut app::State, ui: &AppWindow) {
+    match macos_open::quit_phase() {
+        macos_open::QuitPhase::Idle => {}
+        macos_open::QuitPhase::Requested => {
+            if state.request_close(ui) {
+                macos_open::reply_quit(true);
+            } else if ui.get_pending_open() {
+                macos_open::mark_quit_prompt();
+            } else {
+                macos_open::reply_quit(false);
+            }
+        }
+        macos_open::QuitPhase::Prompting => {
+            if !ui.get_pending_open() {
+                // Consume the close request here: AppKit owns termination
+                // now, so the Slint event loop must not also quit.
+                let allow = state.take_close_request() || !ui.get_dirty_document();
+                macos_open::reply_quit(allow);
+            }
+        }
+    }
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
@@ -756,6 +769,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let Some(ui) = timer_ui.upgrade() else {
                 return;
             };
+            #[cfg(target_os = "macos")]
+            macos_open::retry_install();
             // Persist sidebar/theme changes, throttled while a handle drags.
             let current_settings = settings::snapshot(&ui);
             if current_settings != *timer_settings.borrow()
@@ -774,20 +789,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 timer_state.borrow().show_agent_control(&ui);
             }
             let mut state = timer_state.borrow_mut();
+            #[cfg(target_os = "macos")]
+            poll_macos_quit(&mut state, &ui);
             let batch = {
                 #[cfg(target_os = "macos")]
                 {
                     let mut batch = std::mem::take(&mut *drops.borrow_mut());
-                    // Launch Services can deliver the same path that argv already opened.
-                    let pending = macos_open::take_pending();
-                    if let Some(current) = state.document.path.as_deref() {
-                        batch.extend(
-                            pending
-                                .into_iter()
-                                .filter(|path| !macos_open::same_path(current, path)),
-                        );
-                    } else {
-                        batch.extend(pending);
+                    // Finder requests wait until Settings and other blocked UI close.
+                    let can_open = !state.workbench_blocked(&ui)
+                        && !ui.get_deck_visible()
+                        && ui.get_help_title().is_empty();
+                    if can_open {
+                        // Launch Services can deliver the same path that argv already opened.
+                        let pending = macos_open::take_pending();
+                        if let Some(current) = state.document.path.as_deref() {
+                            batch.extend(
+                                pending
+                                    .into_iter()
+                                    .filter(|path| !macos_open::same_path(current, path)),
+                            );
+                        } else {
+                            batch.extend(pending);
+                        }
                     }
                     batch
                 }
@@ -1044,6 +1067,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     });
                 });
             }
+            #[cfg(target_os = "macos")]
+            poll_macos_quit(&mut state, &ui);
             if state.take_close_request() {
                 let _ = ui.hide();
                 let _ = slint::quit_event_loop();
@@ -1078,6 +1103,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         && let Ok(mut state) = state.try_borrow_mut()
                     {
                         state.tick(&ui);
+                        #[cfg(target_os = "macos")]
+                        poll_macos_quit(&mut state, &ui);
                         if state.take_close_request() {
                             let _ = ui.hide();
                             let _ = slint::quit_event_loop();
