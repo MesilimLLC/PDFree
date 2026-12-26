@@ -1386,6 +1386,7 @@ export component AppWindow inherits Window {
     in-out property <string> digital-target;
     out property <length> digital-target-offset: target-scroll.content-y;
     out property <length> digital-target-page: target-scroll.visible-height;
+    out property <length> digital-target-content: target-scroll.content-height;
     in-out property <string> digital-reason;
     in-out property <string> digital-status;
     in property <int> digital-field-limit: 200;
@@ -1406,7 +1407,7 @@ export component AppWindow inherits Window {
         }
         return reject;
     }
-    property <bool> digital-target-overflows: target-lines.preferred-height > target-box.height;
+    property <bool> digital-target-overflows: target-scroll.content-height > target-scroll.visible-height;
     // The arrow and page keys scroll an output path taller than its box.
     function digital-target-key(event: KeyEvent) -> EventResult {
         let page = target-scroll.visible-height;
@@ -4328,7 +4329,7 @@ export component AppWindow inherits Window {
                     target-box := Rectangle {
                         horizontal-stretch: 1;
                         property <string> description: root.form-text.sign_target_prefix + (root.digital-target != "" ? root.digital-target : root.form-text.sign_not_chosen);
-                        height: min(target-lines.preferred-height, clamp(root.height - 416px, 44px, 140px));
+                        height: min(target-lines.preferred-height, clamp(root.height - 416px, 44px, 140px)) + Theme.scroll-view-inset;
                         // The focus ring sits outside the text.
                         Rectangle {
                             x: -5px; y: -3px; width: parent.width + 10px; height: parent.height + 6px;
