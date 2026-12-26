@@ -6195,6 +6195,8 @@ fn signing_dialog_limit_disables_submit_and_matches_validation() {
     let ui = new_window().unwrap();
     ui.window().set_size(slint::LogicalSize::new(1440., 900.));
     ui.show().unwrap();
+    #[cfg(target_os = "macos")]
+    ui.global::<Theme>().set_apple(true);
     let actions = Rc::new(RefCell::new(Vec::new()));
     let captured = actions.clone();
     ui.on_action(move |name| captured.borrow_mut().push(name.to_string()));
