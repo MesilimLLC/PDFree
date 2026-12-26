@@ -2234,7 +2234,7 @@ export component AppWindow inherits Window {
                                 }
                                 if event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.Home || event.text == Key.End {
                                     root.bookmark-cursor = root.list_target(event.text, root.bookmark-cursor, root.bookmarks.length);
-                                    bookmark-scroll.content-y = root.reveal_row(bookmark-scroll.content-y, bookmark-scroll.height, root.bookmark-cursor * 36px, 36px);
+                                    bookmark-scroll.content-y = root.reveal_row(bookmark-scroll.content-y, bookmark-scroll.visible-height, root.bookmark-cursor * 36px, 36px);
                                     return accept;
                                 }
                                 return reject;
@@ -2276,7 +2276,7 @@ export component AppWindow inherits Window {
                         changed has-focus => {
                             if self.has-focus {
                                 root.thumbnail-cursor = clamp(root.current-page-number - 1, 0, max(0, root.page-count - 1));
-                                root.thumbnail-scroll = root.reveal_row(root.thumbnail-scroll, thumbnail-list.height, root.thumbnail-cursor * 196px, 196px);
+                                root.thumbnail-scroll = root.reveal_row(root.thumbnail-scroll, thumbnail-list.visible-height, root.thumbnail-cursor * 196px, 196px);
                             }
                         }
                         key-pressed(event) => {
@@ -2287,7 +2287,7 @@ export component AppWindow inherits Window {
                             }
                             if event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.Home || event.text == Key.End {
                                 root.thumbnail-cursor = root.list_target(event.text, root.thumbnail-cursor, root.page-count);
-                                root.thumbnail-scroll = root.reveal_row(root.thumbnail-scroll, thumbnail-list.height, root.thumbnail-cursor * 196px, 196px);
+                                root.thumbnail-scroll = root.reveal_row(root.thumbnail-scroll, thumbnail-list.visible-height, root.thumbnail-cursor * 196px, 196px);
                                 return accept;
                             }
                             return reject;
@@ -3860,7 +3860,7 @@ export component AppWindow inherits Window {
                     }
                     if root.deck-visible: ScrollView {
                         vertical-stretch: 1;
-                        content-y: -max(0px, (root.deck-index >= 0 ? root.deck-rows[root.deck-index].top * 1px : 0px) + (Theme.high-contrast ? 36px : 32px) - self.height);
+                        content-y: -max(0px, (root.deck-index >= 0 ? root.deck-rows[root.deck-index].top * 1px : 0px) + (Theme.high-contrast ? 36px : 32px) - self.visible-height);
                         VerticalLayout {
                             padding-right: 9px;
                             Rectangle {
