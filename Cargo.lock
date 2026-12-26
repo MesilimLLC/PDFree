@@ -3784,7 +3784,7 @@ dependencies = [
 
 [[package]]
 name = "pdf-engine"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "cc",
  "cms",
@@ -3803,7 +3803,7 @@ dependencies = [
 
 [[package]]
 name = "pdfree"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "embed-resource",
  "getrandom 0.4.4",
@@ -3827,7 +3827,7 @@ dependencies = [
 
 [[package]]
 name = "pdfree-automation"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "crossbeam-channel",
  "mupdf",
@@ -3843,7 +3843,7 @@ dependencies = [
 
 [[package]]
 name = "pdfree-cli"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "clap",
  "pdfree-automation",
@@ -3858,7 +3858,7 @@ dependencies = [
 
 [[package]]
 name = "pdfree-protocol"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "schemars",
  "serde",
@@ -5681,7 +5681,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "viewer-core"
-version = "0.3.2"
+version = "0.4.0"
 
 [[package]]
 name = "vswhom"
