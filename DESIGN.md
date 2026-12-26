@@ -1,6 +1,6 @@
 ---
 name: PDFree
-description: An offline Windows PDF viewer and editor that works like a local workbench.
+description: An offline desktop PDF viewer and editor that works like a local workbench.
 colors:
   window-background: "#f5f7fa"
   window-background-dark: "#0b1220"
@@ -28,6 +28,8 @@ colors:
   highlight-yellow: "#ffda326b"
   note: "#ffe475"
   review: "#d68c00"
+  apple-border: "#3a3a3c"
+  apple-control: "#3a3a3c"
 typography:
   wordmark:
     height: "20px"
@@ -77,6 +79,44 @@ components:
     backgroundColor: "{colors.canvas}"
   page-sheet:
     backgroundColor: "{colors.page}"
+macos:
+  colors:
+    window-background: "#1e1e1e"
+    window-background-light: "#ececec"
+    surface: "#292929"
+    surface-light: "#f6f6f6"
+    surface-alt: "#242424"
+    surface-alt-light: "#f0f0f0"
+    canvas: "#191919"
+    canvas-light: "#e2e2e2"
+    border: "#3a3a3c"
+    border-light: "#d4d4d6"
+    action-border: "#5a5a5c"
+    action-border-light: "#c6c6c8"
+    text-primary: "#f5f5f7"
+    text-primary-light: "#1d1d1f"
+    text-secondary: "#a1a1a6"
+    text-secondary-light: "#6e6e73"
+    accent: "#0a84ff"
+    accent-light: "#007aff"
+    control: "#3a3a3c"
+    control-light: "#ffffff"
+    control-hover: "#454547"
+    control-hover-light: "#f2f2f2"
+    control-pressed: "#545456"
+    control-pressed-light: "#e5e5e5"
+    accent-soft: "#0a84ff33"
+    accent-soft-light: "#007aff1f"
+  typography:
+    body:
+      fontSize: "13px"
+      fontWeight: 400
+    label:
+      fontSize: "11px"
+      fontWeight: 400
+  rounded:
+    sm: "6px"
+    md: "10px"
 ---
 
 # Design System: PDFree
@@ -110,3 +150,13 @@ Do:
 Components (9): Buttons, Toolbar rows, Floating search, Modal dialogs, Status bar, Toolbar button, Modal dialog, Form field overlay, Page sheet
 Map: assets/signatures/Caveat.ttf
 Full: .impeccable/design-full.md (read a section when you need its detail)
+
+## macOS adaptation
+
+macOS keeps the workbench structure but speaks the platform's visual language:
+
+- The window uses the native title bar and traffic lights. Cupertino is the Slint widget style; Windows and Linux keep Fluent and the custom caption.
+- Apple light uses `#ececec` for the window, `#f6f6f6` for toolbars, `#e2e2e2` for the canvas, `#1d1d1f` for text, and system blue `#007aff`. Dark uses `#1e1e1e`, `#292929`, `#191919`, `#f5f5f7`, and `#0a84ff` respectively.
+- Body and label type follow macOS at 13px and 11px. Control radii are 6px and 10px; the existing toolbar geometry is preserved.
+- Rename remains available as a toolbar action because the native title bar replaces the editable custom caption.
+- The page stays white, controls stay offline, and depth remains tonal rather than shadowed.

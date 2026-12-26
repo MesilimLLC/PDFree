@@ -288,7 +288,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     macos_open::install();
     let ui = app::new_window()?;
     #[cfg(target_os = "macos")]
-    macos_open::install();
+    {
+        // macOS uses the native title bar and an Apple HIG-inspired theme.
+        ui.set_native_frame(true);
+        ui.global::<Theme>().set_apple(true);
+        macos_open::install();
+    }
     trace.event("window_created", serde_json::json!({}));
     // Restore remembered sidebar layout and colour scheme before first show.
     let saved_settings = std::rc::Rc::new(std::cell::RefCell::new(settings::load()));

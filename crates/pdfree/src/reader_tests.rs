@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(target_os = "macos")]
+use crate::Theme;
 use crate::app::new_window;
 use i_slint_backend_testing::ElementHandle;
 use serial_test::serial;
@@ -6193,6 +6195,8 @@ fn signing_dialog_limit_disables_submit_and_matches_validation() {
     let ui = new_window().unwrap();
     ui.window().set_size(slint::LogicalSize::new(1440., 900.));
     ui.show().unwrap();
+    #[cfg(target_os = "macos")]
+    ui.global::<Theme>().set_apple(true);
     let actions = Rc::new(RefCell::new(Vec::new()));
     let captured = actions.clone();
     ui.on_action(move |name| captured.borrow_mut().push(name.to_string()));
@@ -9834,6 +9838,8 @@ fn browser_checked_action_respects_the_measured_minimum_list_height() {
         .into_iter()
         .next()
         .expect("a deletable field row");
+    #[cfg(target_os = "macos")]
+    ui.global::<Theme>().set_apple(true);
 
     ui.window().dispatch_event(WindowEvent::Resized {
         size: slint::LogicalSize::new(700., 360.),
@@ -12812,6 +12818,8 @@ fn signing_dialog_long_output_path_scrolls_from_the_keyboard() {
     let ui = new_window().unwrap();
     ui.window().set_size(slint::LogicalSize::new(680., 480.));
     ui.show().unwrap();
+    #[cfg(target_os = "macos")]
+    ui.global::<Theme>().set_apple(true);
     let actions = Rc::new(RefCell::new(Vec::<String>::new()));
     let log = actions.clone();
     ui.on_action(move |action| log.borrow_mut().push(action.to_string()));
@@ -12824,13 +12832,6 @@ fn signing_dialog_long_output_path_scrolls_from_the_keyboard() {
         ui.set_digital_visible(true);
         let _ = ui.window().take_snapshot().unwrap();
         actions.borrow_mut().clear();
-    };
-    let shown = |target: &str| {
-        ElementHandle::find_by_accessible_label(&ui, &format!("Save signed copy to: {target}"))
-            .next()
-            .unwrap()
-            .size()
-            .height
     };
     let offset = || {
         let _ = ui.window().take_snapshot().unwrap();
@@ -12847,7 +12848,7 @@ fn signing_dialog_long_output_path_scrolls_from_the_keyboard() {
     press_key(&ui, Key::UpArrow.into());
     assert_eq!(offset(), 0.);
     press_key(&ui, Key::PageDown.into());
-    assert_eq!(offset(), -shown(&long));
+    assert_eq!(offset(), -ui.get_digital_target_page());
     press_key(&ui, Key::End.into());
     let end = offset();
     assert!(end < -300., "End stopped at {end}");
@@ -12880,15 +12881,38 @@ fn signing_dialog_long_output_path_scrolls_from_the_keyboard() {
     // A taller window shows more of the path before it has to scroll.
     let medium = path(30);
     open(&medium);
-    assert_eq!(shown(&medium), 64.);
+    assert_eq!(ui.get_digital_target_page(), 64.);
     ui.window().set_size(slint::LogicalSize::new(680., 900.));
     open(&medium);
-    assert!(shown(&medium) > 64., "{}", shown(&medium));
+    assert!(
+        ui.get_digital_target_page() > 64.,
+        "{}",
+        ui.get_digital_target_page()
+    );
     press_key(&ui, Key::Backtab.into());
     press_key(&ui, Key::Backtab.into());
     press_key(&ui, Key::Backtab.into());
     press_key(&ui, " ".into());
     assert_eq!(actions.borrow().as_slice(), ["form-digital-apply"]);
+
+    // A path that fits the capped box keeps every line visible. Cupertino's
+    // 4px ScrollView inset must not turn a fitting path into a clipped one.
+    #[cfg(target_os = "macos")]
+    {
+        ui.window().set_size(slint::LogicalSize::new(680., 480.));
+        let near = (1..20)
+            .map(path)
+            .find(|candidate| {
+                open(candidate);
+                (44.0..=64.0).contains(&ui.get_digital_target_content())
+            })
+            .expect("a path that fits the capped destination box");
+        open(&near);
+        assert_eq!(
+            ui.get_digital_target_page(),
+            ui.get_digital_target_content()
+        );
+    }
 }
 
 #[test]
