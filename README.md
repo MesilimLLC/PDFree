@@ -55,6 +55,8 @@ Download the matching `PDFree-<version>-linux-ubuntu24.04-x86_64.deb` or `PDFree
 
 Download `PDFree-<version>-macos-arm64.zip`, unzip it, and open `PDFree.app`. The app registers as an **Open With** choice for PDFs and does not change the current default. Finder, Dock, and `open` can hand a PDF to the running app. File dialogs, web links, and printing use the native macOS panels, `open`, and CUPS. Offline OCR uses a bundled Tesseract when the package includes one, otherwise `tesseract` on `PATH`. Keyboard shortcuts use Command, matching other Mac apps.
 
+**Gatekeeper:** Current macOS artifacts are unsigned and not notarized, so macOS may block the first launch. Verify the downloaded zip against its published SHA-256 checksum, unzip it, then Control-click `PDFree.app` and choose **Open** to approve the exception. If your macOS version does not offer that override, build from source instead.
+
 ## Releasing
 
 Bump `[workspace.package].version` in `Cargo.toml`, refresh `Cargo.lock` with `cargo update --workspace --offline`, then push a matching tag (for example `v0.3.1`). The release workflow in [.github/workflows/release.yml](.github/workflows/release.yml) runs the checks, builds the Windows x64 installer, portable Windows x64 zip, Ubuntu 24.04 / Debian 13 x86-64 `.deb` packages, and the Apple silicon macOS app zip, attests their provenance, and publishes the packages with SHA-256 checksums. A manual run produces downloadable build artifacts without publishing.
